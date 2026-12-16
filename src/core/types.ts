@@ -117,8 +117,27 @@ export interface GameSettings {
 export interface MenuCallbacks {
   onStartNew(): void;
   onContinue(): void;
+  onStartSprint(): void;
   onResume(): void;
   onRestart(): void;
   onSaveQuit(): void;
   onSettingsChange(settings: GameSettings): void;
+}
+
+export interface SprintState {
+  status: 'idle' | 'running' | 'finished';
+  /** Elapsed race time in seconds. */
+  elapsed: number;
+  /** Zero-based index of the next gate. */
+  gateIndex: number;
+  gateCount: number;
+  /** 2D meters to the next gate (Infinity when idle). */
+  distanceToNext: number;
+  /** World-space yaw toward the next gate (car forward convention, +Z). */
+  bearingToNext: number;
+  /** Best time in seconds, or null. */
+  bestTime: number | null;
+  /** Time of the last completed run in seconds, or null. */
+  lastTime: number | null;
+  newBest: boolean;
 }

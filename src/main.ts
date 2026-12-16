@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input } from './core/input';
-import type { GameSettings, HudData } from './core/types';
+import type { ColliderWorld, GameSettings, HudData } from './core/types';
 import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
 import { PropSystem } from './world/props';
@@ -14,6 +14,7 @@ import { Menus } from './ui/menus';
 import { EngineAudio } from './audio/engine-audio';
 import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
+import { SprintMode } from './game/sprint';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -37,17 +38,35 @@ const roads = new Roads(scene, terrain);
 terrain.setRoads(roads);
 const props = new PropSystem(scene, terrain, roads);
 const sky = new SkySystem(scene);
-const car = new Car(scene, terrain, roads, props);
 const traffic = new TrafficSystem(scene, terrain, roads);
+
+// Static props plus (once the vehicle agent lands it) dynamic traffic colliders.
+const carColliders: ColliderWorld = {
+  queryNear(x, z, radius, out) {
+    props.queryNear(x, z, radius, out);
+    const dynamic = traffic as unknown as Partial<ColliderWorld>;
+    if (typeof dynamic.queryNear === 'function') dynamic.queryNear(x, z, radius, out);
+    return out;
+  },
+};
+
+const car = new Car(scene, terrain, roads, carColliders);
 const chase = new ChaseCamera(camera, car, terrain);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, terrain);
 const audio = new EngineAudio();
+
+const sprintRoot = document.createElement('div');
+sprintRoot.id = 'sprint';
+document.body.appendChild(sprintRoot);
+const sprint = new SprintMode(scene, terrain, roads, sprintRoot);
+
 const menus = new Menus(
   menuRoot,
   {
     onStartNew: () => startNew(),
     onContinue: () => continueGame(),
+    onStartSprint: () => startSprint(),
     onResume: () => resumeGame(),
     onRestart: () => restartGame(),
     onSaveQuit: () => saveAndQuit(),
@@ -105,11 +124,26 @@ function beginDrive(): void {
 }
 
 function startNew(): void {
+  sprint.stop();
   const s = findSpawn();
   car.reset(s.position, s.yaw);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
   sky.setTime(10.5);
   beginDrive();
+}
+
+/** Start (or restart) the Horizon Sprint from its highway start line. */
+function startSprint(): void {
+  const pose = sprint.start();
+  if (!pose) {
+    hud.toast('SPRINT UNAVAILABLE');
+    return;
+  }
+  car.reset(pose.position, pose.yaw);
+  chase.snap();
+  if (mode === 'paused') resumeGame();
+  else if (mode === 'title') beginDrive();
+  hud.toast('HORIZON SPRINT');
 }
 
 function applySave(data: SaveData): void {
@@ -123,6 +157,7 @@ function applySave(data: SaveData): void {
 }
 
 function continueGame(): void {
+  sprint.stop();
   const data = save.load();
   if (!data) {
     startNew();
@@ -152,6 +187,7 @@ function restartGame(): void {
 }
 
 function saveAndQuit(): void {
+  sprint.stop();
   saveGame(true);
   mode = 'title';
   hud.setVisible(false);
@@ -189,6 +225,7 @@ function togglePause(): void {
 input.onPause = togglePause;
 input.onReset = () => {
   if (mode !== 'playing') return;
+  sprint.stop();
   const s = findSpawn();
   car.reset(s.position, s.yaw);
   chase.snap();
@@ -196,6 +233,9 @@ input.onReset = () => {
 };
 input.onCamera = () => {
   if (mode !== 'title') chase.toggle();
+};
+input.onSprint = () => {
+  if (mode === 'playing') startSprint();
 };
 input.onMute = () => {
   settings.muted = !settings.muted;
@@ -218,6 +258,7 @@ engine.onFrame((dt) => {
 
   if (mode === 'playing') {
     car.update(dt, input.controls);
+    sprint.update(dt, car.telemetry);
     traffic.update(dt, car.telemetry.position);
     sky.update(dt, car.telemetry.position);
     chase.update(dt);
@@ -293,6 +334,7 @@ window.__HD__ = {
     driftScore: Math.round(stats.driftScore),
     splines: roads.splines.length,
     hasSave: save.hasSave(),
+    sprint: sprint.getState(),
   }),
   setTime: (hours) => sky.setTime(hours),
   teleport: (x, z, yaw = 0) => {

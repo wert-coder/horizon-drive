@@ -23,6 +23,7 @@ export class Input {
   onReset: (() => void) | null = null;
   onCamera: (() => void) | null = null;
   onMute: (() => void) | null = null;
+  onSprint: (() => void) | null = null;
 
   private keys = new Set<string>();
   private steerValue = 0;
@@ -42,6 +43,7 @@ export class Input {
     if (e.code === 'KeyR') this.onReset?.();
     if (e.code === 'KeyC') this.onCamera?.();
     if (e.code === 'KeyM') this.onMute?.();
+    if (e.code === 'KeyT') this.onSprint?.();
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
