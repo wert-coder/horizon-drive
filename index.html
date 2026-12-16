@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#05070c" />
+    <meta name="description" content="Horizon Drive — an open-world 3D driving experience in your browser." />
+    <title>HORIZON DRIVE</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2305070c'/%3E%3Ccircle cx='32' cy='34' r='16' fill='%23ff6a3d'/%3E%3Crect x='8' y='42' width='48' height='4' rx='2' fill='%234dd8ff'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="hud" class="hud" aria-hidden="true"></div>
+    <div id="menu" class="menu"></div>
+    <div id="boot">
+      <div class="boot-inner">
+        <div class="boot-mark">HORIZON DRIVE</div>
+        <div class="boot-bar"><span></span></div>
+        <div class="boot-note">BUILDING WORLD…</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

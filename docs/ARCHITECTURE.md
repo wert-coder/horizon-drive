@@ -1,0 +1,76 @@
+# Architecture
+
+## Stack
+
+Vite + TypeScript (strict) + three.js r170. No runtime dependencies beyond
+three. No external assets: all geometry, textures and audio are procedural.
+
+## Module map
+
+```
+src/
+  main.ts               wiring, game state machine, save flow, HUD data
+  core/
+    engine.ts           renderer, camera, composer/bloom, RAF loop
+    input.ts            keyboard + gamepad → CarControls
+    types.ts            FROZEN contracts shared by all modules
+  world/
+    terrain.ts          heightfield, surfaces, road blending (WorldSampler)
+    roads.ts            spline loops, ribbon meshes, nearest query (RoadQuery)
+    props.ts            trees/rocks/buildings/poles + colliders (ColliderWorld)
+    sky.ts              sky dome, sun/moon, stars, fog, day cycle
+  vehicle/
+    car.ts              player vehicle physics + visuals + effects
+    traffic.ts          AI cars following road splines
+  camera/chase.ts       chase/far/hood camera
+  ui/
+    hud.ts              speedo, minimap, clock, drift score, toasts
+    menus.ts            title/pause/settings
+  audio/engine-audio.ts WebAudio engine/wind/tire/UI
+  save/save.ts          versioned localStorage save + settings
+```
+
+## Frame order
+
+1. `input.update(dt)` — poll keys/pad.
+2. `car.update(dt, controls)` — physics, visuals, telemetry.
+3. `traffic.update(dt, playerPos)` — AI.
+4. `sky.update(dt, focusPos)` — day cycle + shadow follow.
+5. `chase.update(dt)` — camera.
+6. `audio.update(telemetry, dt)` — engine sound follows RPM.
+7. `hud.update(data)` — gauges/minimap.
+8. `engine.render()` — composer (bloom) or plain renderer.
+
+Paused freezes simulation; sky advances only when playing (and slowly on title).
+
+## Conventions
+
+- Units: meters, seconds, kg-ish. World is 4000 × 4000, centered on origin.
+- Y up. Car forward is local **+Z**. Yaw = `atan2(forward.x, forward.z)`.
+- Strict TypeScript; no `any` unless unavoidable.
+- No new npm dependencies, no external assets, no network calls at runtime.
+- Hot paths avoid allocations (reuse scratch vectors).
+- Module boundaries are the interfaces in `src/core/types.ts`; do not change
+  exported signatures without updating the orchestrator.
+
+## State machine (main.ts)
+
+`title → playing ↔ paused → title`
+
+- Title: menus visible, car parked at spawn, sky ambient.
+- Playing: full sim, autosave every 20 s.
+- Paused: menus visible, sim frozen, save on entry.
+
+## Save schema
+
+`horizon-drive.save.v1` in localStorage:
+player position/quaternion, timeOfDay, stats. Settings live under
+`horizon-drive.settings.v1`. Both validated on load; corrupt data is ignored.
+
+## Performance notes
+
+- Terrain: single displaced plane (~384² verts) + vertex colors.
+- Props: InstancedMesh per variant; spatial hash for collision queries.
+- Roads: ribbon meshes; nearest-road query uses a uniform grid over samples.
+- Shadows: one directional light, 2048 map, follows the player.
+- Low quality: pixel ratio 1, bloom off.

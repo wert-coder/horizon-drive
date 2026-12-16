@@ -1,0 +1,124 @@
+import type * as THREE from 'three';
+
+/** Surface types used for grip, particles and audio. */
+export type SurfaceType = 'asphalt' | 'dirt' | 'grass' | 'sand';
+
+/** Anything the simulation can ask about the ground. */
+export interface WorldSampler {
+  /** World is a square from -size/2..size/2 on X and Z. */
+  readonly size: number;
+  heightAt(x: number, z: number): number;
+  normalAt(x: number, z: number, out?: THREE.Vector3): THREE.Vector3;
+  surfaceAt(x: number, z: number): SurfaceType;
+}
+
+export interface RoadSample {
+  point: THREE.Vector3;
+  tangent: THREE.Vector3;
+  /** Arc length from the start of the spline, in meters. */
+  distance: number;
+}
+
+export interface RoadSpline {
+  id: string;
+  /** Full road width in meters. */
+  width: number;
+  closed: boolean;
+  curve: THREE.CatmullRomCurve3;
+  samples: RoadSample[];
+  /** Total length in meters. */
+  length: number;
+}
+
+export interface RoadHit {
+  spline: RoadSpline;
+  index: number;
+  /** Lateral distance from the centerline, in meters. */
+  distance: number;
+  point: THREE.Vector3;
+  tangent: THREE.Vector3;
+}
+
+export interface RoadQuery {
+  readonly splines: RoadSpline[];
+  /** Nearest road hit within maxDistance, or null. */
+  closest(x: number, z: number, maxDistance?: number): RoadHit | null;
+}
+
+export type ColliderKind = 'tree' | 'rock' | 'building' | 'pole';
+
+export interface Collider {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  kind: ColliderKind;
+}
+
+export interface ColliderWorld {
+  /** Fill `out` with colliders whose footprint overlaps the circle and return it. */
+  queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[];
+}
+
+export interface CarControls {
+  /** -1..1 */
+  steer: number;
+  /** 0..1 */
+  throttle: number;
+  /** 0..1 */
+  brake: number;
+  handbrake: boolean;
+  boost: boolean;
+}
+
+export interface CarTelemetry {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  forward: THREE.Vector3;
+  velocity: THREE.Vector3;
+  speedKph: number;
+  /** Normalized engine speed 0..1. */
+  rpm: number;
+  /** -1 reverse, 0 neutral, 1..6 forward gears. */
+  gear: number;
+  /** Boost reserve 0..1. */
+  boost: number;
+  boosting: boolean;
+  drifting: boolean;
+  /** 0..1 lateral slip intensity. */
+  slip: number;
+  surface: SurfaceType;
+  /** World positions of the four wheels (front-left, front-right, rear-left, rear-right). */
+  wheels: THREE.Vector3[];
+  airborne: boolean;
+}
+
+export interface HudData {
+  telemetry: CarTelemetry;
+  fps: number;
+  /** 0..24 */
+  timeOfDay: number;
+  distanceKm: number;
+  driftScore: number;
+}
+
+export interface GameSettings {
+  quality: 'low' | 'high';
+  /** 0..1 */
+  volume: number;
+  muted: boolean;
+  /** 0.5..1.5 */
+  steerSensitivity: number;
+  /** Real minutes for one in-game day. 0 freezes time. */
+  dayCycleMinutes: number;
+}
+
+export interface MenuCallbacks {
+  onStartNew(): void;
+  onContinue(): void;
+  onResume(): void;
+  onRestart(): void;
+  onSaveQuit(): void;
+  onSettingsChange(settings: GameSettings): void;
+}
