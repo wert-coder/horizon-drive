@@ -1,0 +1,226 @@
+# Handoff — vehicle
+
+Status: done (source complete; `npm run check` and `npm run build` green).
+Owned files: `src/vehicle/car.ts`, `src/vehicle/traffic.ts`, `docs/handoffs/vehicle.md`.
+
+At the time of implementation `src/world/terrain.ts` and `src/world/roads.ts`
+were still stubs, so both systems were verified with a synthetic harness
+(flat + hilly heightfields, 3 closed loops named highway/mountain/town, an
+open connector, colliders, player positions). Re-verify feel in the browser
+once world-core lands.
+
+## Built
+
+### `Car` (`src/vehicle/car.ts`)
+- Planar rigid-body simulation at a fixed internal 1/120 s substep
+  (accumulator, max 8 substeps per frame, frame dt clamped to 0.05 s).
+  State: position + horizontal velocity + yaw + yaw rate, separate vertical
+  velocity with a spring/damper suspension over terrain heights.
+- Per-wheel terrain sampling (FL, FR, RL, RR) drives wheel placement,
+  suspension droop/compression, body pitch/roll from terrain, and telemetry.
+- Longitudinal model: engine accel with 6-speed auto gearbox and torque curve,
+  drag, rolling resistance, coast engine braking, slope gravity from
+  `normalAt`, strong brakes, reverse when holding brake near standstill.
+- Lateral model: speed-sensitive steering, grip-limited yaw rate
+  (`max lat accel / speed`), tire lateral-force cap, slip-angle based slip and
+  drift flags, handbrake rear-grip loss + yaw gain, mild lift-off oversteer,
+  airborne ballistic phase with pitch follow, limited air steer, landing damp.
+- Surfaces: `asphalt 1.0`, `dirt 0.72`, `grass 0.6`, `sand 0.48` scale
+  lateral grip, lateral-force cap, acceleration and steering yaw limit; also
+  select skid-mark color/alpha, dust vs smoke.
+- Boost meter 0..1: drains while boosting with throttle, regenerates slowly,
+  hard lock at empty until > 0.2 to avoid flutter; raises accel and top speed.
+- Collisions: `colliders.queryNear(pos.x, pos.z, 3.5, scratch)` every substep,
+  circle push-out, inward velocity kill, impact/kind-scaled speed loss, yaw
+  kick, small light-collider deflection, tiny vertical hop. Skip colliders
+  whose top is well below the car (jumps/overpasses). World bound clamp to
+  `size/2 - 25` with a soft inward push over the last 30 m.
+- Telemetry is updated in place every frame: position (reference to internal
+  pos), quaternion (yaw), forward, velocity (incl. y), speedKph, rpm, gear
+  (-1 reverse, 0 neutral below 0.6 m/s, 1..6), boost, boosting, drifting, slip,
+  surface, wheels[4] world centers, airborne.
+- `reset(position, yaw)` clamps XZ into world bounds, grounds the car on the
+  sampled surface, zeroes all dynamics, refills boost, clears particles/skid
+  continuity, and updates visuals + telemetry synchronously.
+- Procedural coupe: tapered hull/hood/deck/cabin/roof from generated tapered
+  boxes, clearcoat sunset-orange paint, dark glass, trim/splitter/diffuser,
+  side skirts, mirrors, rear wing, exhaust tips, 4 wheels (dark tires, metallic
+  rims, 5 spokes, hub) that spin (rears lock under handbrake) and steer at the
+  front, emissive headlight lenses + two shadowless `SpotLight`s, brake lenses
+  (emissive 0.55 idle → 3.6 braking), reverse lenses (2.2 in reverse), two
+  additive exhaust flame cones visible while boosting, subtle body pitch/roll
+  from terrain + accel + lateral G. Body meshes cast shadows.
+- Effects: skid marks in one pooled ring-buffer mesh (640 quads, custom
+  shader with per-vertex color + alpha, fades over ~12 s); smoke (asphalt) and
+  dust (off-road) as two pooled `THREE.Points` systems (220 particles each,
+  custom soft-disc shader, per-particle size + alpha), spawned at rear wheels
+  when slipping/handbraking or driving off-road. All pool updates reuse
+  preallocated typed arrays; no per-frame allocations after init.
+
+### `TrafficSystem` (`src/vehicle/traffic.ts`)
+- 12 AI cars lazily spawned once `roads.splines` has usable samples. Prefers
+  closed splines; weighted distribution gives town loops extra cars (3-loop
+  test produced town 5 / highway 4 / mountain 3).
+- Arc-length follow with interpolated `RoadSpline.samples` (binary search,
+  closed wrap incl. last→first segment, open splines bounce and reverse at
+  ends). Lane offset = `dir * width * 0.22` + smoothed avoidance bias. Y from
+  `world.heightAt`, yaw from travel-direction tangent, pitch from height
+  samples ±1.4 m. No NaN paths; invalid arc length/speed/lane self-heal.
+- Spawn placement (first `update` call, once splines and the player position
+  exist): each spline's cars are evenly spaced in arc length, with the phase
+  anchored so one car starts ~90 m (±6 m jitter) from the player's nearest
+  point on that spline. With the 3-loop network this puts live traffic on all
+  three loops near spawn; the remaining cars fill each loop evenly.
+- Speeds by road id/width: highway 18–24 m/s, mountain 12–17, town 9–13
+  (seeded per-car cruise), smoothed with 4.5 m/s² accel / 10 m/s² brake.
+- Avoidance: looks ~25 m ahead for the player and other cars in the same lane
+  (|lateral| < 3.1 m for cars, < 4.6 m for player), scales target speed with
+  gap, extra braking under 12 m, and biases lateral offset away from the
+  player (up to 0.17 × width) when within 26 m. Oncoming traffic inside 18 m
+  biases too.
+- Low-poly cars: shared box body/cabin/wheel/lamp geometries, 10 shared body
+  colors, dark glass, emissive headlights, per-car brake-light material
+  (0.35 idle → 2.8 when slowing below 86% cruise or braking), 4 wheels spinning
+  with speed. Per-frame update is allocation-free.
+
+## Public API / signatures kept
+`Car`:
+- `readonly group: THREE.Group`
+- `readonly telemetry: CarTelemetry`
+- `constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery, colliders: ColliderWorld)`
+- `update(dt: number, controls: CarControls): void`
+- `reset(position: THREE.Vector3, yaw: number): void`
+- `dispose(): void`
+
+`TrafficSystem`:
+- `readonly group: THREE.Group`
+- `constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery)`
+- `update(dt: number, playerPos: THREE.Vector3): void`
+- added `dispose(): void` (not called by `main.ts`)
+
+No changes were made to `main.ts`, `core/types.ts`, or any other module.
+Note: `Car` stores `roads` but does not use it (kept for signature/future
+surface-aware logic).
+
+## Key constants (tuning knobs)
+
+### Car physics (`src/vehicle/car.ts`)
+| Constant | Value | Effect |
+|---|---|---|
+| `FIXED_STEP` / `MAX_SUBSTEPS` | `1/120` s / `8` | physics substep and per-frame cap |
+| `GRAVITY` | `9.81` | vertical + slope gravity |
+| `RIDE_HEIGHT` | `0.62` m | suspension target above wheel-avg ground |
+| `MIN_CLEARANCE` | `0.34` m | hard chassis floor above terrain |
+| `SPRING_K` / `SPRING_DAMP` | `62` / `11.5` | vertical suspension (≈0.16 m static sag) |
+| `WHEELBASE` / `TRACK` / `WHEEL_RADIUS` | `2.7` / `1.64` / `0.34` m | geometry + wheel sampling |
+| `CAR_RADIUS` | `1.28` m | collision circle radius |
+| `MAX_STEER` / `STEER_RATE` | `0.55` rad / `10` /s | low-speed lock; lock shrinks by 72% toward 55 m/s |
+| `LAT_GRIP` / `MAX_LAT_ACCEL` | `8.5` /s / `12.5` m/s² | lateral decay + grip force cap |
+| `MAX_YAW_RATE` | `2.35` rad/s | absolute yaw-rate clamp |
+| `ENGINE_ACCEL` | `10.8` | base drive accel (× torque 0.72..1.0 × gear ratio) |
+| `BRAKE_ACCEL` | `20` m/s² | service brake |
+| `REVERSE_ACCEL` / `MAX_REVERSE_SPEED` | `5.5` m/s² / `12` m/s | reverse drive |
+| `DRAG` / `ROLLING` | `0.0006` / `0.22` | aero + rolling losses |
+| coast engine braking (inline) | `0.4` m/s² | off-throttle decel |
+| `HANDBRAKE_DECEL` | `4.6` m/s² | handbrake drag |
+| `BOOST_ACCEL` | `7` m/s² | extra drive while boosting |
+| `BOOST_DRAIN` / `BOOST_REGEN` | `0.1` /s / `0.045` /s | full tank ~10 s, refill ~22 s |
+| `MAX_FORWARD_SPEED` / `MAX_BOOST_SPEED` | `230/3.6` / `300/3.6` m/s | top-speed clamps |
+| `GEAR_RATIOS` | `[3.55, 2.3, 1.72, 1.35, 1.12, 0.96]` | auto 6-speed; reverse ratio `3.9` |
+| `FINAL_DRIVE` / `REDLINE` | `3.4` / `7800` rpm | rpm normalization |
+| `SHIFT_UP` / `SHIFT_DOWN` / `SHIFT_TIME` | `0.9` / `0.34` / `0.16` s | shift schedule; torque cut ×0.12 during shift |
+| `SURFACE_GRIP` | asphalt `1`, dirt `0.72`, grass `0.6`, sand `0.48` | lateral grip, yaw limit, brake/accel scale |
+| accel surface blend | `0.62 + 0.38 * grip` | accel multiplier |
+| handbrake grip | latRate ×`0.34`, maxLat ×`0.52`, yawLimit ×`2.4`, yaw response `13`/s | drift character |
+| lift-off oversteer | `throttle<.05`, `brake<.05`, speed>`10`, `|steer|>0.22` → latRate ×`0.9`, yawLimit ×`1.12` | mild |
+| yaw grip limit | `MAX_LAT_ACCEL*grip/max(|vF|,3)*1.18` | stable high-speed cornering |
+| slip curve | `atan2(|vL|, max(|vF|,1.5)) / 0.65`, smoothed `14`/s | 0..1 slip |
+| drift flag | grounded, `|vF|>5`, `slip>0.2` (or handbrake, speed>4, slip>0.1) | telemetry/HUD/score |
+| collider vertical skip | car y > `c.y + c.height + 0.9` | jump over low props |
+| collider loss | building `0.85`, rock `0.8`, tree `0.5`, pole `0.22` | impact/22 clamp, keep `1-loss*0.75` |
+| collision impulse | inward ×`1.15`, yaw kick `clamp(impact*0.02,0,0.55)*(0.6+kind)` | light kinds also deflect |
+| world bound | `size/2 - 25`, soft zone last 30 m | clamp + inward force/kill |
+
+### Car effects & visuals
+- `SKID_MAX = 640` quads, width `0.22` m, min segment `0.16` m, `+0.035` m
+  above ground, alpha fade `0.085`/s, material opacity `0.62`.
+  Surface skid alpha: asphalt `0.9`, dirt `0.65`, grass `0.48`, sand `0.68`.
+- `PARTICLE_MAX = 220` each for smoke and dust. Smoke: life 0.55–1.2 s,
+  base size 0.32–0.74 m, alpha 0.55. Dust: life 0.8–1.7 s, base size
+  0.4–0.9 m, alpha 0.5. Shader point size = `aSize * 520 / -viewZ`, clamped 110 px.
+- Emission: asphalt smoke rate = slip-scaled 14–58/s + handbrake 20/s + hard
+  brake 16/s; off-road dust = `(speed-4)*1.5` (cap 46) + slipping 18/s.
+- Paint `0xff4d1a` (metalness 0.7, roughness 0.26, clearcoat 1); glass
+  `0x0c141c`; headlight lens emissive `0xfff1c8` × 2.4; headlight SpotLights
+  `0xffe9c4`, intensity 55, distance 70, angle 0.5, penumbra 0.6, decay 1.6;
+  brake emissive 0.55 idle / 3.6 braking; reverse emissive 2.2; exhaust flame
+  cone radius 0.11, length 0.55, additive `0xff7a2a`.
+
+### Traffic (`src/vehicle/traffic.ts`)
+| Constant | Value |
+|---|---|
+| `TRAFFIC_COUNT` | `12` |
+| `LANE_FRACTION` | `0.22` (× width, signed by direction) |
+| `LOOK_AHEAD` / `PLAYER_RANGE` | `25` m / `26` m |
+| cruise (`cruiseFor`) | highway 18–24, mountain 12–17, town 9–13 m/s |
+| spline weights | town `1.6`, highway `1.1`, mountain `1.0` |
+| `ACCEL` / `BRAKE` | `4.5` / `10` m/s² |
+| target floor | `2` m/s |
+| bias limit / player bias | `0.17 × width` / `0.14 × width` |
+| bias smoothing / lane smoothing | `2.2`/s / `4`/s |
+| player slow zone | ahead 0..24 m, `|lateral| < 4.6`, extra brake < 12 m |
+| car slow zone | ahead 0..25 m, `|lateral| < 3.1`, same dir |
+| car bias | same dir < 12 m: `0.05 × width`; oncoming < 18 m: `0.07 × width` |
+| brake-light glow | `0.35` idle / `2.8` when slowing (`speed < 0.86 cruise` or target < speed - 0.15) |
+| headlight emissive | `1.6` |
+| pitch | height samples ±1.4 m along forward, `atan2(hBehind-hAhead, 2.8) * 0.7`, clamped ±0.25 rad |
+| RNG | LCG seed `0x9e3779b9` (traffic), `0x2f6e2b1` (car effects) |
+
+## Verification notes (synthetic harness, 60 fps frames)
+- 0–60 km/h 1.72 s; 0–100 km/h 3.48 s (2nd gear); normal top speed 230.1 km/h
+  in 5th (rpm 0.88); boost top speed 300.0 km/h (clamped), 280 km/h at ~8.2 s
+  from standstill in 4th-test run with boost held; boost meter still ~0.15.
+- 100–0 km/h braking: 1.42 s, 18.8 m. Reverse after 3 s: 43.2 km/h, gear -1.
+- 120 km/h full-lock steady turn: ~0.89 rad in 2 s, 61.8 m chord, max slip
+  0.23. Handbrake drift (110 km/h, 0.5 s) rotates heading to ~30° with vel
+  direction ~4°; countersteer + throttle recovers slip to ~0.1 in 0.4 s and
+  straightens. Longer 0.8 s handbrake at 110 km/h slides to ~70° and
+  countersteer + throttle recovers in ~1 s; no spin lock.
+- Colliders: building stops car (0.6 km/h left); tree/pole stop or deflect
+  away laterally and continue at ~51 km/h; world edge clamp holds inside.
+- Hilly synthetic world at speed: grounded except brief crest airtime
+  (bump test: ~1 s longest streak), never below `MIN_CLEARANCE`.
+- Traffic 3-loop test: 12 cars, 0 NaN over 30 s, wraps at arc-length zero,
+  speeds 9.4–23.9 m/s, player-ahead test slows 23.5 → 17.6 m/s and biases
+  ~1.4 m sideways; open connector bounces; degenerate/empty splines spawn 0
+  and do not throw.
+
+## Known issues / risks
+- Traffic is visual/AI only: no car↔traffic or traffic↔prop physical
+  collisions; AI dodges/brakes but can be rammed or overlapped by the player.
+- Traffic road-type classification uses spline id substrings (`highway`,
+  `town`, `mountain`) then width/length heuristics. If world-core chooses
+  different ids/widths, adjust `kindOf()`.
+- Headlight SpotLights are always on (constant intensity); not tied to
+  sky/time-of-day (no time API on `WorldSampler`).
+- Skid quads are horizontal ribbons at wheel height; on very steep/uneven
+  terrain they can clip slightly. Marks persist in the world across `reset`.
+- Smoke/dust shaders do not integrate scene fog.
+- `reset()` clears live particles but not skid marks; boost refills to 1.
+- Traffic spawn is phased from the player position seen on the first
+  `update()`; if the player later teleports/resets far away, traffic stays on
+  its loop distribution and catches up over time (no around-player respawn).
+
+## Suggested next steps
+1. Playtest in browser once world-core lands; tune `LAT_GRIP`, handbrake yaw
+   multiplier (`2.4`), `MAX_STEER`, `ENGINE_ACCEL`, `BOOST_DRAIN`, and
+   `SPRING_K`/`SPRING_DAMP` against real terrain and chase camera.
+2. Confirm all three loops are populated and the `kindOf()` id mapping fits
+   the real road network; consider adding `traffic.obstacles` if the player
+   needs car↔traffic collisions later.
+3. If sky exposes night factor to `Car`, scale headlight SpotLight intensity
+   and lens emissive up at night / down at noon.
+4. Optional polish: brake-light bloom tint, tire-smoke color variation by
+   surface, wind/boost trail, skid mark normal alignment to terrain slope.
+5. Perf check 12 traffic cars × 3 `heightAt` calls/frame plus car effect
+   attribute uploads on the target laptop (budget is small).

@@ -74,6 +74,12 @@ function findSpawn(): { position: THREE.Vector3; yaw: number } {
   return { position: new THREE.Vector3(0, terrain.heightAt(0, 0), 0), yaw: 0 };
 }
 
+/** 0 in daylight, 1 after dark, smooth through dawn and dusk. */
+function nightAmount(hours: number): number {
+  const elevation = Math.sin(((hours - 6) / 12) * Math.PI);
+  return 1 - THREE.MathUtils.smoothstep(elevation, -0.12, 0.12);
+}
+
 function applySettings(updated: GameSettings): void {
   Object.assign(settings, updated);
   save.saveSettings(settings);
@@ -208,6 +214,7 @@ sky.setDayLength(settings.dayCycleMinutes * 60);
 engine.onFrame((dt) => {
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
+  car.setNight(nightAmount(sky.timeOfDay));
 
   if (mode === 'playing') {
     car.update(dt, input.controls);
@@ -255,6 +262,52 @@ engine.onFrame((dt) => {
 });
 
 engine.start();
+
+declare global {
+  interface Window {
+    __HD__?: {
+      snapshot(): unknown;
+      setTime(hours: number): void;
+      teleport(x: number, z: number, yaw?: number): void;
+      roadPoints(): Array<{ id: string; width: number; points: number[][] }>;
+    };
+  }
+}
+
+// Debug/QA handle (read-only snapshot of live game state + QA helpers).
+window.__HD__ = {
+  snapshot: () => ({
+    mode,
+    fps: Math.round(fps),
+    pos: car.telemetry.position.toArray().map((n) => +n.toFixed(2)),
+    speedKph: +car.telemetry.speedKph.toFixed(1),
+    gear: car.telemetry.gear,
+    rpm: +car.telemetry.rpm.toFixed(2),
+    surface: car.telemetry.surface,
+    drifting: car.telemetry.drifting,
+    slip: +car.telemetry.slip.toFixed(2),
+    boost: +car.telemetry.boost.toFixed(2),
+    airborne: car.telemetry.airborne,
+    timeOfDay: +sky.timeOfDay.toFixed(2),
+    distanceKm: +stats.distanceKm.toFixed(3),
+    driftScore: Math.round(stats.driftScore),
+    splines: roads.splines.length,
+    hasSave: save.hasSave(),
+  }),
+  setTime: (hours) => sky.setTime(hours),
+  teleport: (x, z, yaw = 0) => {
+    car.reset(new THREE.Vector3(x, terrain.heightAt(x, z), z), yaw);
+    chase.snap();
+  },
+  roadPoints: () =>
+    roads.splines.map((s) => ({
+      id: s.id,
+      width: s.width,
+      points: s.samples
+        .filter((_, i) => i % 40 === 0)
+        .map((p) => [+p.point.x.toFixed(1), +p.point.z.toFixed(1)]),
+    })),
+};
 
 const boot = document.getElementById('boot');
 boot?.classList.add('done');

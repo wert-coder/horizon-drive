@@ -16,69 +16,81 @@ task changes state. Keep IDs stable.
 ## M1 — Swarm modules
 
 ### W1 world-core — terrain + roads
-- [ ] W1-01 Noise heightfield, 4000×4000, vertex-colored, receives shadows
-- [ ] W1-02 Exact `heightAt`/`normalAt` matching mesh displacement
-- [ ] W1-03 Road network: 3 closed spline loops + connectors, ribbon meshes
-- [ ] W1-04 Grid-accelerated `closest()` query, `splines` exposed
-- [ ] W1-05 Terrain blends/flattens under roads; `surfaceAt` honors asphalt
-- [ ] W1-06 Surface classification: asphalt/dirt/grass/sand
+- [x] W1-01 Noise heightfield, 4000×4000, vertex-colored, receives shadows
+- [x] W1-02 Exact `heightAt`/`normalAt` matching mesh displacement
+- [x] W1-03 Road network: 3 closed spline loops + connectors, ribbon meshes
+- [x] W1-04 Grid-accelerated `closest()` query, `splines` exposed
+- [x] W1-05 Terrain blends/flattens under roads; `surfaceAt` honors asphalt
+- [x] W1-06 Surface classification: asphalt/dirt/grass/sand
 
 ### W2 world-dressing — props + sky
-- [ ] W2-01 Instanced trees/rocks/poles with spatial-hash colliders
-- [ ] W2-02 Town cluster: buildings with emissive windows + colliders
-- [ ] W2-03 Sky dome gradient, sun + moon, stars, fog sync
-- [ ] W2-04 Day/night cycle with `setTime`, `setDayLength`
-- [ ] W2-05 Shadow camera follows player, 2048 map
+- [x] W2-01 Instanced trees/rocks/poles with spatial-hash colliders
+- [x] W2-02 Town cluster: buildings with emissive windows + colliders
+- [x] W2-03 Sky dome gradient, sun + moon, stars, fog sync
+- [x] W2-04 Day/night cycle with `setTime`, `setDayLength`
+- [x] W2-05 Shadow camera follows player, 2048 map
 
 ### V vehicle — car + traffic
-- [ ] V-01 Raycast suspension car (4 wheels), tire grip model
-- [ ] V-02 Engine torque curve, 6-speed auto gearbox, reverse
-- [ ] V-03 Drift/handbrake, boost with reserve, air control
-- [ ] V-04 Terrain normals + slope influence; prop collisions
-- [ ] V-05 Procedural car mesh: lights, wheels, brake/boost glow
-- [ ] V-06 Skid marks, tire smoke, dust particles
-- [ ] V-07 Traffic: spline-following AI, offsets, avoidance, respawn
+- [x] V-01 Raycast suspension car (4 wheels), tire grip model
+- [x] V-02 Engine torque curve, 6-speed auto gearbox, reverse
+- [x] V-03 Drift/handbrake, boost with reserve, air control
+- [x] V-04 Terrain normals + slope influence; prop collisions
+- [x] V-05 Procedural car mesh: lights, wheels, brake/boost glow
+- [x] V-06 Skid marks, tire smoke, dust particles
+- [x] V-07 Traffic: spline-following AI, offsets, avoidance, respawn
 
 ### UI interface — HUD + menus
-- [ ] UI-01 Canvas speedometer + gear + RPM + boost
-- [ ] UI-02 Minimap with roads, player arrow, traffic dots
-- [ ] UI-03 Clock, distance, drift score, FPS, toasts
-- [ ] UI-04 Title screen, continue, pause, settings panels
-- [ ] UI-05 Settings: quality, volume, sensitivity, day length
-- [ ] UI-06 Responsive layout down to 900 px wide
+- [x] UI-01 Canvas speedometer + gear + RPM + boost
+- [x] UI-02 Minimap with roads, player arrow, traffic dots
+- [x] UI-03 Clock, distance, drift score, FPS, toasts
+- [x] UI-04 Title screen, continue, pause, settings panels
+- [x] UI-05 Settings: quality, volume, sensitivity, day length
+- [x] UI-06 Responsive layout down to 900 px wide
 
 ### S systems — audio + save
-- [ ] S-01 Engine synth tied to RPM/throttle, master gain
-- [ ] S-02 Wind, tire skid, offroad rumble, boost whoosh
-- [ ] S-03 UI clicks; mute; pause ducking
-- [ ] S-04 Save v1 validation, stats round-trip
-- [ ] S-05 Settings migration/validation and corrupt-save handling
+- [x] S-01 Engine synth tied to RPM/throttle, master gain
+- [x] S-02 Wind, tire skid, offroad rumble, boost whoosh
+- [x] S-03 UI clicks; mute; pause ducking
+- [x] S-04 Save v1 validation, stats round-trip
+- [x] S-05 Settings migration/validation and corrupt-save handling
 
 ## M2 — Integration
 
-- [ ] T10 Merge swarm output, resolve contract drift
-- [ ] T11 `npm run build` green
-- [ ] T12 Playtest: start → drive → drift → pause → resume
-- [ ] T13 Save/reload round-trip verified
+- [x] T10 Merge swarm output, resolve contract drift
+- [x] T11 `npm run build` green
+- [x] T12 Playtest: start → drive → drift → pause → resume
+- [x] T13 Save/reload round-trip verified
 
-## M3 — Polish
+## M3 — Polish (wave 1)
 
-- [ ] T20 Lighting/exposure/bloom tuning across day cycle
-- [ ] T21 Menu and HUD visual polish pass
-- [ ] T22 Camera feel (FOV, shake, collision) tuned
-- [ ] T23 README controls + screenshots
+- [x] T20 Lighting/exposure/bloom tuning across day cycle
+- [x] T21 Menu and HUD visual polish pass
+- [x] T22 Camera feel (FOV, shake, collision) tuned
+- [x] T23 README controls + screenshots
+- [x] T24 Night readability pass (moon + hemisphere fill)
+- [x] T25 Headlights scale with night factor
+- [x] T26 Committed QA harness (`npm run qa`) + QA log
 
 ## M4 — QA
 
-- [ ] T30 5-minute session with zero console errors
-- [ ] T31 Perf check, low-quality mode verified
-- [ ] T32 Gamepad verified
+- [x] T30 5-minute session with zero console errors
+- [x] T31 Perf check, low-quality mode verified
+- [ ] T32 Gamepad verified on hardware
 - [ ] T33 Final commit + release tag
+
+## Wave 2 — "world shocking" pass
+
+- [ ] S2-01 Horizon Sprint mode: 10 glowing gates around the highway loop,
+      timer, best time saved, retry, HUD banner + beacon (`src/game/sprint.ts`)
+- [ ] S2-02 Title/pause entry point for Horizon Sprint
+- [ ] B2-01 Procedural cloud layer, moonlit at night
+- [ ] B2-02 Terrain detail texture + richer vertex color variation + snow caps
+- [ ] V2-01 Player collides with traffic cars (dynamic colliders)
+- [ ] T27 Integrate wave 2, re-run QA, update docs
 
 ## Backlog (post v0.1)
 
 - [ ] Photo mode
-- [ ] Time-trial checkpoints
 - [ ] Weather system (rain, wet grip)
 - [ ] Radio stations / procedural synthwave
 - [ ] Mobile touch controls
