@@ -201,3 +201,116 @@ material lighting/aliasing is still recommended.
    10 m), with the worst asphalt poke unchanged at ~0.14–0.18 m.
 4. Props/traffic owners can rely on `surfaceAt`, `heightAt`, `normalAt`,
    `closest`, and the `highway`/`mountain`/`town` ids.
+
+## Wave 2 — terrain detail (task B2-02)
+
+Status: done; `npm run check` and `npm run build` pass. Only
+`src/world/terrain.ts` and this note were changed this wave. Public API,
+`heightAt` / `normalAt` / `surfaceAt` math, road blending, mesh resolution,
+far backdrop logic and the road-poke fix are unchanged.
+
+### What changed
+
+1. **Procedural detail map (`createDetailTexture`)** attached as
+   `groundMat.map` alongside `vertexColors: true` (three multiplies
+   map × vertex color). Seeded 512×512 canvas of seamless multi-octave value
+   noise, normalized to the full 0.78–1.0 grayscale range.
+   - Tileable: each octave samples a periodic lattice of `cells × cells`
+     random values that wraps at its own period.
+   - `RepeatWrapping`; `repeat = 200` ⇒ one 512² tile covers 20 m of ground
+     (texture `u,v` from PlaneGeometry are 0..1 over the 4000 m plane).
+   - `colorSpace = THREE.NoColorSpace`: the texture is a linear multiply mask,
+     not a colour. Encoding it as sRGB would make three decode 0.89 → ~0.77
+     linear and darken the world. With linear space the mean is ~0.889, about
+     5% darker in display terms (sRGB gamma), so the world is not noticeably
+     dimmed.
+   - `anisotropy = 8` (three clamps to the GPU max), `generateMipmaps = true`,
+     `minFilter = LinearMipmapLinearFilter`, `magFilter = LinearFilter`.
+   - Measured pixels: min 0.780, max 1.000, mean 0.889, grayscale + opaque.
+     Seam step matches interior neighbor steps (tiles cleanly).
+
+2. **Richer vertex colors (`groundColor`)**:
+   - Added a second ~950 m low-frequency fbm (`patch`, freq 0.00105) per
+     vertex: positive patches blend grass toward `GRASS_LUSH` (weight 0.55),
+     negative patches toward `GRASS_DRY` (weight 0.5), on top of the existing
+     mid-frequency dark/light grass mix.
+   - Dirt on slopes is now modulated by dryness
+     (`dirt * (0.7 + 0.18 * dry)`), and a subtle warm/cool macro tint
+     (`±4.5%` red/blue, ±0.9% green from `patch`) adds mid-distance colour
+     variation before rock/snow.
+   - Rock uses new `ROCK_DARK` 0x6e706b → `ROCK_LIGHT` 0x98988f strata
+     mixed by `n` and `patch` (no more flat single gray).
+   - New subtle snow caps: `SNOW_COLOR` 0xe4ecf2 on ground above
+     `smoothstep(128, 152, y + n*8)` where slope is moderate
+     (`1 - smoothstep(0.2, 0.36, slope)`), broken up by `patch`
+     (`0.6 + 0.4 * patchFactor`) and lerped at max 0.9. Only outer-rim peaks
+     (>128 m, outside the drivable centre) get snow; steep rock faces stay
+     exposed. In the playfield 949 of 8,988 vertices above 128 m classify as
+     snow-tinted.
+   - Sand basins and steep/high rock logic unchanged in thresholds.
+
+### New constants (tuning knobs)
+
+| Constant | Value | Effect |
+|---|---|---|
+| `DETAIL_SIZE` | 512 | detail canvas resolution |
+| `DETAIL_REPEAT` | 200 | tiles across the 4000 m plane (20 m per tile) |
+| `DETAIL_MIN` / `DETAIL_MAX` | 0.78 / 1.0 | multiply shade range |
+| `DETAIL_ANISOTROPY` | 8 | grazing-angle sharpness (clamped by GPU) |
+| `DETAIL_OCTAVES` | 8/.5, 16/.27, 32/.15, 64/.08 | periodic lattice cells + weights |
+| detail PRNG seed | `0x7e11a5` | deterministic noise layout |
+| `GRASS_LUSH` | 0x3c6a2e | lush green patch tint |
+| `GRASS_DRY` | 0x99985e | sun-bleached yellow-green patch tint |
+| `ROCK_DARK` / `ROCK_LIGHT` | 0x6e706b / 0x98988f | rock strata range |
+| `SNOW_COLOR` | 0xe4ecf2 | cool white snow |
+| patch frequency | 0.00105 | ~950 m grass/tint patches |
+| snow line | 128..152 m (with `n*8`) | peak snow ramp |
+| snow slope fade | 0.2..0.36 | only moderate-slope snow |
+
+### Verification (wave 2)
+
+- `npm run check` and `npm run build` pass (the latter after a concurrent
+  `sky.ts` edit by another agent settled; no files outside my ownership were
+  touched).
+- Harness (`worldproto/harness.ts`, with a `createImageData/putImageData`
+  canvas stub) re-ran all wave-1 assertions unchanged: 7 splines, spawn
+  0.02 m, ground height range −26..172 m, poke 42/62,221 worst 0.14 m,
+  `heightAt` ≈ 0.0013 ms, `closest` ≈ 0.0004 ms. Texture assertions: 512×512,
+  repeat 200, anisotropy 8, RepeatWrapping, NoColorSpace, mipmaps,
+  min/max/mean 0.780/1.000/0.889, grayscale, seam ≈ interior step. Vertex
+  colors non-flat with both lush and dry grass and snow on high peaks.
+- Headless software renders (perspective rasterizer, vertex colors × detail
+  map, ACES + sRGB, simple sun/sky lighting) in the scratch workspace:
+  `wave2_day.png`, `wave2_sunset.png` (same viewpoint), `wave2_close_day.png`
+  (grass detail), `wave2_peaks.png` (rock strata + snow caps). Not committed.
+  These are approximations of engine lighting, not a substitute for the
+  in-browser look.
+
+### Tradeoffs / notes
+
+- **Boot cost:** Terrain constructor ≈ 294 ms (was ~220 ms) and `setRoads`
+  ≈ 231 ms (was ~200 ms) in node. The added cost is the 512² × 4-octave
+  texture generation (~30–50 ms) plus one extra 2-octave fbm per vertex
+  during the two color repaints. Runtime `heightAt`/`normalAt`/`surfaceAt`/
+  road query perf is unchanged. If boot cost matters, reduce
+  `DETAIL_OCTAVES`/size or reuse `n` for the patch term.
+- **Detail repeat:** 200 tiles × 20 m; noise is stochastic enough that no
+  obvious repetition was visible in the render, but if tiling shows on long
+  straight highway views, lower `DETAIL_REPEAT` (larger tile) or add a
+  second large-scale map. `DETAIL_REPEAT` stays in the requested 180–220
+  range.
+- **Multiplier darkening:** mean linear 0.889 ≈ 5% display darkening after
+  sRGB output; still reads bright in the day render. Raise `DETAIL_MIN` to
+  0.82 if a brighter world is preferred (slightly less grain contrast).
+- **Snow scope:** only peaks above ~128 m (outer rim/far edge in the
+  playfield and the far backdrop); the drivable centre is snow-free. The
+  far ring shares `paintGeometryColors` so it gets matching snow and strata,
+  but it has no UVs and does not use the detail map (intentional; keeps
+  backdrop logic untouched).
+- **Memory / lifecycle:** `createDetailTexture` allocates a temporary
+  `Float32Array` (512²) during construction and holds one 512² RGBA canvas
+  texture on the ground material; no dispose added (same single-boot
+  lifecycle as before).
+- **Harness note:** in Node, the terrain now calls
+  `ctx.createImageData` / `ctx.putImageData`; any headless harness must stub
+  them (browser Canvas2D has both natively).

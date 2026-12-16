@@ -43,12 +43,34 @@ const DIRT_SLOPE = 0.34; // |grad h| ≈ tan(19°)
 /** Normal sampling distance (meters). */
 const NORMAL_EPS = 1.5;
 
+/**
+ * Close-up detail map: tileable value-noise shade multiplied over the vertex
+ * colors. One 512² tile covers 20 m of ground (repeat 200 across 4000 m), so
+ * the grain stays visible under the car without obvious tiling at distance.
+ */
+const DETAIL_SIZE = 512;
+const DETAIL_REPEAT = 200;
+const DETAIL_MIN = 0.78;
+const DETAIL_MAX = 1.0;
+const DETAIL_ANISOTROPY = 8;
+/** Periodic lattice cells + weight per octave (all divide the 512² image). */
+const DETAIL_OCTAVES: ReadonlyArray<readonly [number, number]> = [
+  [8, 0.5],
+  [16, 0.27],
+  [32, 0.15],
+  [64, 0.08],
+];
+
 // sRGB palette (converted to linear working space by THREE.Color).
 const GRASS_DARK = new THREE.Color(0x3f6230);
 const GRASS_LIGHT = new THREE.Color(0x7d9550);
+const GRASS_LUSH = new THREE.Color(0x3c6a2e);
+const GRASS_DRY = new THREE.Color(0x99985e);
 const DIRT_COLOR = new THREE.Color(0x8a7550);
 const SAND_COLOR = new THREE.Color(0xc7b98d);
-const ROCK_COLOR = new THREE.Color(0x83837c);
+const ROCK_DARK = new THREE.Color(0x6e706b);
+const ROCK_LIGHT = new THREE.Color(0x98988f);
+const SNOW_COLOR = new THREE.Color(0xe4ecf2);
 
 const F2 = 0.5 * (Math.sqrt(3) - 1);
 const G2 = (3 - Math.sqrt(3)) / 6;
@@ -176,14 +198,120 @@ class SeededSimplex {
   }
 }
 
+/** Tiny deterministic PRNG (mulberry32) used only for the detail texture. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Seamless multi-octave value-noise detail texture in [0.78, 1.0].
+ *
+ * Each octave samples a periodic lattice, so the 512² image tiles in both
+ * directions. The map is a linear multiplier, not a colour: `NoColorSpace`
+ * skips the sRGB decode that would otherwise darken every texel (0.89 sRGB
+ * would become ~0.77 linear). Mipmaps keep distant ground from shimmering.
+ */
+function createDetailTexture(): THREE.CanvasTexture {
+  const size = DETAIL_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Terrain: 2D canvas context unavailable');
+
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+
+  // One periodic random lattice per octave; wrapping happens at `cells`.
+  const rand = seededRandom(0x7e11a5);
+  const lattices = DETAIL_OCTAVES.map(([cells]) => {
+    const values = new Float32Array(cells * cells);
+    for (let i = 0; i < values.length; i++) values[i] = rand();
+    return values;
+  });
+
+  // First pass: evaluate the octave sum. The theoretical [0, 1] range is
+  // rarely reached by fbm, so normalize the actual min/max afterwards to use
+  // the full DETAIL_MIN..DETAIL_MAX range.
+  const noise = new Float32Array(size * size);
+  let nMin = Number.POSITIVE_INFINITY;
+  let nMax = Number.NEGATIVE_INFINITY;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      let n = 0;
+      for (let o = 0; o < DETAIL_OCTAVES.length; o++) {
+        const cells = DETAIL_OCTAVES[o][0];
+        const values = lattices[o];
+        const fx = u * cells;
+        const fy = v * cells;
+        const x0 = Math.floor(fx);
+        const y0 = Math.floor(fy);
+        const tx = fx - x0;
+        const ty = fy - y0;
+        const sx = tx * tx * (3 - 2 * tx);
+        const sy = ty * ty * (3 - 2 * ty);
+        const ix0 = x0 % cells;
+        const iy0 = y0 % cells;
+        const ix1 = (ix0 + 1) % cells;
+        const iy1 = (iy0 + 1) % cells;
+        const a = values[iy0 * cells + ix0];
+        const b = values[iy0 * cells + ix1];
+        const c = values[iy1 * cells + ix0];
+        const d = values[iy1 * cells + ix1];
+        const top = a + (b - a) * sx;
+        const bot = c + (d - c) * sx;
+        n += (top + (bot - top) * sy) * DETAIL_OCTAVES[o][1];
+      }
+      const idx = y * size + x;
+      noise[idx] = n;
+      nMin = Math.min(nMin, n);
+      nMax = Math.max(nMax, n);
+    }
+  }
+
+  const span = Math.max(1e-6, nMax - nMin);
+  const scale = (DETAIL_MAX - DETAIL_MIN) / span;
+  for (let i = 0; i < noise.length; i++) {
+    const value = Math.round((DETAIL_MIN + (noise[i] - nMin) * scale) * 255);
+    const o = i * 4;
+    data[o] = value;
+    data[o + 1] = value;
+    data[o + 2] = value;
+    data[o + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.name = 'terrain-detail';
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(DETAIL_REPEAT, DETAIL_REPEAT);
+  texture.colorSpace = THREE.NoColorSpace; // linear multiply mask, not colour
+  texture.anisotropy = DETAIL_ANISOTROPY;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  return texture;
+}
+
 /**
  * Procedural heightfield world.
  *
  * - 4000 × 4000 m centered on the origin, Y up.
  * - `heightAt` samples the analytic noise function directly (never mesh
  *   interpolation) and blends toward nearby leveled road surfaces.
- * - One 384² vertex-colored ground mesh plus a cheap square-annulus backdrop
- *   so the horizon does not end at the edge of the playfield.
+ * - One 384² ground mesh with height/slope vertex colors multiplied by a
+ *   procedural detail map, plus a cheap square-annulus backdrop so the horizon
+ *   does not end at the edge of the playfield.
  */
 export class Terrain implements WorldSampler {
   readonly size = WORLD_SIZE;
@@ -203,6 +331,7 @@ export class Terrain implements WorldSampler {
     halfWidth: 0,
   };
   private readonly colorScratch = new THREE.Color();
+  private readonly rockScratch = new THREE.Color();
 
   constructor(scene: THREE.Scene) {
     this.group.name = 'terrain';
@@ -216,6 +345,7 @@ export class Terrain implements WorldSampler {
     );
     this.groundGeo.rotateX(-Math.PI / 2);
     this.groundMat = new THREE.MeshStandardMaterial({
+      map: createDetailTexture(),
       vertexColors: true,
       roughness: 0.95,
       metalness: 0,
@@ -370,7 +500,11 @@ export class Terrain implements WorldSampler {
     geo.computeBoundingSphere();
   }
 
-  /** Vertex colors from height, slope and a little low-frequency variation. */
+  /**
+   * Vertex colors from height, slope, and mid/low-frequency noise: lush vs.
+   * dry grass patches, dirt on slopes, rock on steep/high ground, sand in low
+   * basins, and subtle snow on the high peaks.
+   */
   private paintGeometryColors(geo: THREE.BufferGeometry): void {
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
     const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
@@ -397,25 +531,52 @@ export class Terrain implements WorldSampler {
 
   private groundColor(x: number, y: number, z: number, ny: number, out: THREE.Color): void {
     const n = this.noise.fbm(x * 0.0032 + 13.1, z * 0.0032 - 7.7, 2);
+    const patch = this.noise.fbm(x * 0.00105 + 41.7, z * 0.00105 - 29.3, 2);
     const slope = 1 - ny;
 
-    // Grass base with patchy light/dry variation.
+    // Grass base: mid-frequency mottling, then ~1 km lush/dry patches so
+    // plains read as green pasture vs. sun-bleached grass.
     const grassMix = clamp01(0.5 + n * 0.9);
     out.copy(GRASS_DARK).lerp(GRASS_LIGHT, grassMix);
+    const lush = smoothstep(0.06, 0.5, patch);
+    const dry = smoothstep(0.06, 0.5, -patch);
+    if (lush > 0) out.lerp(GRASS_LUSH, lush * 0.55);
+    if (dry > 0) out.lerp(GRASS_DRY, dry * 0.5);
 
     // Low basins: sandy.
     const sand = 1 - smoothstep(-11, -7, y);
     if (sand > 0) out.lerp(SAND_COLOR, sand * 0.88);
 
-    // Slopes: dry dirt.
+    // Slopes: dry dirt, a little stronger on the dry patches.
     const dirt = smoothstep(0.055, 0.16, slope);
-    if (dirt > 0) out.lerp(DIRT_COLOR, dirt * 0.82);
+    if (dirt > 0) out.lerp(DIRT_COLOR, dirt * (0.7 + 0.18 * dry));
 
-    // High ground and steep faces: exposed rock.
+    // Very-low-frequency warm/cool tint for mid-distance interest.
+    const warm = patch * 0.045;
+    out.r = clamp01(out.r * (1 + warm));
+    out.g = clamp01(out.g * (1 + warm * 0.2));
+    out.b = clamp01(out.b * (1 - warm));
+
+    // High ground and steep faces: exposed rock, with its own light/dark
+    // strata so cliffs do not read as one flat gray.
     const high = smoothstep(72, 128, y + n * 10);
     const steep = smoothstep(0.18, 0.34, slope);
     const rock = clamp01(Math.max(high * 0.95, steep));
-    if (rock > 0) out.lerp(ROCK_COLOR, rock);
+    if (rock > 0) {
+      this.rockScratch
+        .copy(ROCK_DARK)
+        .lerp(ROCK_LIGHT, clamp01(0.5 + n * 0.7 + patch * 0.3));
+      out.lerp(this.rockScratch, rock);
+    }
+
+    // Subtle snow caps: only high ground with moderate slope, broken up by
+    // the large patches so it does not form a hard snow line.
+    const peak = smoothstep(128, 152, y + n * 8);
+    if (peak > 0) {
+      const snowSlope = 1 - smoothstep(0.2, 0.36, slope);
+      const snow = peak * snowSlope * (0.6 + 0.4 * clamp01(0.5 + patch));
+      if (snow > 0) out.lerp(SNOW_COLOR, snow * 0.9);
+    }
 
     // Subtle large-scale value variation keeps flat plains from looking flat.
     const shade = 0.93 + 0.07 * clamp01(0.5 + n);
