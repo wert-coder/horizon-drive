@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RoadSpline, RoadQuery, WorldSampler } from '../core/types';
+import type { Collider, RoadSpline, RoadQuery, WorldSampler } from '../core/types';
 
 const TRAFFIC_COUNT = 12;
 const LANE_FRACTION = 0.22;
@@ -8,6 +8,13 @@ const PLAYER_RANGE = 26;
 const ACCEL = 4.5;
 const BRAKE = 10;
 const WHEEL_RADIUS = 0.3;
+
+/* Dynamic collider presented to the player car. */
+const TRAFFIC_COLLIDER_RADIUS = 1.35;
+const TRAFFIC_COLLIDER_HEIGHT = 1.45;
+const CONTACT_RADIUS = 2.75;
+const BUMP_TIME = 1.1;
+const BUMP_SPEED = 3.5;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -33,6 +40,8 @@ interface TrafficCar {
   fz: number;
   rx: number;
   rz: number;
+  collider: Collider;
+  bump: number;
 }
 
 /**
@@ -134,12 +143,15 @@ export class TrafficSystem {
       if (pDistSq < PLAYER_RANGE * PLAYER_RANGE) {
         const ahead = pdx * fx + pdz * fz;
         const lateral = pdx * rx + pdz * rz;
+        if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
+          car.bump = BUMP_TIME;
+        }
         if (ahead > -5 && Math.abs(lateral) < 4.6) {
           if (ahead > 0 && ahead < 24) {
             const limit = car.cruise * clamp((ahead - 3) / 16, 0.08, 1);
             if (limit < target) target = limit;
           }
-          if (ahead > -4) {
+          if (ahead > -1) {
             const side = lateral >= 0 ? -1 : 1;
             biasTarget = side * car.spline.width * 0.14;
             if (ahead > 0 && ahead < 12) {
@@ -147,6 +159,13 @@ export class TrafficSystem {
             }
           }
         }
+      }
+
+      /* Struck/yield reaction: slow and brake, keep the lane so the player
+         can steer around; resumes cruise shortly after contact ends. */
+      if (car.bump > 0) {
+        target = Math.min(target, BUMP_SPEED);
+        car.bump = Math.max(0, car.bump - step);
       }
 
       /* Traffic ahead in the same lane / oncoming bias. */
@@ -216,6 +235,32 @@ export class TrafficSystem {
         car.wheels[w].rotation.x = car.wheelSpin;
       }
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Dynamic colliders for the player car                              */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * ColliderWorld-compatible query: appends one reusable collider per live
+   * traffic car whose footprint overlaps the query circle. `kind: 'rock'`
+   * gives a solid, heavy-feeling hit (strong speed loss, no light-prop
+   * deflection) without the harsher building response. Does not clear `out`
+   * (the orchestrator runs props.queryNear first). Allocation-free.
+   */
+  queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
+    if (this.cars.length === 0) return out;
+    const reach = radius + TRAFFIC_COLLIDER_RADIUS;
+    const reachSq = reach * reach;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i].collider;
+      if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) continue;
+      const dx = c.x - x;
+      const dz = c.z - z;
+      if (dx * dx + dz * dz > reachSq) continue;
+      if (!out.includes(c)) out.push(c);
+    }
+    return out;
   }
 
   /* ---------------------------------------------------------------- */
@@ -382,6 +427,15 @@ export class TrafficSystem {
       fz: 1,
       rx: 1,
       rz: 0,
+      collider: {
+        x: 0,
+        y: 0,
+        z: 0,
+        radius: TRAFFIC_COLLIDER_RADIUS,
+        height: TRAFFIC_COLLIDER_HEIGHT,
+        kind: 'rock',
+      },
+      bump: 0,
     };
     this.placeCar(car);
     return car;
@@ -408,6 +462,11 @@ export class TrafficSystem {
     const z = this.point.z + car.rz * car.lane;
     const y = this.world.heightAt(x, z);
     car.group.position.set(x, y + 0.02, z);
+    const col = car.collider;
+    col.x = Number.isFinite(x) ? x : 0;
+    col.y = Number.isFinite(y) ? y : 0;
+    col.z = Number.isFinite(z) ? z : 0;
+    if (!Number.isFinite(car.bump)) car.bump = 0;
 
     const yaw = Math.atan2(car.fx, car.fz);
     const hAhead = this.world.heightAt(

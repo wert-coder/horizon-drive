@@ -76,8 +76,16 @@ once world-core lands.
 - Avoidance: looks ~25 m ahead for the player and other cars in the same lane
   (|lateral| < 3.1 m for cars, < 4.6 m for player), scales target speed with
   gap, extra braking under 12 m, and biases lateral offset away from the
-  player (up to 0.17 × width) when within 26 m. Oncoming traffic inside 18 m
+  player (0.14 × width, clamp 0.17 × width) when the player is ahead or
+  alongside (not clearly behind) and within 26 m. Oncoming traffic inside 18 m
   biases too.
+- Dynamic collisions: `queryNear()` exposes one reusable `Collider` per car
+  (`radius 1.35`, `height 1.45`, `kind 'rock'`) to the player's combined
+  `ColliderWorld`; cars within `CONTACT_RADIUS 2.75 m` of the player set a
+  `BUMP_TIME 1.1 s` yield state that caps their speed at `3.5 m/s`, lights the
+  brake lamps, then resumes cruise after contact ends. They keep their lane
+  during a rear-end hit so the player can steer around; the normal player
+  avoidance bias still applies when the player is ahead/alongside.
 - Low-poly cars: shared box body/cabin/wheel/lamp geometries, 10 shared body
   colors, dark glass, emissive headlights, per-car brake-light material
   (0.35 idle → 2.8 when slowing below 86% cruise or braking), 4 wheels spinning
@@ -96,6 +104,8 @@ once world-core lands.
 - `readonly group: THREE.Group`
 - `constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery)`
 - `update(dt: number, playerPos: THREE.Vector3): void`
+- `queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[]`
+  (ColliderWorld-compatible; appends reusable dynamic colliders)
 - added `dispose(): void` (not called by `main.ts`)
 
 No changes were made to `main.ts`, `core/types.ts`, or any other module.
@@ -166,7 +176,10 @@ surface-aware logic).
 | spline weights | town `1.6`, highway `1.1`, mountain `1.0` |
 | `ACCEL` / `BRAKE` | `4.5` / `10` m/s² |
 | target floor | `2` m/s |
-| bias limit / player bias | `0.17 × width` / `0.14 × width` |
+| bias limit / player bias | `0.17 × width` / `0.14 × width` (player bias only when ahead > -1 m) |
+| traffic collider | radius `1.35` m, height `1.45` m, kind `'rock'`, y at ground |
+| `CONTACT_RADIUS` | `2.75` m center distance (combined car radii `2.63`) |
+| `BUMP_TIME` / `BUMP_SPEED` | `1.1` s / `3.5` m/s after contact |
 | bias smoothing / lane smoothing | `2.2`/s / `4`/s |
 | player slow zone | ahead 0..24 m, `|lateral| < 4.6`, extra brake < 12 m |
 | car slow zone | ahead 0..25 m, `|lateral| < 3.1`, same dir |
@@ -196,8 +209,12 @@ surface-aware logic).
   and do not throw.
 
 ## Known issues / risks
-- Traffic is visual/AI only: no car↔traffic or traffic↔prop physical
-  collisions; AI dodges/brakes but can be rammed or overlapped by the player.
+- Player↔traffic collisions are physical via the dynamic collider query, but
+  traffic is kinematic: a struck car does not get displaced along its spline
+  or shoved off the road, and traffic↔traffic / traffic↔props remain
+  non-physical (AI avoidance only). A car can still visually overlap the
+  player slightly at the nose/tail because each traffic car uses one
+  1.35 m-radius circle rather than a capsule.
 - Traffic road-type classification uses spline id substrings (`highway`,
   `town`, `mountain`) then width/length heuristics. If world-core chooses
   different ids/widths, adjust `kindOf()`.
@@ -216,11 +233,97 @@ surface-aware logic).
    multiplier (`2.4`), `MAX_STEER`, `ENGINE_ACCEL`, `BOOST_DRAIN`, and
    `SPRING_K`/`SPRING_DAMP` against real terrain and chase camera.
 2. Confirm all three loops are populated and the `kindOf()` id mapping fits
-   the real road network; consider adding `traffic.obstacles` if the player
-   needs car↔traffic collisions later.
+   the real road network; player↔traffic collisions are live, so consider
+   traffic↔traffic physical contacts if congestion starts looking flat.
 3. If sky exposes night factor to `Car`, scale headlight SpotLight intensity
    and lens emissive up at night / down at noon.
 4. Optional polish: brake-light bloom tint, tire-smoke color variation by
    surface, wind/boost trail, skid mark normal alignment to terrain slope.
 5. Perf check 12 traffic cars × 3 `heightAt` calls/frame plus car effect
    attribute uploads on the target laptop (budget is small).
+
+## Wave 2 — traffic collisions
+
+Status: done. `src/main.ts` already builds `carColliders` from
+`props.queryNear()` followed by `traffic.queryNear()` (when present), so only
+the two owned vehicle files and this doc changed.
+
+### What was added
+- `TrafficSystem.queryNear(x, z, radius, out): Collider[]` matching
+  `ColliderWorld`. It appends one **reusable** `Collider` per live traffic car
+  whose circle overlaps the query circle. It does **not** clear `out` (props
+  run first in the orchestrator) and uses `out.includes(collider)` to avoid
+  duplicates if it is called more than once into the same array.
+- Each `TrafficCar` owns its collider object, created once at spawn:
+  `radius 1.35`, `height 1.45`, `kind: 'rock'`, `y` = ground height.
+  `placeCar()` updates `collider.x/y/z` in place every frame, so no allocation
+  or garbage is produced by queries or updates.
+- `'rock'` was chosen over `'tree'`/`'pole'`: `COLLIDER_HEAVY` gives it
+  building-like solidity (`0.8` loss vs `0.85` for buildings) with strong speed
+  loss and **no** light-prop lateral deflection, which keeps a car-on-car hit
+  from feeling like clipping a pole. `'building'` was avoided because it is the
+  harshest response and a traffic car should not stop the player dead.
+- Traffic yield reaction: when the player is within `CONTACT_RADIUS` (2.75 m,
+  just above the combined 2.63 m collision radii), the car enters a
+  `BUMP_TIME 1.1 s` yield state: target speed is capped at `BUMP_SPEED 3.5 m/s`,
+  brake lights go to `2.8`, and the car stays in its lane so the player can
+  steer around. After contact ends the timer decays and the car accelerates
+  back to cruise at `ACCEL 4.5 m/s²`.
+- The base avoidance lateral bias now applies only when the player is ahead or
+  alongside (`ahead > -1 m`), not when directly behind. This prevents a
+  rear-ended car from swerving into the player's chosen overtaking side.
+- Collision response itself is unchanged in `Car`: it already removes inward
+  velocity, applies kind-scaled speed loss, yaw kick, small light-prop
+  deflection and a tiny hop for all `ColliderWorld` entries.
+
+### Wave 2 constants (`src/vehicle/traffic.ts`)
+| Constant | Value | Purpose |
+|---|---|---|
+| `TRAFFIC_COLLIDER_RADIUS` | `1.35` m | single-circle car footprint |
+| `TRAFFIC_COLLIDER_HEIGHT` | `1.45` m | vertical extent above ground |
+| collider `kind` | `'rock'` | heavy, non-deflecting crash response |
+| `CONTACT_RADIUS` | `2.75` m | center distance that triggers yield |
+| `BUMP_TIME` | `1.1` s | yield duration after last contact |
+| `BUMP_SPEED` | `3.5` m/s | speed cap while yielding |
+| bump brake glow | `2.8` | same brake-light material as normal slowing |
+
+### Verification (synthetic harness, 60 fps)
+- Query API: before traffic init `queryNear` returns the unchanged array
+  (length 0); after init an overlapping query returns exactly 1 collider
+  (`kind 'rock'`, `radius 1.35`, `height 1.45`, `y 0`); calling twice into the
+  same array returns 1 entry (dedup) and the **same object reference**; a query
+  50 m away returns 0.
+- Rear-end test (target cruise forced to 5 m/s, player starts 18 m behind, full
+  throttle): impact at t ≈ 2.4 s / gap 2.72 m. Player speed dropped
+  **74.9 → 4.4 km/h**; target slowed 5.0 → 3.5 m/s with brake glow 2.8; lane
+  stayed at its base (`-1.54`, no swerve). Minimum center separation while
+  near was **2.69 m** (combined radii 2.63), so no tunneling. Over 6 s: 0 NaN
+  frames, 0 large acceleration sign flips (no jitter lock), 0/12 cars off road.
+  After the player braked and fell back, target returned to 5.0 m/s, bump 0.
+- Steer-around test (same rear-end, then full throttle + steer): car was
+  contacted (bump fired), player bounced, steered around, and passed the car:
+  `maxAhead 13.6 m`, player end speed 72.5 km/h, target recovered to cruise
+  5.0 m/s, no NaN, no cars off road.
+- Existing wave-1 traffic harness still passes: 12 cars (highway 4 / mountain
+  3 / town 5), 0 NaN over 30 s, 3 wraps, speeds 9.4–23.9 m/s, lane error 0.21 m;
+  empty/degenerate splines spawn 0; open connector bounces. The "player ahead"
+  case now reaches the 2.75 m contact radius and yields harder
+  (23.5 → 5.3 m/s, brake glow 2.8), which is the intended struck/yield path.
+- Car physics harness unchanged: 0–100 km/h 3.48 s, top speed 230.1 km/h,
+  boost 300 km/h, 100–0 1.42 s/18.8 m, collisions/bounds/crest tests unchanged.
+
+### Wave 2 limitations / risks
+- One circle per traffic car: the 4 m-long body can visually overlap the
+  player's nose/tail before the 2.63 m combined radius resolves. A two-circle
+  capsule (front/rear) would tighten this if it ever looks wrong.
+- Traffic stays kinematic: an impact does not push a car forward/sideways
+  along the spline, only slows it; traffic↔traffic and traffic↔props are still
+  non-physical. Car is not displaced by the player either.
+- Yield is proximity-based, not impulse-based (traffic has no player-velocity
+  input); a player slowly nosing within 2.75 m also triggers the brake/slow
+  reaction. That reads as defensive yielding, but it is not a crash model.
+- `Car`'s existing vertical skip (`pos.y > c.y + c.height + 0.9`) means a car
+  jumping ≥ ~2.35 m above the ground can clear traffic, which is intentional.
+- `queryNear` is allocation-free in steady state (reused collider objects,
+  `includes`/`push` only), but it does not maintain its own spatial index: it
+  scans all 12 cars per query. That is negligible at this count.
