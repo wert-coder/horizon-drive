@@ -146,14 +146,14 @@ function createPalette(): PaletteKey[] {
     key(
       18,
       0x2f4f86, 0xff6f38, 0x221a20, 0xe08a58,
-      0xff8a40, 0x7a90c0, 0x3a2a24, 1.55, 0.82, 1.9,
+      0xff8a40, 0x8a9cc8, 0x5a4a3e, 1.8, 1.35, 1.9,
       0xffa877, 0x6a4a66, 0xff7a52, 0.82,
     ),
     // Dusk — clouds dim to violet before the stars.
     key(
       19,
       0x17244a, 0xb4553f, 0x101018, 0x7a4a44,
-      0xff7a40, 0x3e4f80, 0x201a24, 0.5, 0.9, 1.0,
+      0xff7a40, 0x55688f, 0x3a3034, 0.55, 1.12, 1.0,
       0x8a5a72, 0x2a2438, 0xff8a5a, 0.58,
     ),
     // Night.
@@ -505,7 +505,9 @@ export class SkySystem {
       .normalize();
 
     const sunY = this.sunDir.y;
-    const sunFactor = smoothstep(-0.06, 0.04, sunY);
+    // Keep the warm sun directional alive through the whole sunset so the
+    // ground never falls into a black gap before moonlight takes over.
+    const sunFactor = smoothstep(-0.2, 0.02, sunY);
     const nightFactor = smoothstep(0.0, -0.2, sunY);
     const sunVis = smoothstep(-0.1, 0.01, sunY);
 
@@ -520,7 +522,7 @@ export class SkySystem {
     uniforms.uCloudTime.value = this.cloudTime;
 
     // Directional light: sun by day, moon by night, fading through the swap.
-    const useMoon = sunY < -0.05;
+    const useMoon = sunY < -0.18;
     const source = useMoon ? this.moonDir : this.sunDir;
     this.lightDir.copy(source);
     if (this.lightDir.y < 0.09) {

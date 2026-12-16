@@ -439,11 +439,11 @@ export class Car {
 
     // Headlight spotlights (modest; read at night).
     for (const x of [-0.62, 0.62]) {
-      const light = new THREE.SpotLight(0xffe9c4, 55, 70, 0.5, 0.6, 1.6);
+      const light = new THREE.SpotLight(0xfff1d6, 42, 85, 0.46, 0.75, 1.35);
       light.position.set(x, 0.08, 2.1);
       light.castShadow = false;
       const target = new THREE.Object3D();
-      target.position.set(x * 0.55, -0.7, 18);
+      target.position.set(x * 0.55, -0.9, 22);
       this.bodyPivot.add(target);
       light.target = target;
       this.bodyPivot.add(light);
@@ -546,7 +546,7 @@ export class Car {
   /** 0 = full daylight, 1 = night. Keeps headlight beams subtle in daylight. */
   setNight(night: number): void {
     const n = clamp(finite(night, 0), 0, 1);
-    const intensity = 3 + 62 * n;
+    const intensity = 2 + 46 * n;
     for (const light of this.headlights) light.intensity = intensity;
   }
 

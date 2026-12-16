@@ -96,7 +96,7 @@ function findSpawn(): { position: THREE.Vector3; yaw: number } {
 /** 0 in daylight, 1 after dark, smooth through dawn and dusk. */
 function nightAmount(hours: number): number {
   const elevation = Math.sin(((hours - 6) / 12) * Math.PI);
-  return 1 - THREE.MathUtils.smoothstep(elevation, -0.12, 0.12);
+  return 1 - THREE.MathUtils.smoothstep(elevation, -0.18, 0.02);
 }
 
 function applySettings(updated: GameSettings): void {
