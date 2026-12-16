@@ -80,12 +80,12 @@ task changes state. Keep IDs stable.
 
 ## Wave 2 — "world shocking" pass
 
-- [ ] S2-01 Horizon Sprint mode: 10 glowing gates around the highway loop,
+- [>] S2-01 Horizon Sprint mode: 10 glowing gates around the highway loop,
       timer, best time saved, retry, HUD banner + beacon (`src/game/sprint.ts`)
-- [ ] S2-02 Title/pause entry point for Horizon Sprint
-- [ ] B2-01 Procedural cloud layer, moonlit at night
-- [ ] B2-02 Terrain detail texture + richer vertex color variation + snow caps
-- [ ] V2-01 Player collides with traffic cars (dynamic colliders)
+- [>] S2-02 Title/pause entry point for Horizon Sprint
+- [>] B2-01 Procedural cloud layer, moonlit at night
+- [>] B2-02 Terrain detail texture + richer vertex color variation + snow caps
+- [>] V2-01 Player collides with traffic cars (dynamic colliders)
 - [ ] T27 Integrate wave 2, re-run QA, update docs
 
 ## Backlog (post v0.1)

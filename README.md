@@ -29,6 +29,7 @@ npm run qa        # headless smoke test + screenshots (needs a Chromium)
 | Handbrake / drift | Space | A |
 | Boost | Shift | X |
 | Camera | C | — |
+| Horizon Sprint | T | — |
 | Reset to road | R | — |
 | Mute | M | — |
 | Pause | Esc | Start |
