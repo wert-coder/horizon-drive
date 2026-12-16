@@ -244,3 +244,14 @@ untouched in this wave. `npm run check` and `npm run build` pass.
   pitch can show elongated wisps.
 - Night cloud rim only appears near the moon direction; clouds on the far side
   of the sky are plain dark blue-grey silhouettes.
+
+## Orchestrator integration notes — twilight + headlights
+
+- `sunFactor` now spans `smoothstep(-0.2, 0.02, sunY)` and the directional
+  switches from sun to moon at `sunY < -0.18`, so the sunset light does not
+  drop into a dark gap between 18:05 and 18:45.
+- Sunset/dusk palette hemi sky/ground and intensity were raised (18:00:
+  `0x8a9cc8` / `0x5a4a3e`, 1.35; 19:00: `0x55688f` / `0x3a3034`, 1.12) so
+  the foreground stays drivable after the sun drops.
+- `main.ts` `nightAmount` uses `1 - smoothstep(elevation, -0.18, 0.02)` so
+  headlights ramp in through dusk instead of snapping on at sunset.

@@ -796,10 +796,12 @@ export class Car {
     const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
     const rawSlip = clamp(slipAngle / 0.65, 0, 1);
     this.slip += (rawSlip - this.slip) * Math.min(1, 14 * h);
+    const steering = Math.abs(controls.steer) > 0.06;
     this.drifting =
       grounded &&
       Math.abs(vF) > 5 &&
-      (this.slip > 0.27 || (controls.handbrake && speedAbs > 4 && this.slip > 0.1));
+      ((this.slip > 0.27 && (steering || this.slip > 0.55)) ||
+        (controls.handbrake && speedAbs > 4 && this.slip > 0.1));
 
     /* Integrate. */
     this.vel.x = fx * vF + rx * vL;
@@ -1125,15 +1127,17 @@ export class Car {
     if (dt > 0 && grounded && speed > 3) {
       const offroad = this.surface !== 'asphalt';
       const hardBrake = controls.brake > 0.75 && speed > 16;
+      const steering = Math.abs(controls.steer) > 0.06;
+      const sliding = this.slip > 0.3 && (steering || this.slip > 0.55);
       const slipping =
-        this.slip > 0.24 ||
+        sliding ||
         hardBrake ||
         (controls.handbrake && speed > 3.5 && this.slip > 0.06);
       if (slipping) this.emitSkid();
 
       if (!offroad) {
         let rate = 0;
-        if (this.slip > 0.24) rate += clamp(this.slip * 75, 14, 58);
+        if (sliding) rate += clamp(this.slip * 60, 12, 46);
         if (controls.handbrake && speed > 4) rate += 20;
         if (hardBrake) rate += 16;
         if (rate > 0) {
@@ -1248,10 +1252,10 @@ export class Car {
     d.life[cursor] = life;
     d.maxLife[cursor] = life;
     d.baseSize[cursor] = dust
-      ? 0.32 + this.rand() * 0.4
-      : 0.27 + this.rand() * 0.34;
+      ? 0.26 + this.rand() * 0.32
+      : 0.2 + this.rand() * 0.3;
     d.size[cursor] = d.baseSize[cursor];
-    d.alpha[cursor] = dust ? 0.42 : 0.46;
+    d.alpha[cursor] = dust ? 0.34 : 0.36;
     if (dust) this.dustCursor = (cursor + 1) % PARTICLE_MAX;
     else this.smokeCursor = (cursor + 1) % PARTICLE_MAX;
   }
@@ -1286,7 +1290,7 @@ export class Car {
       d.pos[i3 + 1] += d.vel[i3 + 1] * dt;
       d.pos[i3 + 2] += d.vel[i3 + 2] * dt;
       d.size[i] = d.baseSize[i] * (1 + age * 1.8);
-      d.alpha[i] = Math.pow(t, 1.3) * (dust ? 0.5 : 0.55);
+      d.alpha[i] = Math.pow(t, 1.3) * (dust ? 0.38 : 0.42);
     }
     if (any) {
       posAttr.needsUpdate = true;

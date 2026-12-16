@@ -1,22 +1,24 @@
 # HORIZON DRIVE
 
 Open-world 3D driving in the browser. Procedural world, arcade-sim handling,
-day/night cycle, traffic, drift scoring, procedural audio, and autosave.
+day/night cycle with drifting clouds, traffic, drift scoring, a timed Horizon
+Sprint mode, procedural audio, and autosave.
 
 ![Title screen](docs/screenshots/title.jpg)
 
-| Sunset | Night | Settings |
-| --- | --- | --- |
-| ![Sunset](docs/screenshots/sunset.jpg) | ![Night](docs/screenshots/night.jpg) | ![Settings](docs/screenshots/settings.jpg) |
+| Horizon Sprint | Town | Sunset | Night |
+| --- | --- | --- | --- |
+| ![Horizon Sprint](docs/screenshots/sprint.jpg) | ![Town](docs/screenshots/town.jpg) | ![Sunset](docs/screenshots/sunset.jpg) | ![Night](docs/screenshots/night.jpg) |
 
 ## Run
 
 ```sh
 npm install
-npm run dev       # http://localhost:5173
-npm run build     # production bundle in dist/
-npm run preview   # serve the production build
-npm run qa        # headless smoke test + screenshots (needs a Chromium)
+npm run dev        # http://localhost:5173
+npm run build      # production bundle in dist/
+npm run preview    # serve the production build
+npm run qa         # headless smoke test + screenshots (needs a Chromium)
+npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
 ```
 
 ## Controls
@@ -36,12 +38,18 @@ npm run qa        # headless smoke test + screenshots (needs a Chromium)
 
 ## Features
 
-- 4 km × 4 km procedural terrain with highway, mountain and town road loops
-- Raycast-suspension car: gearbox, boost, drift, terrain-aware grip
-- AI traffic, day/night cycle, sky, stars, shadows, bloom
-- Canvas speedometer, minimap, drift score, toasts
+- 4 km × 4 km procedural terrain with highway, mountain and town road loops,
+  detail grain, grass/rock/sand variation and snow-dusted peaks
+- Raycast-suspension car: 6-speed auto gearbox, boost, drift, terrain-aware
+  grip, headlights that come on at dusk, skid marks, smoke and dust
+- Collidable AI traffic that yields and recovers after a bump
+- Day/night cycle with procedural drifting clouds, sun, moon, stars, fog,
+  player-following shadows and bloom
+- **Horizon Sprint**: 10 glowing gates around the highway loop, live timer,
+  next-gate arrow, beacon column, finish card and persistent best time
+- Canvas speedometer, minimap, drift score, toasts, cinematic title and pause
 - Procedural WebAudio engine and effects
-- Save/resume with autosave and persistent settings (quality, volume,
+- Save/resume with autosave, plus persistent settings (quality, volume, mute,
   steering sensitivity, day length)
 
 ## Tech

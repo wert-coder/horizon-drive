@@ -76,17 +76,19 @@ task changes state. Keep IDs stable.
 - [x] T30 5-minute session with zero console errors
 - [x] T31 Perf check, low-quality mode verified
 - [ ] T32 Gamepad verified on hardware
-- [ ] T33 Final commit + release tag
+- [x] T33 Final commit + release tag
 
 ## Wave 2 — "world shocking" pass
 
-- [>] S2-01 Horizon Sprint mode: 10 glowing gates around the highway loop,
+- [x] S2-01 Horizon Sprint mode: 10 glowing gates around the highway loop,
       timer, best time saved, retry, HUD banner + beacon (`src/game/sprint.ts`)
-- [>] S2-02 Title/pause entry point for Horizon Sprint
-- [>] B2-01 Procedural cloud layer, moonlit at night
-- [>] B2-02 Terrain detail texture + richer vertex color variation + snow caps
-- [>] V2-01 Player collides with traffic cars (dynamic colliders)
-- [ ] T27 Integrate wave 2, re-run QA, update docs
+- [x] S2-02 Title/pause entry point for Horizon Sprint
+- [x] B2-01 Procedural cloud layer, moonlit at night
+- [x] B2-02 Terrain detail texture + richer vertex color variation + snow caps
+- [x] V2-01 Player collides with traffic cars (dynamic colliders)
+- [x] T27 Integrate wave 2, re-run QA, update docs
+- [x] T28 Committed Sprint QA harness (`npm run qa:sprint`)
+- [x] T29 Twilight fill + softer headlights; collision smoke tuned
 
 ## Backlog (post v0.1)
 

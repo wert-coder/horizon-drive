@@ -15,14 +15,17 @@ src/
     input.ts            keyboard + gamepad → CarControls
     types.ts            FROZEN contracts shared by all modules
   world/
-    terrain.ts          heightfield, surfaces, road blending (WorldSampler)
+    terrain.ts          heightfield, detail texture, surfaces (WorldSampler)
     roads.ts            spline loops, ribbon meshes, nearest query (RoadQuery)
     props.ts            trees/rocks/buildings/poles + colliders (ColliderWorld)
-    sky.ts              sky dome, sun/moon, stars, fog, day cycle
+    sky.ts              sky/cloud shader, sun/moon, stars, fog, day cycle
   vehicle/
     car.ts              player vehicle physics + visuals + effects
-    traffic.ts          AI cars following road splines
+    traffic.ts          AI cars following road splines + dynamic colliders
   camera/chase.ts       chase/far/hood camera
+  game/
+    sprint.ts           Horizon Sprint gates, timing, overlay, best time
+    sprint.css          Sprint overlay styles
   ui/
     hud.ts              speedo, minimap, clock, drift score, toasts
     menus.ts            title/pause/settings
@@ -34,12 +37,13 @@ src/
 
 1. `input.update(dt)` — poll keys/pad.
 2. `car.update(dt, controls)` — physics, visuals, telemetry.
-3. `traffic.update(dt, playerPos)` — AI.
-4. `sky.update(dt, focusPos)` — day cycle + shadow follow.
-5. `chase.update(dt)` — camera.
-6. `audio.update(telemetry, dt)` — engine sound follows RPM.
-7. `hud.update(data)` — gauges/minimap.
-8. `engine.render()` — composer (bloom) or plain renderer.
+3. `sprint.update(dt, telemetry)` — gate checks, timer, overlay (Sprint only).
+4. `traffic.update(dt, playerPos)` — AI.
+5. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
+6. `chase.update(dt)` — camera.
+7. `audio.update(telemetry, dt)` — engine sound follows RPM.
+8. `hud.update(data)` — gauges/minimap.
+9. `engine.render()` — composer (bloom) or plain renderer.
 
 Paused freezes simulation; sky advances only when playing (and slowly on title).
 
@@ -65,12 +69,17 @@ Paused freezes simulation; sky advances only when playing (and slowly on title).
 
 `horizon-drive.save.v1` in localStorage:
 player position/quaternion, timeOfDay, stats. Settings live under
-`horizon-drive.settings.v1`. Both validated on load; corrupt data is ignored.
+`horizon-drive.settings.v1`; the Sprint best time lives under
+`horizon-drive.sprint.v1`. All are validated on load; corrupt data is ignored.
 
 ## Performance notes
 
-- Terrain: single displaced plane (~384² verts) + vertex colors.
+- Terrain: single displaced plane (~384² verts) + vertex colors + one 512²
+  detail texture.
+- Sky: one dome shader for gradient, sun/moon, stars and clouds; no extra
+  cloud mesh or per-frame allocations.
 - Props: InstancedMesh per variant; spatial hash for collision queries.
+- Traffic: 12 reusable collider objects, updated in place.
 - Roads: ribbon meshes; nearest-road query uses a uniform grid over samples.
 - Shadows: one directional light, 2048 map, follows the player.
 - Low quality: pixel ratio 1, bloom off.

@@ -327,3 +327,15 @@ the two owned vehicle files and this doc changed.
 - `queryNear` is allocation-free in steady state (reused collider objects,
   `includes`/`push` only), but it does not maintain its own spatial index: it
   scans all 12 cars per query. That is negligible at this count.
+
+## Orchestrator integration notes — drift gate + smoke
+
+- `drifting` now requires steering input (or extreme slip > 0.55, or
+  handbrake), so a bump/road-curve slide with no steering no longer lights the
+  HUD DRIFT pill.
+- Skid smoke only emits while steering/handbrake sliding (or hard braking);
+  particle base size is 0.20–0.50 m and effective alpha 0.36–0.42 (dust
+  0.26–0.58 m / 0.38), which keeps smoke readable without large blobs.
+- Headlight spotlights: `0xfff1d6`, 42 m night intensity, 85 m range, 0.46 rad
+  cone, 0.75 penumbra, 1.35 decay, target `(±0.34, -0.9, 22)`. `setNight`
+  scales intensity `2 + 46 * n` (2 in daylight).
