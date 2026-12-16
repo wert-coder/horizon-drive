@@ -32,12 +32,16 @@ const MENU_HTML = `
         <div class="hd-actions hd-reveal" style="--d: 240ms">
           <button type="button" class="hd-btn hd-btn-primary" data-action="continue">CONTINUE</button>
           <button type="button" class="hd-btn" data-action="new">NEW DRIVE</button>
+          <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+            <span class="hd-btn-label">HORIZON SPRINT</span><span class="hd-btn-tag">TIMED RUN</span>
+          </button>
           <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">SETTINGS</button>
         </div>
         <div class="hd-legend hd-reveal" style="--d: 320ms" aria-label="Controls">
           <span class="hd-legend-item"><kbd>WASD</kbd>DRIVE</span>
           <span class="hd-legend-item"><kbd>SPACE</kbd>DRIFT</span>
           <span class="hd-legend-item"><kbd>SHIFT</kbd>BOOST</span>
+          <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
           <span class="hd-legend-item"><kbd>C</kbd>CAMERA</span>
           <span class="hd-legend-item"><kbd>M</kbd>MUTE</span>
           <span class="hd-legend-item"><kbd>ESC</kbd>PAUSE</span>
@@ -58,6 +62,9 @@ const MENU_HTML = `
           <p class="hd-pause-sub">Take a breath. Your progress is saved.</p>
           <div class="hd-actions hd-actions-compact">
             <button type="button" class="hd-btn hd-btn-primary" data-action="resume">RESUME</button>
+            <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+              <span class="hd-btn-label">HORIZON SPRINT</span><span class="hd-btn-tag">TIMED RUN</span>
+            </button>
             <button type="button" class="hd-btn" data-action="restart">RESTART DRIVE</button>
             <button type="button" class="hd-btn" data-action="settings">SETTINGS</button>
             <button type="button" class="hd-btn hd-btn-ghost" data-action="quit">SAVE &amp; QUIT TO TITLE</button>
@@ -238,6 +245,9 @@ export class Menus {
           break;
         case 'new':
           this.cb.onStartNew();
+          break;
+        case 'sprint':
+          this.cb.onStartSprint();
           break;
         case 'settings':
           this.openSettings();

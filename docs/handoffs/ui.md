@@ -156,3 +156,26 @@ removed or renamed.
    (mute key, future presets).
 4. If low-quality mode is tuned further, disable scrim/card `backdrop-filter`
    for that path.
+
+## Wave 2 — sprint entries
+
+- **Menus (`src/ui/menus.ts`)**: added a `HORIZON SPRINT` button with
+  `data-action="sprint"` (`.hd-btn.hd-btn-sprint`, label + `TIMED RUN` tag)
+  to the title view (order: CONTINUE when save / NEW DRIVE / HORIZON SPRINT /
+  SETTINGS) and the pause view (RESUME / HORIZON SPRINT / RESTART DRIVE /
+  SETTINGS / SAVE & QUIT TO TITLE). The overlay click switch now routes
+  `sprint` to the new `MenuCallbacks.onStartSprint()`. Title legend includes
+  `T SPRINT`. DOM order keeps keyboard focus order sane; the primary/first
+  focus target is unchanged (primary button), `aria-hidden` / `inert`,
+  transitions and settings flows are untouched.
+- **HUD (`src/ui/hud.ts`)**: controls hint row 3 now reads
+  `R RESET · T SPRINT · ESC PAUSE`; it still fades out with the whole hint
+  after `HINT_MS` (and row 3 stays hidden under 720 px as before).
+- **Skin (`src/ui/ui.css`)**: `.hd-btn-sprint` = secondary cyan action
+  (left cyan inset bar, cyan-tinted glass, stronger cyan hover glow) with a
+  `.hd-btn-tag` pill (`TIMED RUN`, slightly smaller in compact pause actions).
+  `.hd-legend` max-width raised 640 → 700 px so the seven legend items sit
+  on one row at 1280×720.
+- Verified title + pause at 1280×720 and 900×600 (no overflow), sprint click
+  emits `onStartSprint` from both views; `npm run check` and
+  `npm run build` green.
