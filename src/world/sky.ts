@@ -18,6 +18,12 @@ const STAR_RADIUS = 4200;
 const STAR_COUNT = 1500;
 const SEED_STARS = 0x5eed5eed;
 
+/** Cloud drift in projected-sky units per real second (shader applies). */
+const CLOUD_DRIFT_X = 0.0035;
+const CLOUD_DRIFT_Y = 0.0012;
+/** Wrap the cloud clock so float precision never degrades the noise. */
+const CLOUD_TIME_WRAP = 100000;
+
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -50,6 +56,10 @@ interface PaletteKey {
   sunIntensity: number;
   hemiIntensity: number;
   glow: number;
+  cloudLit: THREE.Color;
+  cloudShade: THREE.Color;
+  cloudRim: THREE.Color;
+  cloudOpacity: number;
 }
 
 function key(
@@ -64,6 +74,10 @@ function key(
   sunIntensity: number,
   hemiIntensity: number,
   glow: number,
+  cloudLit: number,
+  cloudShade: number,
+  cloudRim: number,
+  cloudOpacity: number,
 ): PaletteKey {
   return {
     t,
@@ -77,31 +91,85 @@ function key(
     sunIntensity,
     hemiIntensity,
     glow,
+    cloudLit: new THREE.Color(cloudLit),
+    cloudShade: new THREE.Color(cloudShade),
+    cloudRim: new THREE.Color(cloudRim),
+    cloudOpacity,
   };
 }
 
 function createPalette(): PaletteKey[] {
   return [
-    // Midnight — navy sky, cool moonlight.
-    key(0, 0x050914, 0x0b1630, 0x03060d, 0x0a1426, 0x8fb0ff, 0x2a3a68, 0x11141f, 0.26, 0.98, 0.0),
-    // Pre-dawn.
-    key(4.5, 0x0a1330, 0x27355c, 0x070a16, 0x1a2542, 0xff9a66, 0x2f3f6e, 0x16131c, 0.22, 0.92, 0.15),
-    // Sunrise — warm orange horizon, blue zenith.
-    key(6, 0x2a4f86, 0xff8a4c, 0x1a1620, 0xd47a54, 0xff9a52, 0x6a7fb0, 0x3a2a24, 1.45, 0.62, 1.6),
+    // Midnight — navy sky, cool moonlight, dark blue-grey clouds.
+    key(
+      0,
+      0x050914, 0x0b1630, 0x03060d, 0x0a1426,
+      0x8fb0ff, 0x2a3a68, 0x11141f, 0.26, 0.98, 0.0,
+      0x34486e, 0x0f1828, 0xa8c0f0, 0.46,
+    ),
+    // Pre-dawn — clouds pick up the first faint warmth.
+    key(
+      4.5,
+      0x0a1330, 0x27355c, 0x070a16, 0x1a2542,
+      0xff9a66, 0x2f3f6e, 0x16131c, 0.22, 0.92, 0.15,
+      0x3c4560, 0x151b2c, 0xb08a8a, 0.48,
+    ),
+    // Sunrise — peach-lit clouds over a warm horizon.
+    key(
+      6,
+      0x2a4f86, 0xff8a4c, 0x1a1620, 0xd47a54,
+      0xff9a52, 0x6a7fb0, 0x3a2a24, 1.45, 0.62, 1.6,
+      0xffb489, 0x604a5c, 0xff9a5c, 0.72,
+    ),
     // Morning.
-    key(7.5, 0x4a7fc0, 0xffd0a0, 0x2a2a2a, 0xc8b7a8, 0xffd9a8, 0x9db8e0, 0x4a3b2a, 2.2, 0.76, 0.9),
-    // Noon — neutral warm sun, pale cyan horizon.
-    key(12, 0x3d7ed6, 0xcfe6f5, 0x4a5560, 0xbcd8ee, 0xfff6e6, 0xbcd8ff, 0x4a3b2a, 2.8, 0.95, 0.35),
+    key(
+      7.5,
+      0x4a7fc0, 0xffd0a0, 0x2a2a2a, 0xc8b7a8,
+      0xffd9a8, 0x9db8e0, 0x4a3b2a, 2.2, 0.76, 0.9,
+      0xfff1de, 0xaebbd0, 0xffd9a8, 0.70,
+    ),
+    // Noon — bright white cumulus with cool shaded bases.
+    key(
+      12,
+      0x3d7ed6, 0xcfe6f5, 0x4a5560, 0xbcd8ee,
+      0xfff6e6, 0xbcd8ff, 0x4a3b2a, 2.8, 0.95, 0.35,
+      0xffffff, 0x9fb2cc, 0xfff2d8, 0.78,
+    ),
     // Late afternoon gold.
-    key(16.5, 0x4576b8, 0xffd08a, 0x3a3430, 0xd8c3a0, 0xffe0a0, 0xa8c0e0, 0x4a3b2a, 2.5, 0.82, 0.9),
-    // Sunset — the money shot.
-    key(18, 0x2f4f86, 0xff6f38, 0x221a20, 0xe08a58, 0xff8a40, 0x7a90c0, 0x3a2a24, 1.55, 0.82, 1.9),
-    // Dusk.
-    key(19, 0x17244a, 0xb4553f, 0x101018, 0x7a4a44, 0xff7a40, 0x3e4f80, 0x201a24, 0.5, 0.9, 1.0),
+    key(
+      16.5,
+      0x4576b8, 0xffd08a, 0x3a3430, 0xd8c3a0,
+      0xffe0a0, 0xa8c0e0, 0x4a3b2a, 2.5, 0.82, 0.9,
+      0xfff0d2, 0xaab4cc, 0xffe0a0, 0.72,
+    ),
+    // Sunset — orange-pink cloud bellies, purple shadow.
+    key(
+      18,
+      0x2f4f86, 0xff6f38, 0x221a20, 0xe08a58,
+      0xff8a40, 0x7a90c0, 0x3a2a24, 1.55, 0.82, 1.9,
+      0xffa877, 0x6a4a66, 0xff7a52, 0.82,
+    ),
+    // Dusk — clouds dim to violet before the stars.
+    key(
+      19,
+      0x17244a, 0xb4553f, 0x101018, 0x7a4a44,
+      0xff7a40, 0x3e4f80, 0x201a24, 0.5, 0.9, 1.0,
+      0x8a5a72, 0x2a2438, 0xff8a5a, 0.58,
+    ),
     // Night.
-    key(20.5, 0x070c1e, 0x16213c, 0x05070e, 0x131d34, 0x9ab4ff, 0x2b3b68, 0x11141f, 0.27, 0.94, 0.0),
+    key(
+      20.5,
+      0x070c1e, 0x16213c, 0x05070e, 0x131d34,
+      0x9ab4ff, 0x2b3b68, 0x11141f, 0.27, 0.94, 0.0,
+      0x34486e, 0x0f1828, 0xa8c0f0, 0.46,
+    ),
     // Wrap back to midnight.
-    key(24, 0x050914, 0x0b1630, 0x03060d, 0x0a1426, 0x8fb0ff, 0x2a3a68, 0x11141f, 0.26, 0.98, 0.0),
+    key(
+      24,
+      0x050914, 0x0b1630, 0x03060d, 0x0a1426,
+      0x8fb0ff, 0x2a3a68, 0x11141f, 0.26, 0.98, 0.0,
+      0x34486e, 0x0f1828, 0xa8c0f0, 0.46,
+    ),
   ];
 }
 
@@ -128,12 +196,41 @@ uniform vec3 uMoonDir;
 uniform float uSunGlow;
 uniform float uSunVis;
 uniform float uMoonVis;
+uniform vec3 uCloudLit;
+uniform vec3 uCloudShade;
+uniform vec3 uCloudRim;
+uniform float uCloudOpacity;
+uniform float uCloudTime;
+uniform vec2 uCloudDrift;
 varying vec3 vDir;
 
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 4; i++) {
+    v += a * vnoise(p);
+    p = rot * p * 2.03 + 13.7;
+    a *= 0.5;
+  }
+  return v / 0.9375;
 }
 
 void main() {
@@ -147,16 +244,48 @@ void main() {
   vec3 sunDir = normalize(uSunDir);
   float sd = max(dot(dir, sunDir), 0.0);
   col += uSunColor * uSunGlow * (pow(sd, 5.0) * 0.22 + pow(sd, 64.0) * 0.35);
-  float sunDisc = smoothstep(0.9992, 0.99975, sd);
-  col += uSunColor * sunDisc * uSunVis * 5.0;
 
   vec3 moonDir = normalize(uMoonDir);
   float md = max(dot(dir, moonDir), 0.0);
-  float moonDisc = smoothstep(0.9995, 0.99985, md);
-  col += uMoonColor * (moonDisc * 2.0 + pow(md, 100.0) * 0.1) * uMoonVis;
 
   // Faint blue airglow hugging the night horizon.
   col += vec3(0.01, 0.02, 0.05) * uMoonVis * (1.0 - smoothstep(0.0, 0.55, abs(h)));
+
+  // Stylised cloud band on a virtual plane projected onto the dome. Density
+  // fades out toward the horizon and zenith, leaving a clear high sky.
+  if (uCloudOpacity > 0.002 && h > 0.0) {
+    vec2 cuv = dir.xz / (dir.y + 0.2) * 0.6;
+    vec2 drift = uCloudTime * uCloudDrift;
+    float n1 = fbm(cuv + drift);
+    float n2 = fbm(cuv * 2.13 + vec2(-drift.x * 1.6, drift.y * 1.1) + 19.7);
+    float shape = n1 * 0.7 + n2 * 0.3;
+    shape = clamp((shape - 0.5) * 1.32 + 0.5, 0.0, 1.0);
+    float cloud = smoothstep(0.48, 0.72, shape);
+    float band = smoothstep(0.02, 0.14, h) * (1.0 - smoothstep(0.52, 0.95, h));
+    float alpha = cloud * band * uCloudOpacity;
+
+    if (alpha > 0.001) {
+      float density = smoothstep(0.5, 0.85, shape);
+      vec3 cloudCol = mix(uCloudShade, uCloudLit, density);
+      // Puffy internal texture.
+      cloudCol *= 0.92 + 0.16 * n2;
+      // Undersides darken toward the horizon.
+      cloudCol = mix(cloudCol, uCloudShade, (1.0 - smoothstep(0.15, 0.55, h)) * 0.26);
+      // Warm kiss on the sun-facing side.
+      cloudCol += uSunColor * pow(sd, 3.0) * 0.14 * uSunVis;
+      // Bright rim on cloud edges toward the sun (day) or moon (night).
+      float edge = cloud * (1.0 - cloud) * 3.6;
+      float rim = pow(sd, 6.0) * uSunVis + pow(md, 10.0) * uMoonVis;
+      cloudCol += uCloudRim * rim * edge * 0.7;
+      col = mix(col, cloudCol, alpha);
+    }
+  }
+
+  // Sun and moon discs sit in front of the cloud layer so they always read.
+  float sunDisc = smoothstep(0.9992, 0.99975, sd);
+  col += uSunColor * sunDisc * uSunVis * 5.0;
+  float moonDisc = smoothstep(0.9995, 0.99985, md);
+  col += uMoonColor * (moonDisc * 2.0 + pow(md, 100.0) * 0.1) * uMoonVis;
 
   gl_FragColor = vec4(col, 1.0);
 
@@ -201,9 +330,14 @@ export class SkySystem {
   private readonly sunColor = new THREE.Color();
   private readonly hemiSky = new THREE.Color();
   private readonly hemiGround = new THREE.Color();
+  private readonly cloudLit = new THREE.Color();
+  private readonly cloudShade = new THREE.Color();
+  private readonly cloudRim = new THREE.Color();
   private sunIntensity = 2.8;
   private hemiIntensity = 0.95;
   private glow = 0.35;
+  private cloudOpacity = 0.7;
+  private cloudTime = 0;
 
   constructor(scene: THREE.Scene) {
     this.palette = createPalette();
@@ -220,6 +354,12 @@ export class SkySystem {
         uSunGlow: { value: this.glow },
         uSunVis: { value: 1 },
         uMoonVis: { value: 0 },
+        uCloudLit: { value: this.cloudLit },
+        uCloudShade: { value: this.cloudShade },
+        uCloudRim: { value: this.cloudRim },
+        uCloudOpacity: { value: this.cloudOpacity },
+        uCloudTime: { value: 0 },
+        uCloudDrift: { value: new THREE.Vector2(CLOUD_DRIFT_X, CLOUD_DRIFT_Y) },
       },
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
@@ -314,8 +454,13 @@ export class SkySystem {
   }
 
   update(dt: number, playerPos: THREE.Vector3): void {
-    if (dt > 0 && this.dayLength > 0) {
-      this.timeOfDay = (this.timeOfDay + (dt / this.dayLength) * 24) % 24;
+    if (dt > 0 && Number.isFinite(dt)) {
+      if (this.dayLength > 0) {
+        this.timeOfDay = (this.timeOfDay + (dt / this.dayLength) * 24) % 24;
+      }
+      // Clouds drift on their own clock (paused when dt = 0, wrapped to keep
+      // float precision in the shader noise).
+      this.cloudTime = (this.cloudTime + dt) % CLOUD_TIME_WRAP;
     }
     this.apply(this.timeOfDay, playerPos);
   }
@@ -338,9 +483,13 @@ export class SkySystem {
     this.sunColor.lerpColors(a.sun, b.sun, f);
     this.hemiSky.lerpColors(a.hemiSky, b.hemiSky, f);
     this.hemiGround.lerpColors(a.hemiGround, b.hemiGround, f);
+    this.cloudLit.lerpColors(a.cloudLit, b.cloudLit, f);
+    this.cloudShade.lerpColors(a.cloudShade, b.cloudShade, f);
+    this.cloudRim.lerpColors(a.cloudRim, b.cloudRim, f);
     this.sunIntensity = a.sunIntensity + (b.sunIntensity - a.sunIntensity) * f;
     this.hemiIntensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * f;
     this.glow = a.glow + (b.glow - a.glow) * f;
+    this.cloudOpacity = a.cloudOpacity + (b.cloudOpacity - a.cloudOpacity) * f;
   }
 
   private apply(t: number, playerPos: THREE.Vector3): void {
@@ -367,6 +516,8 @@ export class SkySystem {
     uniforms.uSunGlow.value = this.glow * (0.3 + 0.7 * sunVis);
     uniforms.uSunVis.value = sunVis;
     uniforms.uMoonVis.value = nightFactor;
+    uniforms.uCloudOpacity.value = this.cloudOpacity;
+    uniforms.uCloudTime.value = this.cloudTime;
 
     // Directional light: sun by day, moon by night, fading through the swap.
     const useMoon = sunY < -0.05;

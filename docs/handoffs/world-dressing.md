@@ -150,3 +150,97 @@ sky.setTime(hours), sky.setDayLength(seconds), sky.update(dt, playerPos)
    orchestrator-level link) if daytime windows read too "lit".
 5. Optional: add water/shore-aware scatter and cluster trees into groves for a
    more authored look.
+
+## Wave 2 — clouds
+
+Status: done. Procedural cloud layer added to `src/world/sky.ts`; `props.ts`
+untouched in this wave. `npm run check` and `npm run build` pass.
+
+### Built
+
+- **One draw call, no new mesh.** Clouds extend the existing `SKY_FRAG`
+  fragment shader on the sky dome (still a single `BackSide` sphere with
+  `depthWrite: false`, `renderOrder = -1000`, following the player). No extra
+  geometry, material or scene object.
+- **Shape.** Direction is projected onto a virtual cloud plane
+  (`dir.xz / (dir.y + 0.2) * 0.6`); two 4-octave value-noise `fbm` layers
+  (`n1` + rotated `n2` at 2.13× frequency) combine 70/30, contrast-shaped
+  (`(shape − 0.5) · 1.32 + 0.5`), then soft-thresholded with
+  `smoothstep(0.48, 0.72)`. A height band mask
+  `smoothstep(0.02, 0.14, h) · (1 − smoothstep(0.52, 0.95, h))` keeps the
+  horizon and zenith sparse and the mid-sky dense. The existing output-space
+  dither after `tonemapping_fragment` / `colorspace_fragment` also dithers the
+  clouds, so there is no banding in either render path.
+- **Drift.** `SkySystem` keeps a scalar `cloudTime` advanced in `update(dt)` by
+  `dt` (wrapped at `CLOUD_TIME_WRAP`), independent of `dayLength`, and frozen
+  when `dt <= 0`. `uCloudTime` is multiplied by `uCloudDrift` (a preallocated
+  `Vector2`) in the shader. Layer 2 scrolls in a different direction/speed for
+  parallax. No per-frame allocations: scalar + existing scratch colour writes
+  only.
+- **Colour by time of day.** Each of the 10 palette keyframes now also carries
+  `cloudLit`, `cloudShade`, `cloudRim` (linear `THREE.Color`) and
+  `cloudOpacity`, lerped in `samplePalette`:
+  - Noon: white lit tops, cool blue-grey shaded bases, opacity 0.78.
+  - Sunrise / sunset: peach/orange-pink lit clouds with purple-grey shadow,
+    warm orange rim (`cloudRim`) toward the sun, opacity 0.72–0.82.
+  - Dusk: violet clouds dimming, opacity 0.58.
+  - Night: dark blue-grey bodies (`#34486e` / `#0f1828`), pale moonlit rim
+    (`#a8c0f0`) on edges facing the moon, opacity 0.46.
+- **Shading.** `mix(cloudShade, cloudLit, density)` with a `0.92 + 0.16·n2`
+  internal texture, undersides darkened toward the horizon, a small warm
+  `uSunColor` kiss on the sun-facing side, and an edge rim
+  (`cloud·(1−cloud)·3.6`) weighted by `pow(dot(dir, sunDir), 6)·sunVis` plus
+  `pow(dot(dir, moonDir), 10)·moonVis`.
+- **Compositing order.** Base gradient → sun halo → airglow → clouds → sun disc
+  → moon disc → tone-map/colour-space → dither. Mixing clouds before the discs
+  keeps the sun and moon readable through the layer (confirmed at 17:51), while
+  the halo and warm horizon gradient stay behind the clouds. Stars are additive
+  `Points` drawn after the dome, so they still read over the night cloud layer.
+- **Both render paths.** `SKY_FRAG` still writes `gl_FragColor` before
+  `#include <tonemapping_fragment>` and `#include <colorspace_fragment>`; the
+  clouds therefore render identically through the bloom composer and the direct
+  low-quality path (no-ops in the composer's linear HDR target).
+
+### Cloud tuning knobs
+
+| Knob | Value | Where | Notes |
+| --- | --- | --- | --- |
+| `CLOUD_DRIFT_X` / `CLOUD_DRIFT_Y` | 0.0035 / 0.0012 | `sky.ts` const → `uCloudDrift` | projected-UV drift per real second |
+| `CLOUD_TIME_WRAP` | 100000 s | `sky.ts` | wraps `cloudTime` to keep noise precision |
+| plane offset / UV scale | 0.2 / 0.6 | `SKY_FRAG` literals | projection `dir.xz / (dir.y + 0.2) * 0.6` |
+| `fbm` octaves / layer 2 scale | 4 / 2.13 | `SKY_FRAG` literals | second layer also scrolls faster/opposite |
+| contrast / threshold | 1.32 / 0.48–0.72 | `SKY_FRAG` literals | lower threshold = more coverage |
+| band mask | 0.02–0.14, 0.52–0.95 | `SKY_FRAG` literals | horizon fade-in, zenith fade-out |
+| rim / sun kiss / underside | 0.7 / 0.14 / 0.26 | `SKY_FRAG` literals | rim strength, warm tint, lower-sky shading |
+| `cloudLit` / `cloudShade` / `cloudRim` / `cloudOpacity` | per keyframe | `createPalette()` | 10 keyframes in `sky.ts` |
+
+### Verification (Wave 2)
+
+- `npm run check` and `npm run build` pass; existing node smoke test still
+  prints `OK` (sun path, light offset 320, freeze/advance, palette).
+- Headless Chromium (Brave, SwiftShader) WebGL renders through the game's
+  bloom composer (`RenderPass` + `UnrealBloomPass` + `OutputPass`) at:
+  noon 12:00, sunset 18:10, sunset 17:51 (facing the sun), night 21:30,
+  night 21:30 zenith, plus the direct (no-composer) path at 18:10.
+  - Noon: soft white mid-sky cumulus, clear zenith/horizon.
+  - 18:10: warm orange-pink cloud bellies, sunset gradient intact.
+  - 17:51: sun disc and halo clearly visible through the cloud layer.
+  - 21:30: dark blue-grey cloud bodies; stars and moon read clearly.
+  - Direct path matches the composer look (no washout, no banding).
+  - 0 console errors, 0 shader errors; `frozenSame = true` (two `update(0)`
+    frames identical) and `driftChanged = true` (frame after `update(4, …)`
+    differs).
+
+### Known issues / risks (clouds)
+
+- Cloud `fbm` adds ~32 value-noise samples per sky pixel (2 layers × 4
+  octaves); this is the main extra fragment cost on the low-quality path. If
+  that matters on weak GPUs, drop to 3 octaves or skip layer 2 in `SKY_FRAG`.
+- Cloud drift runs on real `dt`, so `setDayLength(0)` freezes the day cycle but
+  clouds keep drifting; only `dt = 0` freezes them.
+- `setTime` does not reset `cloudTime`; layout is continuous across time jumps.
+- Clouds are a 2D plane projection, so shapes near the horizon are stretched;
+  the band fade hides most of it, but looking along the horizon at very low
+  pitch can show elongated wisps.
+- Night cloud rim only appears near the moon direction; clouds on the far side
+  of the sky are plain dark blue-grey silhouettes.
