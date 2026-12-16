@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
-    "qa": "node scripts/qa-smoke.mjs"
+    "qa": "node scripts/qa-smoke.mjs",
+    "qa:sprint": "node scripts/qa-sprint.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
