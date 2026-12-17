@@ -56,7 +56,9 @@ const sleep = (ms) => page.waitForTimeout(ms);
 const snap = () => page.evaluate(() => window.__HD__?.snapshot() ?? null);
 
 await page.goto(url, { waitUntil: 'load' });
-await sleep(2200);
+// Cold CDN loads of the ~880 kB bundle can take several seconds.
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 20000 });
+await page.locator('button[data-action="new"]').first().waitFor({ state: 'visible', timeout: 10000 });
 
 const glb = await page.evaluate(async () => {
   const res = await fetch('models/car.glb');
@@ -66,7 +68,7 @@ check('car.glb served', glb.status === 200 && glb.bytes > 500_000, `${glb.bytes}
 check('title actions visible', (await page.locator('button[data-action]:visible').count()) >= 3);
 
 await page.locator('button[data-action="new"]:visible').first().click();
-await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 5000 });
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
 await sleep(900);
 let s = await snap();
 check('GLB model attached', s.carModel === true, JSON.stringify({ carModel: s.carModel }));
