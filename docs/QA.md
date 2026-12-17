@@ -255,7 +255,7 @@ Static Assets, `wrangler.jsonc`, 4 files / 2.9 MB, version
 - Touch controls verified with synthetic pointer events on emulated phone;
   physical device pass pending.
 
-## Wave 4 verification — pass (v0.3.0 living world)
+## Wave 4 verification — pass (v0.3.1 living world)
 
 Run 2026-12-18 against the local production build (`npm run preview`,
 1440×900 desktop; 844×390 phone emulation with `hasTouch`, `isMobile`).
@@ -265,7 +265,7 @@ Headless Chromium via ANGLE/Metal.
 |---|---|
 | Typecheck (`npm run check`) | pass |
 | Production build | pass, ~880 kB JS / ~244 kB gzip, 58 kB CSS |
-| Acceptance (`npm run qa:aaa`) | 18/18 checks, 0 console issues |
+| Acceptance (`npm run qa:aaa`) | 19/19 checks, 0 console issues |
 | Mobile (`npm run qa:mobile`) | 11/11 checks, 0 console issues |
 | Smoke (`npm run qa`) | pass, 0 console issues |
 | Sprint (`npm run qa:sprint`) | pass, 10/10 gates, best kept on retry/reload |
@@ -288,6 +288,7 @@ Headless Chromium via ANGLE/Metal.
 | Two-way traffic fleet active | 44 cars, 44 GLB, 24 visible |
 | Valley loop + wider highway built | 10 routes, highway 20 m |
 | Wildlife populated | 24 deer, 54 birds |
+| Roadways clear of props | 0 static colliders on asphalt |
 | Horn startles wildlife | nearest 92.1 m, fleeing 0 → 4 |
 | Crash stops car / deals damage / no rebound | 48 → 0.1 km/h, 4% damage |
 | Sprint starts | running |

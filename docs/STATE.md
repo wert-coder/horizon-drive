@@ -1,8 +1,8 @@
 # State — resume here
 
-**Phase:** Wave 4 "living world" complete and integrated; v0.3.0 (wider
+**Phase:** Wave 4 "living world" complete and integrated; v0.3.1 (wider
 roads + valley route, 44-car two-way traffic, wildlife, horn, touch controls,
-speed-blur feel pass) deployed to Cloudflare Workers. Live site:
+speed-blur feel pass; junction guardrail hotfix) deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production.
 **Last updated:** 2026-12-18.
@@ -117,6 +117,8 @@ integration, QA and commits.
 - Wildlife flee steering is straight-line (can clip trees during long chases).
 - Touch controls verified with synthetic pointer events and mobile emulation;
   physical iOS/Android pass still pending.
+- Guardrails/delineators/streetlights are now kept off all roadways and stop
+  short of junction mouths; `qa:aaa` asserts 0 static colliders on asphalt.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
   meet (visual only; no height pokes).
 - Mountain loop grade maxes at 9.0%.

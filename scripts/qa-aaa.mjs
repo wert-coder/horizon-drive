@@ -136,6 +136,8 @@ check(
   `${roads.length} routes, highway ${highway?.width} m`,
 );
 check('wildlife populated', s.wildlife.deer >= 16 && s.wildlife.birds >= 24, JSON.stringify({ deer: s.wildlife.deer, birds: s.wildlife.birds }));
+const roadwayBlockers = await page.evaluate(() => window.__HD__.roadwayBlockers());
+check('roadways clear of props', roadwayBlockers === 0, `${roadwayBlockers} static colliders on asphalt`);
 
 // Hoot the horn from ~90 m away: deer within earshot bolt.
 const deerAt = s.wildlife.nearestDeerAt;

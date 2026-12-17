@@ -354,6 +354,7 @@ declare global {
       setTime(hours: number): void;
       teleport(x: number, z: number, yaw?: number): void;
       roadPoints(): Array<{ id: string; width: number; points: number[][] }>;
+      roadwayBlockers(): number;
     };
   }
 }
@@ -413,6 +414,7 @@ window.__HD__ = {
         .filter((_, i) => i % 40 === 0)
         .map((p) => [+p.point.x.toFixed(1), +p.point.z.toFixed(1)]),
     })),
+  roadwayBlockers: () => props.countRoadwayBlockers(),
 };
 
 const boot = document.getElementById('boot');

@@ -136,6 +136,8 @@ task changes state. Keep IDs stable.
       enabled by `?touch=1`, touch capability, or ≤ 820 px viewport
 - [x] W4-08 Feel pass: radial speed blur + vignette, impact-only camera shake,
       stronger FOV kick/yaw response
-- [x] W4-09 QA: extend `qa:aaa` to 18 checks, add `qa:mobile` (11 checks),
+- [x] W4-09 QA: extend `qa:aaa` to 19 checks, add `qa:mobile` (11 checks),
       update smoke/visual keys
 - [x] W4-10 Integration, screenshot refresh, docs, deploy v0.3.0
+- [x] W4-11 Hotfix: guardrails no longer cross the highway at valley-connector
+      mouths; roadside furniture skips any roadway; `qa:aaa` road-blocker check

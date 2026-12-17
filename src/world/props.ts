@@ -1434,6 +1434,31 @@ export class PropSystem implements ColliderWorld {
     return out;
   }
 
+  /**
+   * QA diagnostic: number of static colliders whose centre sits inside a
+   * drivable roadway. Must stay 0 — roadside furniture belongs on the
+   * shoulder, and junction mouths must be left open.
+   */
+  countRoadwayBlockers(): number {
+    const out: Collider[] = [];
+    let count = 0;
+    for (const spline of this.roads.splines) {
+      const half = spline.width * 0.5;
+      const limit = half - 0.5;
+      const limitSq = limit * limit;
+      for (let i = 0; i < spline.samples.length; i += 2) {
+        const p = spline.samples[i].point;
+        this.queryNear(p.x, p.z, half + 1, out);
+        for (const c of out) {
+          const dx = c.x - p.x;
+          const dz = c.z - p.z;
+          if (dx * dx + dz * dz < limitSq) count++;
+        }
+      }
+    }
+    return count;
+  }
+
   private addCollider(
     x: number,
     y: number,
@@ -1563,6 +1588,17 @@ export class PropSystem implements ColliderWorld {
       if (ex * ex + ez * ez < r2) return true;
     }
     return false;
+  }
+
+  /**
+   * True when (x, z) sits on any roadway (plus `pad`), including a fold of the
+   * same spline on a tight bend. Keeps guardrails, delineators and other
+   * roadside furniture out of junction mouths and off the asphalt.
+   */
+  private overRoadway(x: number, z: number, pad = 1.2): boolean {
+    const hit = this.roads.closest(x, z, 32);
+    if (!hit) return false;
+    return hit.distance < hit.spline.width * 0.5 + pad;
   }
 
   /** Interpolate a spline at arc length `distance`; tangent is normalized in XZ. */
@@ -2472,6 +2508,7 @@ export class PropSystem implements ColliderWorld {
       const x = this.pointScratch.x + nx * side * off;
       const z = this.pointScratch.z + nz * side * off;
       if (this.nearOpenRoadEnd(x, z, 10)) continue;
+      if (this.overRoadway(x, z, 0.8)) continue;
       const y = this.world.heightAt(x, z);
       const faceX = -nx * side;
       const faceZ = -nz * side;
@@ -3048,7 +3085,8 @@ export class PropSystem implements ColliderWorld {
           if (filled >= capacity) break;
           const x = this.pointScratch.x + nx * s * lateral + rand(rng, -0.15, 0.15);
           const z = this.pointScratch.z + nz * s * lateral + rand(rng, -0.15, 0.15);
-          if (this.nearOpenRoadEnd(x, z, 10)) continue;
+          if (this.nearOpenRoadEnd(x, z, 12)) continue;
+          if (this.overRoadway(x, z, 0.6)) continue;
           const y = this.world.heightAt(x, z);
 
           this.quatScratch.setFromAxisAngle(this.upAxis, yaw);
@@ -3100,7 +3138,7 @@ export class PropSystem implements ColliderWorld {
     const quat = new THREE.Quaternion();
 
     for (const spline of this.roads.splines) {
-      if (spline.id !== 'highway' && spline.id !== 'mountain' && !spline.id.includes('valley')) {
+      if (spline.id !== 'highway' && spline.id !== 'mountain' && spline.id !== 'valley') {
         continue;
       }
       if (!spline.samples || spline.samples.length < 2 || spline.length < 20) continue;
@@ -3124,7 +3162,18 @@ export class PropSystem implements ColliderWorld {
           const bz = p1.z + n1z * side * lateral;
           const yA = this.world.heightAt(ax, az);
           const yB = this.world.heightAt(bx, bz);
-          if (this.nearOpenRoadEnd((ax + bx) * 0.5, (az + bz) * 0.5, 12)) continue;
+          const mx = (ax + bx) * 0.5;
+          const mz = (az + bz) * 0.5;
+          // Leave a real opening at junction mouths (connectors meet the host
+          // road at an angle) and never run a rail across another roadway.
+          if (this.nearOpenRoadEnd(mx, mz, 22)) continue;
+          if (
+            this.overRoadway(ax, az, 1) ||
+            this.overRoadway(bx, bz, 1) ||
+            this.overRoadway(mx, mz, 1)
+          ) {
+            continue;
+          }
 
           quat.setFromAxisAngle(this.upAxis, Math.atan2(t0.x, t0.z));
           pos.set(ax, yA, az);
