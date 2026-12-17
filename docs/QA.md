@@ -26,7 +26,7 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 | Title actions | ≥ 3 visible |
 | GLB attached | `carModel: true` |
 | W accelerates forward | 6.2 m in 1.4 s |
-| A steers left | 0.93 m left of heading |
+| A steers left | 1.52 m left of heading |
 | Crash stops the car | 36 → 0.1 km/h at highway guardrail |
 | Crash deals damage | 3% on the chassis meter |
 | No post-crash rebound | 0.1 km/h after impact |
@@ -65,6 +65,24 @@ at 107 km/h stopped dead on the rail.
 | Grades | highway 5.5%, mountain 9.0%, town 7.5%, connectors 4.0–8.0% |
 | Network | 7 splines (14/10/9/10/10/10/10 m), 15 road meshes, 66,714 tris |
 | Visual pass | highway 4-lane dashes, rural dashed centre, mountain double yellow, town concrete curbs + dropped-curb mouths, gravel shoulders, clean junctions; no pokes day/dusk/night, chase/far/hood |
+
+### Post-release handling tune (v0.2.1)
+
+Player feedback: sharp turns felt unavailable and the chase camera made the
+car look like it lagged behind. Fixes:
+
+- Asphalt lateral grip raised 13 → 17.5 m/s² (1.33 g → 1.78 g), max yaw rate
+  2.6 → 3.0 rad/s, steering lock 0.55 → 0.60 rad; yaw response 10 → 14.
+- Keyboard turn-in smoothing 4.2 → 7.0/s (full lock in ~0.14 s), recentre
+  9 → 11/s, opposite-lock 10 → 12/s.
+- Off-road grip softened less: dirt 0.72 → 0.80, grass 0.60 → 0.68,
+  sand 0.48 → 0.55.
+- Chase/far camera look-ahead sign fixed: it now leads **into** the corner
+  (the old sign aimed outside the turn, visually cancelling it); yaw follow
+  6.5 → 9/s.
+- Re-verified: at ~80 km/h full lock gives ~0.7–0.88 rad/s (≈32 m radius),
+  handbrake still initiates a scored drift, guardrail impact still stops the
+  car (36 → 0.1 km/h), `qa`, `qa:sprint`, `qa:aaa` all green.
 
 ## Wave 2 verification — pass (v0.1.0)
 

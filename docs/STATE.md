@@ -1,7 +1,8 @@
 # State — resume here
 
-**Phase:** Wave 3 "AAA overhaul" complete and integrated. QA green across all
-harnesses; ready to commit/release as v0.2.0.
+**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.1 handling
+fix (sharper grip/steering + camera leads the corner). QA green across all
+harnesses.
 **Last updated:** 2026-12-17.
 
 ## How to resume in a fresh session

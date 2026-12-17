@@ -49,7 +49,7 @@ const HOOD_CLEAR = 0.35;
 const LOOK_OMEGA = 15;
 const SPRING_ZETA = 1.05;
 const SPRING_SUBSTEP = 1 / 90;
-const YAW_FOLLOW = 6.5;
+const YAW_FOLLOW = 9;
 const LEAN_RATE = 6;
 const LEAN_ACCEL = 0.0017;
 const LEAN_HOOD = 0.0022;
@@ -326,8 +326,10 @@ export class ChaseCamera {
     const vSide = vx * rx + vz * rz;
     const reach = (far ? FAR_LOOK : CHASE_LOOK) + sp * (far ? FAR_LOOK_SPEED : CHASE_LOOK_SPEED);
     const ahead = reach + clamp(vF, 0, 75) * 0.08;
+    // vSide and rx/rz are the car's LEFT axis; positive steer is left. Look
+    // into the corner so the camera leads the turn instead of cancelling it.
     const shift = clamp(
-      vSide * 0.12 - steer * (2.4 + sp * 1.2),
+      vSide * 0.12 + steer * (2.4 + sp * 1.2),
       -4.5,
       4.5,
     );

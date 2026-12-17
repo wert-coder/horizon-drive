@@ -34,14 +34,15 @@ const CAR_RADIUS = 1.3;
 
 /* Steering: low-speed lock plus a grip-derived speed limit so full lock at
  * any speed equals the available lateral grip (linear, never twitchy). */
-const MAX_STEER = 0.55;
+const MAX_STEER = 0.60;
 const STEER_RATE = 14;
-const STEER_RETURN = 10;
+const STEER_RETURN = 12;
 
-/* Lateral grip. 13 m/s^2 ~ 1.33 g of cornering force on asphalt. */
-const LAT_ACCEL_MAX = 13.0;
+/* Lateral grip. 17.5 m/s^2 ~ 1.78 g of cornering force on asphalt: arcade-
+ * sharp turn-in without the car snapping into a spin. */
+const LAT_ACCEL_MAX = 17.5;
 const LAT_RATE = 8.0;
-const MAX_YAW_RATE = 2.6;
+const MAX_YAW_RATE = 3.0;
 
 /* Handbrake: rear grip drops and yaw authority rises for a catchable slide. */
 const HANDBRAKE_LAT_RATE = 0.28;
@@ -81,9 +82,9 @@ const SHIFT_TIME = 0.14;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
   asphalt: 1,
-  dirt: 0.72,
-  grass: 0.6,
-  sand: 0.48,
+  dirt: 0.8,
+  grass: 0.68,
+  sand: 0.55,
 };
 
 /* Crash response: fully inelastic normal kill + impact-proportional loss. */
@@ -1018,7 +1019,7 @@ export class Car {
     let targetYaw = (vF / WHEELBASE) * Math.tan(this.steerAngle);
     targetYaw = clamp(targetYaw, -yawLimit, yawLimit);
     if (grounded) {
-      const response = handbrake ? HANDBRAKE_RESPONSE : 10;
+      const response = handbrake ? HANDBRAKE_RESPONSE : 14;
       this.yawRate += (targetYaw - this.yawRate) * Math.min(1, response * h);
       if (Math.abs(controls.steer) < 0.05 && !handbrake) {
         this.yawRate *= 1 - 2.0 * h;

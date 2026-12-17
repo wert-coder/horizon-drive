@@ -82,7 +82,7 @@ export class Input {
 
     // Analog-feeling keyboard steering: quick initial turn-in, smooth recentre.
     const delta = steerTarget - this.steerValue;
-    const rate = steerTarget === 0 ? 9 : Math.sign(delta) === Math.sign(steerTarget) ? 4.2 : 10;
+    const rate = steerTarget === 0 ? 11 : Math.sign(delta) === Math.sign(steerTarget) ? 7 : 12;
     this.steerValue += delta * Math.min(1, rate * dt);
     this.controls.steer = Math.max(-1, Math.min(1, this.steerValue * this.steerSensitivity));
     this.controls.throttle = throttle;
