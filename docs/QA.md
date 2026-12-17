@@ -112,6 +112,45 @@ speed-dependent camera framing plus heavy frames:
   speed > 18 km/h so a traffic-car hit counts as a crash), `qa`,
   `qa:sprint`, `qa:visual` all green with 0 console issues.
 
+### Post-release ride + camera shake fix (v0.2.4)
+
+Player feedback: "the car is still shaking kinda and like mini hopping or
+jumping" at speed. Two compounding causes, both fixed:
+
+- The chase/far camera vertical spring only received horizontal velocity
+  feed-forward, so a steady climb or descent left a `2ζ/ω · vy` height lag:
+  the camera's height above the car drifted with grade and the car bobbed on
+  screen. Camera and look springs now get full 3-axis velocity feed-forward
+  (`camVel.y - vy`, `lookVel.y - vy`).
+- The suspension damper used absolute vertical velocity, so on a grade the
+  body sagged uphill and floated downhill, then `bodyHeave` double-counted
+  it. Damping is now ground-relative: ground height rate (`ΔavgGround / h`,
+  clamped ±30 m/s) feeds the damper, so the spring settles at rest height on
+  any grade. Visual tilt/heave smoothing is frame-rate independent
+  (`1 - exp(-8 dt)`).
+
+Probe results (headless Chromium, 1280×720, no collisions):
+
+| Probe | Result |
+|---|---|
+| Highway cruise, 103 km/h | `carScreenY` rms 0.0005, range 0.003 (0.3% of screen height); camera height above car rms 0.004 m; 0 airborne frames |
+| Highway straight, 84 km/h | heave offset rms 0.003 m / range 0.012 m (was rms 0.012 / range 0.047); `carScreenY` range 0.012 (was 0.018) |
+| Idle on highway | `carScreenY` range 0.0000 |
+
+Re-verified after the fix: `qa` pass, `qa:sprint` pass (best 5.79 s), `qa:aaa`
+9/9 (crash 47 → 0.1 km/h, A steers left), `qa:visual` pass — 0 console
+issues in every run.
+
+## Deployment verification — pass (v0.2.4)
+
+Live URL: https://horizon-drive.wert-coder.workers.dev (version
+`54c6458a-3d09-4a93-89b0-142e7598509e`).
+
+| Check | Result |
+|---|---|
+| `npm run deploy` | build + upload, 2 changed assets (`index.html`, `assets/index-DV66qajy.js`), deployed in ~19 s |
+| `qa:aaa` against live URL | 9/9 checks, 0 console issues (crash 36 → 0.1 km/h) |
+
 ## Deployment verification — pass (v0.2.3)
 
 Live URL: https://horizon-drive.wert-coder.workers.dev (Cloudflare Workers

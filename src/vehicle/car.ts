@@ -289,6 +289,8 @@ export class Car {
   private slip = 0;
   private drifting = false;
   private airborne = false;
+  private prevGround = 0;
+  private groundInit = false;
   private surface: SurfaceType = 'asphalt';
   private groundY = 0;
   private damage = 0;
@@ -736,6 +738,8 @@ export class Car {
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
     this.pos.y = avgGround + RIDE_HEIGHT - STATIC_SAG;
     this.groundY = avgGround;
+    this.prevGround = avgGround;
+    this.groundInit = true;
 
     this.vel.set(0, 0, 0);
     this.vy = 0;
@@ -846,10 +850,18 @@ export class Car {
     const normal = this.world.normalAt(this.pos.x, this.pos.z, this.normal);
 
     /* ---------------- Vertical suspension / air ---------------- */
+    // Ground height under the car changes as it climbs/descends. Feed that
+    // vertical velocity into the damper (relative-velocity damping) so the
+    // spring settles at rest height on a steady grade instead of sagging
+    // uphill and floating downhill, which reads as the body hopping.
+    let groundVy = this.groundInit ? (avgGround - this.prevGround) / h : 0;
+    this.prevGround = avgGround;
+    this.groundInit = true;
+    groundVy = clamp(finite(groundVy, 0), -30, 30);
     const targetY = avgGround + RIDE_HEIGHT;
     if (this.pos.y <= targetY + 0.02) {
       this.vy +=
-        (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * this.vy) * h;
+        (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - groundVy)) * h;
     }
     this.vy -= GRAVITY * h;
     this.pos.y += this.vy * h;
@@ -1359,7 +1371,8 @@ export class Car {
     }
     pitchTarget = clamp(pitchTarget, -0.26, 0.26);
     rollTarget = clamp(rollTarget, -0.13, 0.13);
-    const k = dt > 0 ? Math.min(1, 8 * dt) : 1;
+    // Frame-rate independent smoothing (same response at 40, 60 or 120 fps).
+    const k = dt > 0 ? 1 - Math.exp(-8 * dt) : 1;
     this.bodyPitch += (pitchTarget - this.bodyPitch) * k;
     this.bodyRoll += (rollTarget - this.bodyRoll) * k;
 

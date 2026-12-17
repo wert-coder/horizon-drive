@@ -154,7 +154,8 @@ export class ChaseCamera {
     const fz = Math.cos(yaw);
     const vx = finite(t.velocity.x);
     const vz = finite(t.velocity.z);
-    this.ff.set(vx, 0, vz);
+    const vy = finite(t.velocity.y);
+    this.ff.set(vx, vy, vz);
 
     const sp = clamp(finite(t.speedKph, 0) / SPEED_REF, 0, 1.2);
     if (this.mode === 2) {
@@ -212,6 +213,7 @@ export class ChaseCamera {
     const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
     const vx = finite(t.velocity.x);
     const vz = finite(t.velocity.z);
+    const vy = finite(t.velocity.y);
     const steer = clamp(finite(this.car.getSteerAngle()), -0.8, 0.8);
     const yawRate = clamp(finite(this.car.getYawRate()), -6, 6);
     const fx = Math.sin(yaw);
@@ -222,7 +224,7 @@ export class ChaseCamera {
     const dYaw = wrapAngle(yaw - this.camYaw);
     this.camYaw = wrapAngle(this.camYaw + dYaw * (1 - Math.exp(-YAW_FOLLOW * step)));
 
-    this.ff.set(vx, 0, vz);
+    this.ff.set(vx, vy, vz);
 
     if (this.mode === 2) {
       /* Hood: rigid mount, slope-aware look, direct placement. */
@@ -240,7 +242,10 @@ export class ChaseCamera {
       this.rigChase(far, sp, px, py, pz, yaw, fx, fz, vx, vz, steer);
       this.clearBoom(px, py + 1.3, pz, this.desired, far ? FAR_CLEAR : CHASE_CLEAR);
 
-      /* Critically damped spring with horizontal velocity feed-forward. */
+      /* Critically damped spring with velocity feed-forward on all three axes.
+       * Vertical feed-forward is essential: without it a steady climb/descent
+       * leaves a 2*zeta/omega * vy lag, so the camera height relative to the
+       * car keeps changing with grade and the car bobs on screen ("hopping"). */
       const omega = far ? FAR_OMEGA : CHASE_OMEGA;
       const k = omega * omega;
       const d = 2 * SPRING_ZETA * omega;
@@ -250,7 +255,7 @@ export class ChaseCamera {
       const lookD = 2 * SPRING_ZETA * LOOK_OMEGA;
       for (let i = 0; i < sub; i++) {
         let ax = (this.desired.x - this.camPos.x) * k - (this.camVel.x - vx) * d;
-        let ay = (this.desired.y - this.camPos.y) * k - this.camVel.y * d;
+        let ay = (this.desired.y - this.camPos.y) * k - (this.camVel.y - vy) * d;
         let az = (this.desired.z - this.camPos.z) * k - (this.camVel.z - vz) * d;
         this.camVel.x += ax * h;
         this.camVel.y += ay * h;
@@ -260,7 +265,7 @@ export class ChaseCamera {
         this.camPos.z += this.camVel.z * h;
 
         ax = (this.lookTarget.x - this.lookPos.x) * lookK - (this.lookVel.x - vx) * lookD;
-        ay = (this.lookTarget.y - this.lookPos.y) * lookK - this.lookVel.y * lookD;
+        ay = (this.lookTarget.y - this.lookPos.y) * lookK - (this.lookVel.y - vy) * lookD;
         az = (this.lookTarget.z - this.lookPos.z) * lookK - (this.lookVel.z - vz) * lookD;
         this.lookVel.x += ax * h;
         this.lookVel.y += ay * h;

@@ -1,7 +1,7 @@
 # State — resume here
 
-**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.3 deployed
-to Cloudflare Workers. Live site:
+**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.4 (ride +
+camera shake fix) deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production.
 **Last updated:** 2026-12-17.
@@ -31,11 +31,14 @@ production.
   40–72 building town with landmark set, guardrails, power lines, sign
   gantries, billboards, wind turbines, radio mast, night lights, clouds,
   day/night cycle, stars, bloom.
-- Driving feel: raycast-suspension car, 6-speed auto, drift + countersteer,
-  boost, terrain-aware grip, crash impacts that stop the car (no bounce) with
-  damage, camera shake, HUD crash banner, audio crash, smoke/dust, skid marks.
-- Camera: spring-damped chase / far / hood modes, lean, speed+boost FOV kick,
-  impact shake scaled by settings, title orbit on the menu.
+- Driving feel: raycast-suspension car with ground-relative damping and
+  frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
+  countersteer, boost, terrain-aware grip, crash impacts that stop the car
+  (no bounce) with damage, camera shake, HUD crash banner, audio crash,
+  smoke/dust, skid marks.
+- Camera: spring-damped chase / far / hood modes with 3-axis velocity
+  feed-forward (grade-stable framing), lean, speed+boost FOV kick, impact
+  shake scaled by settings, title orbit on the menu.
 - Traffic: 10 GLB AI cars follow splines, avoid the player, collide, yield
   after a bump and recover.
 - Horizon Sprint: 10 glowing gates on the highway loop, live timer, next-gate
@@ -73,12 +76,11 @@ integration, QA and commits.
 
 ## Next actions
 
-1. Optional release bump/tag to v0.2.0.
-2. Verify gamepad on physical hardware (T32).
-3. Do a real-speaker listening pass on the procedural audio.
-4. Optional follow-ups noted in handoffs: chunk instanced nature for culling,
+1. Verify gamepad on physical hardware (T32).
+2. Do a real-speaker listening pass on the procedural audio.
+3. Optional follow-ups noted in handoffs: chunk instanced nature for culling,
    place unused speed/welcome sign rects, smooth junction texture seams.
-5. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
+4. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    mobile touch, ghost replay.
 
 ## Known issues
