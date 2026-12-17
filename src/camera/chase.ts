@@ -17,23 +17,23 @@ const FOV_RATE = 4.2;
 
 /* Mode 0 — chase. */
 const CHASE_BACK = 6.9;
-const CHASE_BACK_SPEED = 1.5;
+const CHASE_BACK_SPEED = 0.15;
 const CHASE_HEIGHT = 2.5;
-const CHASE_HEIGHT_SPEED = 0.25;
+const CHASE_HEIGHT_SPEED = 0.1;
 const CHASE_LOOK = 6.8;
-const CHASE_LOOK_SPEED = 8;
-const CHASE_FOV_KICK = 15;
+const CHASE_LOOK_SPEED = 0.5;
+const CHASE_FOV_KICK = 4.0;
 const CHASE_OMEGA = 10;
 const CHASE_CLEAR = 0.95;
 
 /* Mode 1 — far. */
 const FAR_BACK = 12.4;
-const FAR_BACK_SPEED = 2.2;
+const FAR_BACK_SPEED = 0.4;
 const FAR_HEIGHT = 4.7;
 const FAR_HEIGHT_SPEED = 0.4;
 const FAR_LOOK = 9.5;
-const FAR_LOOK_SPEED = 8;
-const FAR_FOV_KICK = 11;
+const FAR_LOOK_SPEED = 0.5;
+const FAR_FOV_KICK = 4.0;
 const FAR_OMEGA = 7.5;
 const FAR_CLEAR = 1.15;
 
@@ -42,14 +42,14 @@ const HOOD_FORWARD = 1.0;
 const HOOD_UP = 0.72;
 const HOOD_LOOK_REACH = 24;
 const HOOD_LOOK_UP = 0.55;
-const HOOD_FOV_KICK = 18;
+const HOOD_FOV_KICK = 10;
 const HOOD_CLEAR = 0.35;
 
 /* Follow / look springs. */
 const LOOK_OMEGA = 15;
 const SPRING_ZETA = 1.05;
 const SPRING_SUBSTEP = 1 / 90;
-const YAW_FOLLOW = 9;
+const YAW_FOLLOW = 12;
 const LEAN_RATE = 6;
 const LEAN_ACCEL = 0.0017;
 const LEAN_HOOD = 0.0022;
@@ -296,7 +296,7 @@ export class ChaseCamera {
     const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
     const kick =
       this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
-    const boostKick = boosting && this.mode !== 2 ? 2.5 : 0;
+    const boostKick = boosting && this.mode !== 2 ? 1.2 : 0;
     return clamp(this.baseFov + sp * kick + boostKick, 40, 108);
   }
 
@@ -325,7 +325,10 @@ export class ChaseCamera {
     const vF = vx * fx + vz * fz;
     const vSide = vx * rx + vz * rz;
     const reach = (far ? FAR_LOOK : CHASE_LOOK) + sp * (far ? FAR_LOOK_SPEED : CHASE_LOOK_SPEED);
-    const ahead = reach + clamp(vF, 0, 75) * 0.08;
+    /* Keep the car locked to the same screen position at every speed:
+     * look-ahead must not grow with velocity, or the car sinks toward the
+     * bottom edge and reads as if it is being dragged backwards. */
+    const ahead = reach + clamp(vF, 0, 75) * 0.02;
     // vSide and rx/rz are the car's LEFT axis; positive steer is left. Look
     // into the corner so the camera leads the turn instead of cancelling it.
     const shift = clamp(

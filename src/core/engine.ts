@@ -19,13 +19,24 @@ export class Engine {
   private last = performance.now();
   private quality: 'low' | 'high' = 'high';
 
+  /* Adaptive resolution (high quality only): step the pixel ratio down when
+   * the GPU cannot hold a smooth frame rate, so driving stays fluid. */
+  private static readonly SCALES = [1, 0.85, 0.75] as const;
+  private pixelRatio = 1;
+  private frameTimeSum = 0;
+  private frameSamples = 0;
+  private adaptCooldown = 2;
+
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+    /* Start at native CSS pixels (crisp, fast to first frame); the adaptive
+     * step-down below only kicks in if the GPU cannot hold a smooth rate. */
+    this.pixelRatio = 1;
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -126,8 +137,35 @@ export class Engine {
       this.last = now;
       for (const cb of this.frameCbs) cb(dt);
       this.render();
+      this.adapt(dt);
     };
     requestAnimationFrame(loop);
+  }
+
+  /**
+   * If high-quality rendering stays under ~48 fps for a short window, lower
+   * the render resolution one step at a time (1 → 0.85 → 0.75). Never
+   * oscillates back up within a session; switching quality resets it.
+   */
+  private adapt(dt: number): void {
+    if (this.quality !== 'high') return;
+    if (dt > 0.2) return; // ignore tab-switch / shader-compile hitches
+    this.frameTimeSum += dt;
+    this.frameSamples++;
+    this.adaptCooldown -= dt;
+    if (this.frameSamples < 45 || this.frameTimeSum < 1.5) return;
+    const fps = this.frameSamples / this.frameTimeSum;
+    this.frameTimeSum = 0;
+    this.frameSamples = 0;
+    if (this.adaptCooldown > 0) return;
+    if (fps >= 48) return;
+    const next = Engine.SCALES.find((s) => s < this.pixelRatio - 0.001);
+    if (next === undefined) return;
+    this.pixelRatio = next;
+    this.renderer.setPixelRatio(next);
+    this.composer.setPixelRatio(next);
+    this.resize();
+    this.adaptCooldown = 4;
   }
 
   render(): void {
@@ -141,10 +179,19 @@ export class Engine {
   setQuality(quality: 'low' | 'high'): void {
     if (this.quality === quality) return;
     this.quality = quality;
-    const pr = quality === 'high' ? Math.min(devicePixelRatio, 1.75) : 1;
+    const pr = 1;
+    this.pixelRatio = pr;
+    this.frameTimeSum = 0;
+    this.frameSamples = 0;
+    this.adaptCooldown = 2;
     this.renderer.setPixelRatio(pr);
     this.composer.setPixelRatio(pr);
     this.resize();
+  }
+
+  /** Current adaptive render scale (1 = native CSS pixels; 0.85 / 0.75 when stepping down). */
+  getRenderScale(): number {
+    return this.pixelRatio;
   }
 
   resize(): void {

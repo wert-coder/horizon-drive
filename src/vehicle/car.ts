@@ -1350,7 +1350,7 @@ export class Car {
       const brake = clamp(controls.brake, 0, 1);
       const throttle = clamp(controls.throttle, 0, 1);
       // Subtle dive/squat + outward roll from lateral acceleration.
-      const accelPitch = clamp(-this.accelLong * 0.0042, -0.045, 0.05);
+      const accelPitch = clamp(-this.accelLong * 0.0034, -0.03, 0.035);
       const accelRoll = clamp(-this.accelLat * 0.004, -0.055, 0.055);
       const inputBias =
         brake > 0.05 ? 0.012 * clamp(speed / 30, 0, 1) : throttle > 0.05 ? -0.008 * clamp(speed / 30, 0, 1) : 0;

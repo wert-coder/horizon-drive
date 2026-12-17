@@ -84,6 +84,34 @@ car look like it lagged behind. Fixes:
   handbrake still initiates a scored drift, guardrail impact still stops the
   car (36 → 0.1 km/h), `qa`, `qa:sprint`, `qa:aaa` all green.
 
+### Post-release speed-framing + fluidity tune (v0.2.2)
+
+Player feedback: at speed the car looked like it was being pulled backwards
+("trying to go with the speed but inertia pulling it back"). Root cause was
+speed-dependent camera framing plus heavy frames:
+
+- The chase/far camera aimed progressively farther ahead as speed rose
+  (`look +8 m` with speed, plus up to `6 m` from velocity) and backed off up
+  to 1.5 m, while widening FOV by 15°. The car sank toward the bottom edge,
+  shrank and read as lagging behind. Look-ahead and boom length are now
+  essentially constant with speed (`LOOK_SPEED 8 → 0.5`, velocity term
+  0.08 → 0.02, `BACK_SPEED 1.5 → 0.15`, `FOV_KICK 15 → 4°`); far/hood
+  kick reduced to match. Measured `carScreenY` stays 0.628–0.632 from 5 to
+  147 km/h (previously 0.630 → 0.671).
+- `YAW_FOLLOW` 9 → 12/s so the camera yaw stays tighter in fast corners.
+- Launch squat reduced (pitch clamp 0.05 → 0.035 rad, gain 0.0042 → 0.0034)
+  so boost no longer tips the nose up and drags the tail toward the camera.
+- Performance: high quality now starts at native CSS pixels (pixel ratio
+  1.0, was 1.75/1.5) and an adaptive step-down (1.0 → 0.85 → 0.75) triggers
+  only when a 45-frame window stays under 48 fps; switching quality resets
+  it. Sun shadow map 2048² → 1024², extent 82 → 72 m (0.14 m texel), which
+  removes the shadow-map render spikes. Low quality stays bloom-free at 1.0.
+  Headless 1440×900 high settles at 0.85–0.75 scale and ~45–48 fps; mid-size
+  windows hold ~50–55 fps.
+- Re-verified: `qa:aaa` 9/9 (crash 38 → 0.1 km/h; harness now gates on
+  speed > 18 km/h so a traffic-car hit counts as a crash), `qa`,
+  `qa:sprint`, `qa:visual` all green with 0 console issues.
+
 ## Wave 2 verification — pass (v0.1.0)
 
 | Check | Result |

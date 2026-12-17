@@ -107,13 +107,15 @@ for (let k = 0; k < 12; k++) {
   await sleep(250);
   s = await snap();
   maxSpeed = Math.max(maxSpeed, s.speedKph);
-  if (maxSpeed > 30) hit = true;
+  // Any solid hit counts (guardrail or passing traffic); gate on a sane
+  // approach speed instead of a fixed 30 km/h so short run-ups still test it.
+  if (s.speedKph > 18) hit = true;
   if (hit) minAfter = Math.min(minAfter, s.speedKph);
 }
 await page.keyboard.up('ShiftLeft');
 await page.keyboard.up('KeyW');
 s = await snap();
-check('crash stops the car', hit && minAfter < 8, `max ${maxSpeed.toFixed(0)} → min ${minAfter.toFixed(1)} km/h`);
+check('crash stops the car', hit && maxSpeed > 18 && minAfter < 8, `max ${maxSpeed.toFixed(0)} → min ${minAfter.toFixed(1)} km/h`);
 check('crash deals damage', s.damage > 0.01, `damage ${(s.damage * 100).toFixed(0)}%`);
 check('no post-crash rebound', s.speedKph < 15, `${s.speedKph.toFixed(1)} km/h`);
 

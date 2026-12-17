@@ -18,7 +18,7 @@ import * as THREE from 'three';
 
 const TAU = Math.PI * 2;
 const SUN_DISTANCE = 300;
-const SHADOW_EXTENT = 82;
+const SHADOW_EXTENT = 72;
 const SHADOW_FAR = 650;
 const SKY_RADIUS = 4600;
 const STAR_RADIUS = 4200;
@@ -667,7 +667,7 @@ export class SkySystem {
     this.sunLight = new THREE.DirectionalLight(0xfff2dc, 3.0);
     this.sunLight.position.set(120, 280, 90);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     const shadowCam = this.sunLight.shadow.camera;
     shadowCam.left = -SHADOW_EXTENT;
     shadowCam.right = SHADOW_EXTENT;

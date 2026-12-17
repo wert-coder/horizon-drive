@@ -1,8 +1,8 @@
 # State — resume here
 
-**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.1 handling
-fix (sharper grip/steering + camera leads the corner). QA green across all
-harnesses.
+**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.2 speed
+framing + fluidity fix (camera framing locked across speed, adaptive render
+scale, lighter shadow map). QA green across all harnesses.
 **Last updated:** 2026-12-17.
 
 ## How to resume in a fresh session
@@ -89,6 +89,8 @@ integration, QA and commits.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
   meet (visual only; no height pokes).
 - Mountain loop grade maxes at 9.0%.
+- High quality starts at native CSS pixels and steps the render scale down to
+  0.85 / 0.75 on slower GPUs when a window stays under 48 fps.
 
 ## Commands
 

@@ -362,6 +362,14 @@ window.__HD__ = {
     splines: roads.splines.length,
     hasSave: save.hasSave(),
     sprint: sprint.getState(),
+    fov: +camera.fov.toFixed(1),
+    renderScale: +engine.getRenderScale().toFixed(2),
+    carScreenY: +(0.5 -
+      car.telemetry.position
+        .clone()
+        .add(new THREE.Vector3(0, 0.7, 0))
+        .project(camera).y *
+        0.5).toFixed(3),
   }),
   setTime: (hours) => sky.setTime(hours),
   teleport: (x, z, yaw = 0) => {
