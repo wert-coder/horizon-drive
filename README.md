@@ -70,8 +70,10 @@ the touch layer on a desktop browser.
   and snow-dusted peaks
 - Hand-modelled Blender hero car (clearcoat paint, glass canopy, forged wheels,
   brakes, carbon aero) with crash damage, brake/reverse lights and boost glow
-- Raycast-suspension car: 6-speed auto gearbox, boost, drift, terrain-aware
-  grip, headlights that come on at dusk, skid marks, smoke and dust
+- Raycast-suspension car: 6-speed auto gearbox, boost, handbrake drift,
+  planted speed-adaptive steering and grip, strong brakes/coast-down,
+  terrain-aware grip, headlights that come on at dusk, skid marks, smoke
+  and dust
 - Two-way AI traffic (44 GLB coupes) with lane discipline, close-up LOD and
   collidable, recover-after-a-bump behaviour
 - Deer herds and bird flocks that graze, bolt from the car and scatter at the
@@ -81,7 +83,8 @@ the touch layer on a desktop browser.
 - **Horizon Sprint**: 10 glowing gates around the highway loop, live timer,
   next-gate arrow, beacon column, finish card and persistent best time
 - Canvas speedometer, minimap, drift score, toasts, cinematic title and pause
-- Radial speed blur + vignette, impact-only camera shake, FOV kick
+- Speed-scaled radial blur + chromatic fringe + vignette, FOV kick and
+  glowing speedometer digits, impact-only camera shake
 - Procedural WebAudio engine and effects
 - Save/resume with autosave, plus persistent settings (quality, volume, mute,
   steering sensitivity, day length)

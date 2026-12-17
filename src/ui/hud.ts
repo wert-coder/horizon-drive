@@ -708,11 +708,11 @@ export class HUD {
       ctx.beginPath();
       ctx.arc(cx, cy, r, GAUGE_START, GAUGE_START + GAUGE_SWEEP * frac);
       ctx.strokeStyle = this.speedGradient;
-      ctx.lineWidth = 3.6 * s;
+      ctx.lineWidth = (3.6 + 1.2 * frac) * s;
       ctx.lineCap = 'round';
-      if (frac > 0.8) {
-        ctx.shadowColor = 'rgba(255, 92, 48, 0.85)';
-        ctx.shadowBlur = 14 * s;
+      if (frac > 0.35) {
+        ctx.shadowColor = frac > 0.78 ? 'rgba(255, 92, 48, 0.9)' : 'rgba(255, 190, 150, 0.55)';
+        ctx.shadowBlur = (8 + 26 * frac) * s;
       }
       ctx.stroke();
       ctx.restore();
@@ -720,9 +720,9 @@ export class HUD {
       const tipAngle = GAUGE_START + GAUGE_SWEEP * frac;
       ctx.save();
       ctx.shadowColor = ACCENT;
-      ctx.shadowBlur = 12 * s;
+      ctx.shadowBlur = (10 + 16 * frac) * s;
       ctx.beginPath();
-      ctx.arc(cx + Math.cos(tipAngle) * r, cy + Math.sin(tipAngle) * r, 3.2 * s, 0, TAU);
+      ctx.arc(cx + Math.cos(tipAngle) * r, cy + Math.sin(tipAngle) * r, (3.2 + 1.6 * frac) * s, 0, TAU);
       ctx.fillStyle = '#fff5ec';
       ctx.fill();
       ctx.restore();
@@ -771,14 +771,19 @@ export class HUD {
     ctx.fillStyle = 'rgba(245, 247, 252, 0.36)';
     ctx.fillText('R P M', cx, cy - 63 * s);
 
-    // Digital speed.
+    // Digital speed: digits swell and glow as the needle climbs, so the
+    // readout itself feels faster rather than only reporting a bigger number.
+    ctx.save();
     ctx.textBaseline = 'alphabetic';
     ctx.font = this.fontSpeed;
     ctx.fillStyle = '#f8faff';
-    ctx.shadowColor = 'rgba(255, 106, 61, 0.34)';
-    ctx.shadowBlur = 18 * s;
-    ctx.fillText(String(Math.round(speedKph)), cx, cy + 6 * s);
-    ctx.shadowBlur = 0;
+    ctx.shadowColor = frac > 0.7 ? 'rgba(255, 112, 58, 0.85)' : 'rgba(255, 106, 61, 0.34)';
+    ctx.shadowBlur = (18 + 30 * frac * frac) * s;
+    const grow = 1 + 0.085 * frac * frac;
+    ctx.translate(cx, cy + 6 * s);
+    ctx.scale(grow, grow);
+    ctx.fillText(String(Math.round(speedKph)), 0, 0);
+    ctx.restore();
 
     ctx.font = this.fontUnit;
     ctx.fillStyle = 'rgba(245, 247, 252, 0.5)';

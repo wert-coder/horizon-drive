@@ -141,3 +141,6 @@ task changes state. Keep IDs stable.
 - [x] W4-10 Integration, screenshot refresh, docs, deploy v0.3.0
 - [x] W4-11 Hotfix: guardrails no longer cross the highway at valley-connector
       mouths; roadside furniture skips any roadway; `qa:aaa` road-blocker check
+- [x] W4-12 Feel pass v0.3.2: remove high-speed steering clamp, raise grip
+      (22 m/s²), braking 13.5 m/s², coast-down (ENGINE_BRAKE 3.4 + 0.08·v),
+      speed-scaled blur to 0.13 + stronger FOV kick + HUD glow/swell

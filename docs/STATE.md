@@ -1,8 +1,9 @@
 # State — resume here
 
-**Phase:** Wave 4 "living world" complete and integrated; v0.3.1 (wider
-roads + valley route, 44-car two-way traffic, wildlife, horn, touch controls,
-speed-blur feel pass; junction guardrail hotfix) deployed to Cloudflare Workers. Live site:
+**Phase:** Wave 4 "living world" complete and integrated; v0.3.2 (junction
+guardrail hotfix + grip/braking/speed-feel pass: eager steering, planted
+cornering, strong coast-down/brakes, speed-scaled blur/FOV/HUD) deployed to
+Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production.
 **Last updated:** 2026-12-18.
@@ -38,11 +39,17 @@ production.
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
   countersteer, boost, terrain-aware grip, crash impacts that stop the car
   (no bounce) with damage, camera shake, HUD crash banner, audio crash,
-  smoke/dust, skid marks.
+  smoke/dust, skid marks. Handling pass v0.3.2: speed-tapered steering lock
+  with no grip clamp (22 m/s² lateral, 14/s lateral rate), brakes 13.5 m/s²,
+  coast-down 3.4 + 0.08·v, handbrake still X-only drift. 0–100 5.0 s,
+  100 km/h full-lock 0.6 s = +22.9° with 0.07 slip, coast 100→0 in 4.6 s,
+  brake 100→0 in 1.9 s (headless probe).
 - Camera: spring-damped chase / far / hood modes with 3-axis velocity
-  feed-forward (grade-stable framing), lean, speed+boost FOV kick, impact-only
-  shake scaled by settings, title orbit on the menu; radial speed
-  blur + vignette post pass driven by speed and boost.
+  feed-forward (grade-stable framing), lean, speed+boost FOV kick
+  (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
+  title orbit on the menu; radial speed blur + chromatic fringe + vignette
+  ramping 0.03 @100 → 0.09 @200 → 0.13 @250 km/h, HUD speed arc/digits glow
+  and swell with speed.
 - Traffic: 44 GLB AI coupes, alternating direction, lane centres derived from
   spline width (3 lanes each way on the highway), merged shared geometry with
   per-car paint, far-LOD wheels/shadows beyond 72 m, hidden beyond 1050 m;
@@ -65,7 +72,7 @@ production.
 - Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
   pause bus.
 - Save: versioned, validated, autosave every 20 s, in-memory fallback.
-- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (18 checks),
+- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
   `qa:mobile` (11 checks), `qa:visual` all pass with 0 console issues;
   screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in
   `docs/QA.md`.
@@ -90,6 +97,7 @@ production.
 | Area | Delivered | Handoff |
 |------|-----------|---------|
 | orchestrator | wider 10-route world + valley loop, 44-car two-way traffic with merged kit/LOD, deer + birds, horn + rebound to X, touch controls, chunked nature, valley lookout, speed blur + impact-only shake, QA extensions | `docs/handoffs/v0.3.0.md` |
+| orchestrator | junction guardrail hotfix (v0.3.1), grip/braking/steering + speed-FX feel pass (v0.3.2) | `docs/handoffs/feel-v0.3.2.md` |
 
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,

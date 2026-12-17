@@ -255,7 +255,7 @@ Static Assets, `wrangler.jsonc`, 4 files / 2.9 MB, version
 - Touch controls verified with synthetic pointer events on emulated phone;
   physical device pass pending.
 
-## Wave 4 verification — pass (v0.3.1 living world)
+## Wave 4 verification — pass (v0.3.2 living world + feel)
 
 Run 2026-12-18 against the local production build (`npm run preview`,
 1440×900 desktop; 844×390 phone emulation with `hasTouch`, `isMobile`).
@@ -306,6 +306,26 @@ Headless Chromium via ANGLE/Metal.
 | HORN sounds | `controls.horn: true` |
 | Pause button | `mode: paused`, menu open, controls hidden |
 | Resume | playing, controls live again |
+
+### Feel pass (v0.3.2)
+
+Measured on a clear highway straight with traffic hidden for the probe
+(headless Chromium via ANGLE/Metal):
+
+| Probe | Result |
+|---|---|
+| 0–100 km/h | 5.0 s |
+| 100 km/h, full left steer 0.6 s | +22.9° heading, slip 0.07, 0 damage, ~1.9 g |
+| Coast 100 → <2 km/h (no input) | 4.62 s |
+| Brake 100 → <0.5 km/h | 1.88 s |
+| Blur strength 100 / 133 / 200 / 250 km/h | ~0.03 / 0.047 / 0.091 / ~0.13 (old cap 0.05) |
+| FOV 62 base → 100 / 200 km/h | 66.2° / 70.7° |
+| `qa:aaa` | 19/19, 0 console issues |
+| `qa:sprint` / `qa:mobile` / `qa:visual` | pass / 11/11 / 16 shots, 0 console issues |
+
+Visuals: 133 km/h shows clear edge smear with the car crisp; 200 km/h shows
+strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
+`198` readout and longer gauge arc; boost adds extra blur and FOV.
 
 ### Visual review (wave 4)
 

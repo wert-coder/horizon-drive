@@ -33,7 +33,7 @@ const SpeedBlurShader = {
     void main() {
       vec2 dir = vUv - uCenter;
       float dist = length(dir);
-      float mask = smoothstep(0.07, 0.62, dist);
+      float mask = smoothstep(0.16, 0.72, dist);
       float amt = uStrength * mask;
       vec3 col = texture2D(tDiffuse, vUv).rgb;
 
@@ -190,16 +190,19 @@ export class Engine {
    * the ramp so lifting off or braking eases the effect out.
    */
   setSpeedFx(speedKph: number, boosting: boolean, dt: number): void {
-    const sp = Math.max(0, Math.min(1.2, (Number.isFinite(speedKph) ? speedKph : 0) / 260));
-    const ramp = Math.max(0, (sp - 0.22) / 0.78);
+    const sp = Math.max(0, Math.min(1.25, (Number.isFinite(speedKph) ? speedKph : 0) / 260));
+    /* Ramp from a slow cruise to a hard edge smear: the blur grows faster
+     * than the speedo needle, so 200 km/h reads dramatically different from
+     * 100 km/h instead of merely being 2x. */
+    const ramp = Math.max(0, Math.min(1.1, (sp - 0.08) / 0.92));
     const target = Math.min(
-      0.05,
-      Math.pow(ramp, 1.25) * 0.048 + (boosting ? 0.014 : 0),
+      0.16,
+      Math.pow(ramp, 1.35) * 0.135 + (boosting ? 0.02 : 0),
     );
     const k = dt > 0 ? 1 - Math.exp(-6 * dt) : 1;
     this.speedFxStrength += (target - this.speedFxStrength) * k;
     this.speedFx.uniforms.uStrength.value = this.speedFxStrength;
-    this.speedFx.uniforms.uVignette.value = 0.14 + this.speedFxStrength * 1.1;
+    this.speedFx.uniforms.uVignette.value = 0.12 + this.speedFxStrength * 1.45;
   }
 
   /** Scale image-based lighting for night / dusk (1 = bright day). */

@@ -22,7 +22,7 @@ const CHASE_HEIGHT = 2.5;
 const CHASE_HEIGHT_SPEED = 0.1;
 const CHASE_LOOK = 6.8;
 const CHASE_LOOK_SPEED = 0.5;
-const CHASE_FOV_KICK = 7.5;
+const CHASE_FOV_KICK = 11.0;
 const CHASE_OMEGA = 12;
 const CHASE_CLEAR = 0.95;
 
@@ -33,7 +33,7 @@ const FAR_HEIGHT = 4.7;
 const FAR_HEIGHT_SPEED = 0.4;
 const FAR_LOOK = 9.5;
 const FAR_LOOK_SPEED = 0.5;
-const FAR_FOV_KICK = 6.5;
+const FAR_FOV_KICK = 9.0;
 const FAR_OMEGA = 9;
 const FAR_CLEAR = 1.15;
 
@@ -300,7 +300,7 @@ export class ChaseCamera {
     const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
     const kick =
       this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
-    const boostKick = boosting && this.mode !== 2 ? 2.0 : 0;
+    const boostKick = boosting && this.mode !== 2 ? 3.0 : 0;
     return clamp(this.baseFov + sp * kick + boostKick, 40, 108);
   }
 
