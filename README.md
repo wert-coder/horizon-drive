@@ -5,6 +5,8 @@ procedural 4 km² island: arcade-sim handling, day/night cycle with drifting
 clouds, traffic, drift scoring, a timed Horizon Sprint mode, procedural audio,
 and autosave.
 
+**Play live:** https://horizon-drive.wert-coder.workers.dev
+
 ![Title screen](docs/screenshots/title.jpg)
 
 | Horizon Sprint | Town | Sunset | Night |
@@ -22,7 +24,23 @@ npm run qa         # headless smoke test + screenshots (needs a Chromium)
 npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
 npm run qa:aaa     # acceptance checks: GLB, steering, crash, sprint
 npm run qa:visual  # hero-state screenshot set for look review
+npm run deploy     # build + publish to Cloudflare Workers (live site)
 ```
+
+## Deploy
+
+The live build is served by **Cloudflare Workers Static Assets** from `dist/`
+(`wrangler.jsonc`), with cache headers from `public/_headers` (hashed
+JS/CSS immutable for a year, GLB cached for 30 days, `index.html`
+revalidated). There is no server code and no runtime network call.
+
+```sh
+npm run deploy     # tsc + vite build, then wrangler deploy
+node scripts/qa-aaa.mjs https://horizon-drive.wert-coder.workers.dev/
+```
+
+`main` and the live site are kept in sync: every user-visible change is
+deployed after it lands (see `AGENTS.md`).
 
 ## Controls
 

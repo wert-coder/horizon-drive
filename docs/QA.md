@@ -112,6 +112,21 @@ speed-dependent camera framing plus heavy frames:
   speed > 18 km/h so a traffic-car hit counts as a crash), `qa`,
   `qa:sprint`, `qa:visual` all green with 0 console issues.
 
+## Deployment verification — pass (v0.2.3)
+
+Live URL: https://horizon-drive.wert-coder.workers.dev (Cloudflare Workers
+Static Assets, `wrangler.jsonc`, 4 files / 2.9 MB, version
+`8ab7176e-169e-4d4f-a390-7d5474a8f8c2`).
+
+| Check | Result |
+|---|---|
+| `npm run deploy` | build + upload 4 assets, deployed in ~9 s |
+| `/` | 200, `text/html`, `cache-control: max-age=0, must-revalidate` |
+| `/assets/index-*.js` | 200, `text/javascript`, `max-age=31536000, immutable` |
+| `/models/car.glb` | 200, `model/gltf-binary`, 1,233,244 bytes, 30-day cache |
+| Unknown path | 404 |
+| `qa:aaa` against live URL | 9/9 checks, 0 console issues (crash 37 → 0.1 km/h) |
+
 ## Wave 2 verification — pass (v0.1.0)
 
 | Check | Result |

@@ -21,8 +21,12 @@ npm install
 npm run dev      # play at localhost:5173
 npm run check    # tsc --noEmit (must pass before handoff)
 npm run build    # production build
+npm run deploy   # build + publish to Cloudflare Workers (live site)
 ./scripts/resume.sh [--check]
 ```
+
+Live site: https://horizon-drive.wert-coder.workers.dev (Cloudflare Workers
+Static Assets, `wrangler.jsonc`, served from `dist/`).
 
 ## Hard rules
 
@@ -34,6 +38,10 @@ npm run build    # production build
 - Keep hot paths allocation-free; reuse scratch vectors.
 - World units are meters; Y up; car forward is local +Z.
 - Leave the tree compiling and `docs/STATE.md` accurate after each milestone.
+- Keep the deploy in sync: after every user-visible change, run
+  `npm run deploy` and confirm `node scripts/qa-aaa.mjs
+  https://horizon-drive.wert-coder.workers.dev/` passes. Never commit
+  `dist/` or `.wrangler/`.
 
 ## Definition of done
 

@@ -1,7 +1,7 @@
 {
   "name": "horizon-drive",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "description": "Horizon Drive \u2014 an open-world 3D driving game that runs in the browser.",
   "scripts": {
@@ -12,7 +12,8 @@
     "qa": "node scripts/qa-smoke.mjs",
     "qa:sprint": "node scripts/qa-sprint.mjs",
     "qa:aaa": "node scripts/qa-aaa.mjs",
-    "qa:visual": "node scripts/qa-visual.mjs"
+    "qa:visual": "node scripts/qa-visual.mjs",
+    "deploy": "npm run build && npx --yes wrangler@4 deploy"
   },
   "dependencies": {
     "three": "0.170.0"

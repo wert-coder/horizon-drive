@@ -85,5 +85,11 @@ player position/quaternion, timeOfDay, stats. Settings live under
 - Props: InstancedMesh per variant; spatial hash for collision queries.
 - Traffic: 12 reusable collider objects, updated in place.
 - Roads: ribbon meshes; nearest-road query uses a uniform grid over samples.
-- Shadows: one directional light, 2048 map, follows the player.
-- Low quality: pixel ratio 1, bloom off.
+- Shadows: one directional light, 1024² map over a 72 m box, texel-snapped
+  to the player.
+- Quality: high starts at native CSS pixels (ratio 1) and adaptively steps
+  down 1 → 0.85 → 0.75 if a window holds under 48 fps; low is ratio 1 with
+  bloom and composer off.
+- Deploy: fully static `dist/` on Cloudflare Workers Static Assets
+  (`wrangler.jsonc`), cache rules in `public/_headers`; `npm run deploy`
+  builds and publishes. No server code, no runtime network calls.

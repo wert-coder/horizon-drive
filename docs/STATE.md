@@ -1,8 +1,9 @@
 # State — resume here
 
-**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.2 speed
-framing + fluidity fix (camera framing locked across speed, adaptive render
-scale, lighter shadow map). QA green across all harnesses.
+**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.3 deployed
+to Cloudflare Workers. Live site:
+https://horizon-drive.wert-coder.workers.dev — QA green locally and against
+production.
 **Last updated:** 2026-12-17.
 
 ## How to resume in a fresh session
@@ -50,6 +51,10 @@ scale, lighter shadow map). QA green across all harnesses.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa`, `qa:visual` all
   pass with 0 console issues; screenshots refreshed in `docs/screenshots/`;
   log in `docs/QA.md`.
+- Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
+  cache rules in `public/_headers`); `npm run deploy` builds and publishes;
+  `qa:aaa` passes against the live URL. Keep the deploy in sync after every
+  user-visible change (rule in `AGENTS.md`).
 
 ## Completed wave 3
 
@@ -104,5 +109,6 @@ npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, crash, sprint
 npm run qa:visual # hero-state screenshot set
+npm run deploy    # build + publish to Cloudflare Workers
 ./scripts/resume.sh --check
 ```
