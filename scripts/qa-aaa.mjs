@@ -92,28 +92,38 @@ check('W accelerates forward', forwardDot > 4, `${forwardDot.toFixed(1)} m`);
 check('A steers left', leftDot > 0.35, `${leftDot.toFixed(2)} m left`);
 
 // New bindings: X handbrake/drift, Shift boost, Space horn.
+// State flips once the next rAF tick samples the key, so wait for it instead
+// of sleeping a fixed number of ms (host load can stretch frames).
+const waitCtl = (key, want) =>
+  page
+    .waitForFunction(
+      ([k, w]) => window.__HD__?.snapshot().controls[k] === w,
+      [key, want],
+      { timeout: 3000 },
+    )
+    .catch(() => {});
 await page.keyboard.down('KeyX');
-await sleep(160);
+await waitCtl('handbrake', true);
 let ctl = await snap();
 check('X engages handbrake', ctl.controls.handbrake === true);
 await page.keyboard.up('KeyX');
-await sleep(120);
+await waitCtl('handbrake', false);
 ctl = await snap();
 check('X releases handbrake', ctl.controls.handbrake === false);
 await page.keyboard.down('ShiftLeft');
-await sleep(160);
+await waitCtl('boost', true);
 ctl = await snap();
 check('Shift engages boost', ctl.controls.boost === true);
 await page.keyboard.up('ShiftLeft');
-await sleep(140);
+await waitCtl('boost', false);
 
 // Horn: Space sounds the horn and startles nearby wildlife.
 await page.keyboard.down('Space');
-await sleep(180);
+await waitCtl('horn', true);
 ctl = await snap();
 check('Space sounds the horn', ctl.controls.horn === true);
 await page.keyboard.up('Space');
-await sleep(160);
+await waitCtl('horn', false);
 ctl = await snap();
 check('horn releases', ctl.controls.horn === false);
 
