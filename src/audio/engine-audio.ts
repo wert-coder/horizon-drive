@@ -1,25 +1,34 @@
 import type { CarTelemetry } from '../core/types';
 
 /**
- * Procedural WebAudio for the car: engine, wind, tires, offroad rumble,
- * boost and a quiet synthwave pad. No samples, no network, no node creation
- * in `update`. The AudioContext is only created from `init()`, which must be
- * called from a user gesture (the Start button).
+ * Procedural WebAudio for Horizon Drive.
+ *
+ * The graph is built once from `init()` (a user gesture). `update()` only
+ * schedules parameter ramps, never creates nodes. Crashes, gates, the finish
+ * sting and UI ticks are short one-shots that clean themselves up via
+ * `onended`. Everything is synthesised: no samples, no network, no assets.
+ *
+ * Master chain: layers -> compressor/limiter -> master gain -> destination.
+ * A `worldBus` fades all continuous gameplay layers on pause while one-shots
+ * and the UI tick still reach the master.
  */
 
-const ENGINE_RATIOS = [1, 1.5, 2.01] as const;
-const ENGINE_MIX = [0.5, 0.28, 0.16] as const;
-const ENGINE_DETUNE = [-6, 7, 13] as const;
-const PAD_FREQS = [110, 164.81, 220] as const;
-const PAD_MIX = [0.5, 0.35, 0.25] as const;
-const PAD_DETUNE = [-5, 5, 9] as const;
-
-const SHIFT_TIME = 0.14;
-const PAD_VOLUME = 0.03;
-const MAX_SPEED_KPH = 200;
+const ENGINE_RATIOS = [1, 1, 2] as const;
+const ENGINE_MIX = [0.44, 0.3, 0.18] as const;
+const ENGINE_DETUNE = [-7, 8, 5] as const;
+const PAD_FREQS = [110, 164.81, 246.94] as const;
+const PAD_DETUNE = [-6, 5, 9] as const;
+const PAD_VOLUME = 0.02;
+const SHIFT_TIME = 0.16;
+const MAX_SPEED_KPH = 300;
+const MASTER_SCALE = 0.9;
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
+}
+
+function rand(min: number, max: number): number {
+  return min + Math.random() * (max - min);
 }
 
 function getAudioContextCtor(): typeof AudioContext | null {
@@ -33,10 +42,10 @@ function getAudioContextCtor(): typeof AudioContext | null {
 
 function createNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
   try {
-    const length = Math.max(1, Math.floor(ctx.sampleRate * 2));
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 2.5));
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    // Deterministic LCG: one buffer shared by wind, skid, rumble and boost.
+    // Deterministic LCG: one buffer shared by every noise layer.
     let seed = 0x12345678;
     for (let i = 0; i < length; i++) {
       seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -51,7 +60,7 @@ function createNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
 function createSoftClipCurve(): Float32Array {
   const size = 1024;
   const curve = new Float32Array(size);
-  const k = 2.5;
+  const k = 2.4;
   const norm = Math.tanh(k);
   for (let i = 0; i < size; i++) {
     const x = (i / (size - 1)) * 2 - 1;
@@ -60,34 +69,58 @@ function createSoftClipCurve(): Float32Array {
   return curve;
 }
 
+/** Pulse-ish harmonic series for the main engine voice; null if unsupported. */
+function createEngineWave(ctx: AudioContext): PeriodicWave | null {
+  if (typeof ctx.createPeriodicWave !== 'function') return null;
+  try {
+    const bins = 12;
+    const real = new Float32Array(bins);
+    const imag = new Float32Array(bins);
+    for (let i = 1; i < bins; i++) {
+      imag[i] = (i % 2 === 1 ? 1 : 0.55) / i;
+    }
+    return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+  } catch {
+    return null;
+  }
+}
+
 export class EngineAudio {
   private ctx: AudioContext | null = null;
-  private master: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private master: GainNode | null = null;
+  private worldBus: GainNode | null = null;
 
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private readonly engineOscs: OscillatorNode[] = [];
   private subOsc: OscillatorNode | null = null;
   private subGain: GainNode | null = null;
-  private readonly engineOscs: OscillatorNode[] = [];
+  private burbleOsc: OscillatorNode | null = null;
+  private burbleGain: GainNode | null = null;
 
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
-
+  private roarGain: GainNode | null = null;
+  private roarFilter: BiquadFilterNode | null = null;
   private skidGain: GainNode | null = null;
   private skidFilter: BiquadFilterNode | null = null;
-
   private rumbleGain: GainNode | null = null;
+  private rumbleFilter: BiquadFilterNode | null = null;
+  private intakeGain: GainNode | null = null;
 
   private boostGain: GainNode | null = null;
   private boostFilter: BiquadFilterNode | null = null;
   private boostOsc: OscillatorNode | null = null;
+  private boostOscGain: GainNode | null = null;
+  private boostNoiseGain: GainNode | null = null;
 
   private padGain: GainNode | null = null;
   private padFilter: BiquadFilterNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private readonly sources: AudioScheduledSourceNode[] = [];
+  private readonly persistentNodes: AudioNode[] = [];
 
   private ready = false;
   private disposed = false;
@@ -97,23 +130,46 @@ export class EngineAudio {
 
   private engineLevel = 0;
   private prevSpeedKph = 0;
+  private smoothedLoad = 0;
   private lastGear: number | null = null;
   private shiftTimer = 0;
   private boostPhase = 0;
+  private popCooldown = 0;
 
   private visibilityAttached = false;
+  private uiAttached = false;
   private resumePending = false;
   private lastResumeAttempt = -1e9;
 
   private readonly onVisibilityChange = (): void => {
     if (typeof document === 'undefined') return;
-    if (document.visibilityState === 'visible') this.resumePending = true;
+    if (document.visibilityState === 'visible') {
+      this.resumePending = true;
+      this.tryResume();
+    }
+  };
+
+  private readonly onPointerDown = (event: Event): void => {
+    if (!this.ready || this.disposed || this.muted) return;
+    try {
+      const pointer = event as PointerEvent;
+      if (typeof pointer.button === 'number' && pointer.button !== 0) return;
+      const target = event.target;
+      if (typeof Element === 'undefined' || !(target instanceof Element)) return;
+      const el = target.closest('button, [role="button"], input[type="range"], select');
+      if (!el) return;
+      if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return;
+      this.click();
+    } catch {
+      /* never let UI sound break input */
+    }
   };
 
   /** Create/resume the context and build the graph. Safe to call repeatedly. */
   init(): void {
     if (this.disposed) return;
     try {
+      if (this.ctx && this.ctx.state === 'closed') this.teardownGraph(false);
       if (!this.ctx) {
         const Ctor = getAudioContextCtor();
         if (!Ctor) return;
@@ -121,7 +177,11 @@ export class EngineAudio {
         try {
           ctx = new Ctor({ latencyHint: 'interactive' });
         } catch {
-          ctx = new Ctor();
+          try {
+            ctx = new Ctor();
+          } catch {
+            return;
+          }
         }
         this.ctx = ctx;
         if (!this.buildGraph(ctx)) {
@@ -129,209 +189,17 @@ export class EngineAudio {
           return;
         }
         this.attachVisibility();
+        this.attachUiListener();
       }
       this.ready = true;
       this.resumePending = true;
       this.tryResume();
       this.applyMaster();
+      this.applyPauseState(0.08);
       this.applyEngineGain();
-      this.setParam(this.padGain?.gain ?? null, PAD_VOLUME, 1.5);
+      this.setParam(this.padGain?.gain ?? null, PAD_VOLUME, 1.2);
     } catch {
       this.ready = false;
-    }
-  }
-
-  private buildGraph(ctx: AudioContext): boolean {
-    try {
-      this.sources.length = 0;
-      this.engineOscs.length = 0;
-
-      const master = ctx.createGain();
-      master.gain.value = 0;
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -18;
-      compressor.knee.value = 20;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.25;
-      master.connect(compressor);
-      compressor.connect(ctx.destination);
-      this.master = master;
-      this.compressor = compressor;
-
-      const noise = createNoiseBuffer(ctx);
-      if (!noise) return false;
-      this.noiseBuffer = noise;
-
-      // --- engine: 3 detuned saw/square voices + sub sine -----------------
-      const engineGain = ctx.createGain();
-      engineGain.gain.value = 0;
-      engineGain.connect(master);
-      this.engineGain = engineGain;
-
-      const engineFilter = ctx.createBiquadFilter();
-      engineFilter.type = 'lowpass';
-      engineFilter.frequency.value = 480;
-      engineFilter.Q.value = 0.7;
-      engineFilter.connect(engineGain);
-      this.engineFilter = engineFilter;
-
-      const shaper = ctx.createWaveShaper();
-      shaper.curve = createSoftClipCurve();
-      shaper.oversample = '2x';
-      shaper.connect(engineFilter);
-
-      const mix = ctx.createGain();
-      mix.gain.value = 0.6;
-      mix.connect(shaper);
-
-      for (let i = 0; i < ENGINE_RATIOS.length; i++) {
-        const osc = ctx.createOscillator();
-        osc.type = i === 1 ? 'square' : 'sawtooth';
-        osc.frequency.value = 55;
-        osc.detune.value = ENGINE_DETUNE[i];
-        const voiceGain = ctx.createGain();
-        voiceGain.gain.value = ENGINE_MIX[i];
-        osc.connect(voiceGain);
-        voiceGain.connect(mix);
-        osc.start();
-        this.sources.push(osc);
-        this.engineOscs.push(osc);
-      }
-
-      const subOsc = ctx.createOscillator();
-      subOsc.type = 'sine';
-      subOsc.frequency.value = 28;
-      const subGain = ctx.createGain();
-      subGain.gain.value = 0.18;
-      subOsc.connect(subGain);
-      subGain.connect(mix);
-      subOsc.start();
-      this.sources.push(subOsc);
-      this.subOsc = subOsc;
-      this.subGain = subGain;
-
-      // --- wind: looped noise through a speed-tracking lowpass ------------
-      const windSource = ctx.createBufferSource();
-      windSource.buffer = noise;
-      windSource.loop = true;
-      const windFilter = ctx.createBiquadFilter();
-      windFilter.type = 'lowpass';
-      windFilter.frequency.value = 240;
-      windFilter.Q.value = 0.4;
-      const windGain = ctx.createGain();
-      windGain.gain.value = 0;
-      windSource.connect(windFilter);
-      windFilter.connect(windGain);
-      windGain.connect(master);
-      windSource.start();
-      this.sources.push(windSource);
-      this.windFilter = windFilter;
-      this.windGain = windGain;
-
-      // --- tire skid: bandpassed noise ------------------------------------
-      const skidSource = ctx.createBufferSource();
-      skidSource.buffer = noise;
-      skidSource.loop = true;
-      const skidFilter = ctx.createBiquadFilter();
-      skidFilter.type = 'bandpass';
-      skidFilter.frequency.value = 1000;
-      skidFilter.Q.value = 5;
-      const skidGain = ctx.createGain();
-      skidGain.gain.value = 0;
-      skidSource.connect(skidFilter);
-      skidFilter.connect(skidGain);
-      skidGain.connect(master);
-      skidSource.start();
-      this.sources.push(skidSource);
-      this.skidFilter = skidFilter;
-      this.skidGain = skidGain;
-
-      // --- offroad rumble: heavily lowpassed noise ------------------------
-      const rumbleSource = ctx.createBufferSource();
-      rumbleSource.buffer = noise;
-      rumbleSource.loop = true;
-      const rumbleFilter = ctx.createBiquadFilter();
-      rumbleFilter.type = 'lowpass';
-      rumbleFilter.frequency.value = 150;
-      rumbleFilter.Q.value = 0.8;
-      const rumbleGain = ctx.createGain();
-      rumbleGain.gain.value = 0;
-      rumbleSource.connect(rumbleFilter);
-      rumbleFilter.connect(rumbleGain);
-      rumbleGain.connect(master);
-      rumbleSource.start();
-      this.sources.push(rumbleSource);
-      this.rumbleGain = rumbleGain;
-
-      // --- boost: bandpassed noise + swept saw ----------------------------
-      const boostNoise = ctx.createBufferSource();
-      boostNoise.buffer = noise;
-      boostNoise.loop = true;
-      const boostNoiseGain = ctx.createGain();
-      boostNoiseGain.gain.value = 0.55;
-      const boostFilter = ctx.createBiquadFilter();
-      boostFilter.type = 'bandpass';
-      boostFilter.frequency.value = 500;
-      boostFilter.Q.value = 1.2;
-      const boostOsc = ctx.createOscillator();
-      boostOsc.type = 'sawtooth';
-      boostOsc.frequency.value = 120;
-      const boostOscGain = ctx.createGain();
-      boostOscGain.gain.value = 0.35;
-      const boostGain = ctx.createGain();
-      boostGain.gain.value = 0;
-      boostNoise.connect(boostNoiseGain);
-      boostNoiseGain.connect(boostFilter);
-      boostOsc.connect(boostOscGain);
-      boostOscGain.connect(boostFilter);
-      boostFilter.connect(boostGain);
-      boostGain.connect(master);
-      boostNoise.start();
-      boostOsc.start();
-      this.sources.push(boostNoise, boostOsc);
-      this.boostFilter = boostFilter;
-      this.boostOsc = boostOsc;
-      this.boostGain = boostGain;
-
-      // --- pad: slow detuned saws, lowpassed, LFO on cutoff ---------------
-      const padFilter = ctx.createBiquadFilter();
-      padFilter.type = 'lowpass';
-      padFilter.frequency.value = 620;
-      padFilter.Q.value = 0.6;
-      const padGain = ctx.createGain();
-      padGain.gain.value = 0;
-      padFilter.connect(padGain);
-      padGain.connect(master);
-
-      for (let i = 0; i < PAD_FREQS.length; i++) {
-        const osc = ctx.createOscillator();
-        osc.type = 'sawtooth';
-        osc.frequency.value = PAD_FREQS[i];
-        osc.detune.value = PAD_DETUNE[i];
-        const voiceGain = ctx.createGain();
-        voiceGain.gain.value = PAD_MIX[i];
-        osc.connect(voiceGain);
-        voiceGain.connect(padFilter);
-        osc.start();
-        this.sources.push(osc);
-      }
-
-      const lfo = ctx.createOscillator();
-      lfo.type = 'sine';
-      lfo.frequency.value = 0.06;
-      const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 180;
-      lfo.connect(lfoGain);
-      lfoGain.connect(padFilter.frequency);
-      lfo.start();
-      this.sources.push(lfo);
-      this.padFilter = padFilter;
-      this.padGain = padGain;
-
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -342,20 +210,256 @@ export class EngineAudio {
     this.applyMaster();
   }
 
-  /** Duck the mix while paused and restore smoothly on resume. */
+  /** Fade gameplay layers out on pause; restore smoothly on resume. */
   setPaused(paused: boolean): void {
     this.paused = paused === true;
-    this.applyMaster();
-    this.applyEngineGain();
+    this.applyPauseState(0.15);
+    if (!this.paused) this.tryResume();
   }
 
-  /** Drive all continuous layers from telemetry. No allocations here. */
+  private buildGraph(ctx: AudioContext): boolean {
+    try {
+      this.sources.length = 0;
+      this.persistentNodes.length = 0;
+
+      let compressor: DynamicsCompressorNode | null = null;
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        try {
+          compressor = this.track(ctx.createDynamicsCompressor());
+          compressor.threshold.value = -14;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 5;
+          compressor.attack.value = 0.003;
+          compressor.release.value = 0.18;
+        } catch {
+          compressor = null;
+        }
+      }
+      const master = this.track(ctx.createGain());
+      master.gain.value = 0;
+      const worldBus = this.track(ctx.createGain());
+      worldBus.gain.value = this.paused ? 0 : 1;
+      if (compressor) {
+        worldBus.connect(compressor);
+        compressor.connect(master);
+      } else {
+        worldBus.connect(master);
+      }
+      master.connect(ctx.destination);
+      this.compressor = compressor;
+      this.master = master;
+      this.worldBus = worldBus;
+
+      const noise = createNoiseBuffer(ctx);
+      if (!noise) return false;
+      this.noiseBuffer = noise;
+
+      // --- engine: 3 detuned harmonic voices + sub + combustion burble ----
+      const engineGain = this.track(ctx.createGain());
+      engineGain.gain.value = 0;
+      engineGain.connect(worldBus);
+      const engineFilter = this.track(ctx.createBiquadFilter());
+      engineFilter.type = 'lowpass';
+      engineFilter.frequency.value = 320;
+      engineFilter.Q.value = 1.1;
+      engineFilter.connect(engineGain);
+      const shaper = this.track(ctx.createWaveShaper());
+      shaper.curve = createSoftClipCurve();
+      shaper.oversample = '2x';
+      shaper.connect(engineFilter);
+      const mix = this.track(ctx.createGain());
+      mix.gain.value = 0.55;
+      mix.connect(shaper);
+      const engineWave = createEngineWave(ctx);
+      for (let i = 0; i < ENGINE_RATIOS.length; i++) {
+        const osc = this.track(ctx.createOscillator());
+        if (i === 0 && engineWave) {
+          try {
+            osc.setPeriodicWave(engineWave);
+          } catch {
+            osc.type = 'sawtooth';
+          }
+        } else {
+          osc.type = i === 2 ? 'square' : 'sawtooth';
+        }
+        osc.frequency.value = 50;
+        osc.detune.value = ENGINE_DETUNE[i];
+        const voiceGain = this.track(ctx.createGain());
+        voiceGain.gain.value = ENGINE_MIX[i];
+        osc.connect(voiceGain);
+        voiceGain.connect(mix);
+        osc.start();
+        this.sources.push(osc);
+        this.engineOscs.push(osc);
+      }
+      const subOsc = this.track(ctx.createOscillator());
+      subOsc.type = 'sine';
+      subOsc.frequency.value = 25;
+      const subGain = this.track(ctx.createGain());
+      subGain.gain.value = 0.2;
+      subOsc.connect(subGain);
+      subGain.connect(mix);
+      subOsc.start();
+      this.sources.push(subOsc);
+
+      const burbleOsc = this.track(ctx.createOscillator());
+      burbleOsc.type = 'sine';
+      burbleOsc.frequency.value = 12;
+      const burbleGain = this.track(ctx.createGain());
+      burbleGain.gain.value = 0.015;
+      burbleOsc.connect(burbleGain);
+      try {
+        burbleGain.connect(engineGain.gain);
+      } catch {
+        /* mock context without AudioParam connections */
+      }
+      burbleOsc.start();
+      this.sources.push(burbleOsc);
+
+      this.engineGain = engineGain;
+      this.engineFilter = engineFilter;
+      this.subOsc = subOsc;
+      this.subGain = subGain;
+      this.burbleOsc = burbleOsc;
+      this.burbleGain = burbleGain;
+
+      // --- one shared noise source feeds every noise layer ----------------
+      const noiseSource = this.track(ctx.createBufferSource());
+      noiseSource.buffer = noise;
+      noiseSource.loop = true;
+      noiseSource.start();
+      this.sources.push(noiseSource);
+
+      const windFilter = this.track(ctx.createBiquadFilter());
+      windFilter.type = 'lowpass';
+      windFilter.frequency.value = 260;
+      windFilter.Q.value = 0.4;
+      const windGain = this.track(ctx.createGain());
+      windGain.gain.value = 0;
+      noiseSource.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(worldBus);
+      this.windFilter = windFilter;
+      this.windGain = windGain;
+
+      const roarFilter = this.track(ctx.createBiquadFilter());
+      roarFilter.type = 'bandpass';
+      roarFilter.frequency.value = 420;
+      roarFilter.Q.value = 0.7;
+      const roarGain = this.track(ctx.createGain());
+      roarGain.gain.value = 0;
+      noiseSource.connect(roarFilter);
+      roarFilter.connect(roarGain);
+      roarGain.connect(worldBus);
+      this.roarFilter = roarFilter;
+      this.roarGain = roarGain;
+
+      const skidFilter = this.track(ctx.createBiquadFilter());
+      skidFilter.type = 'bandpass';
+      skidFilter.frequency.value = 1000;
+      skidFilter.Q.value = 6;
+      const skidGain = this.track(ctx.createGain());
+      skidGain.gain.value = 0;
+      noiseSource.connect(skidFilter);
+      skidFilter.connect(skidGain);
+      skidGain.connect(worldBus);
+      this.skidFilter = skidFilter;
+      this.skidGain = skidGain;
+
+      const rumbleFilter = this.track(ctx.createBiquadFilter());
+      rumbleFilter.type = 'lowpass';
+      rumbleFilter.frequency.value = 140;
+      rumbleFilter.Q.value = 0.8;
+      const rumbleGain = this.track(ctx.createGain());
+      rumbleGain.gain.value = 0;
+      noiseSource.connect(rumbleFilter);
+      rumbleFilter.connect(rumbleGain);
+      rumbleGain.connect(worldBus);
+      this.rumbleFilter = rumbleFilter;
+      this.rumbleGain = rumbleGain;
+
+      // Intake hiss joins the engine bus so it is filtered with the engine.
+      const intakeGain = this.track(ctx.createGain());
+      intakeGain.gain.value = 0;
+      noiseSource.connect(intakeGain);
+      intakeGain.connect(engineFilter);
+      this.intakeGain = intakeGain;
+
+      // --- boost: bandpassed noise + swept saw ----------------------------
+      const boostNoiseGain = this.track(ctx.createGain());
+      boostNoiseGain.gain.value = 0.5;
+      const boostFilter = this.track(ctx.createBiquadFilter());
+      boostFilter.type = 'bandpass';
+      boostFilter.frequency.value = 380;
+      boostFilter.Q.value = 1.4;
+      const boostOsc = this.track(ctx.createOscillator());
+      boostOsc.type = 'sawtooth';
+      boostOsc.frequency.value = 90;
+      const boostOscGain = this.track(ctx.createGain());
+      boostOscGain.gain.value = 0.35;
+      const boostGain = this.track(ctx.createGain());
+      boostGain.gain.value = 0;
+      noiseSource.connect(boostNoiseGain);
+      boostNoiseGain.connect(boostFilter);
+      boostOsc.connect(boostOscGain);
+      boostOscGain.connect(boostFilter);
+      boostFilter.connect(boostGain);
+      boostGain.connect(worldBus);
+      boostOsc.start();
+      this.sources.push(boostOsc);
+      this.boostNoiseGain = boostNoiseGain;
+      this.boostFilter = boostFilter;
+      this.boostOsc = boostOsc;
+      this.boostOscGain = boostOscGain;
+      this.boostGain = boostGain;
+
+      // --- ambient pad: three detuned voices, slow filter LFO -------------
+      const padFilter = this.track(ctx.createBiquadFilter());
+      padFilter.type = 'lowpass';
+      padFilter.frequency.value = 520;
+      padFilter.Q.value = 0.7;
+      const padGain = this.track(ctx.createGain());
+      padGain.gain.value = 0;
+      padFilter.connect(padGain);
+      padGain.connect(worldBus);
+      for (let i = 0; i < PAD_FREQS.length; i++) {
+        const osc = this.track(ctx.createOscillator());
+        osc.type = i === 2 ? 'triangle' : 'sawtooth';
+        osc.frequency.value = PAD_FREQS[i];
+        osc.detune.value = PAD_DETUNE[i];
+        osc.connect(padFilter);
+        osc.start();
+        this.sources.push(osc);
+      }
+      const padLfo = this.track(ctx.createOscillator());
+      padLfo.type = 'sine';
+      padLfo.frequency.value = 0.045;
+      const padLfoGain = this.track(ctx.createGain());
+      padLfoGain.gain.value = 140;
+      padLfo.connect(padLfoGain);
+      try {
+        padLfoGain.connect(padFilter.frequency);
+      } catch {
+        /* mock context without AudioParam connections */
+      }
+      padLfo.start();
+      this.sources.push(padLfo);
+      this.padFilter = padFilter;
+      this.padGain = padGain;
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Drive all continuous layers from telemetry. No node creation here. */
   update(telemetry: CarTelemetry, dt: number): void {
     if (!this.ready || this.disposed) return;
     const ctx = this.ctx;
     if (!ctx) return;
     if (ctx.state === 'closed') {
-      this.ready = false;
+      this.teardownGraph(false);
       return;
     }
     if (ctx.state === 'suspended') this.tryResume();
@@ -364,21 +468,22 @@ export class EngineAudio {
     const speed = Number.isFinite(telemetry.speedKph) ? Math.abs(telemetry.speedKph) : 0;
     const speedNorm = clamp(speed / MAX_SPEED_KPH, 0, 1);
 
-    // rpm is normalized 0..1 in the contract. If a vehicle leaves it at 0
-    // while moving (e.g. the stub car), derive a rough value from speed so
-    // the engine still responds during integration.
+    // rpm is normalized 0..1 in the contract; fall back to speed for stubs.
     const rawRpm = Number.isFinite(telemetry.rpm) ? clamp(telemetry.rpm, 0, 1) : 0;
-    const rpm = rawRpm > 0.001 ? rawRpm : speed > 3 ? clamp(speed / MAX_SPEED_KPH, 0.05, 0.75) : 0;
+    const rpm = rawRpm > 0.001
+      ? rawRpm
+      : speed > 3
+        ? clamp(speed / (MAX_SPEED_KPH * 0.8), 0.05, 0.8)
+        : 0;
     const rpmEff = Math.max(rpm, 0.06);
 
-    // Throttle is not in telemetry: use positive acceleration as a load proxy.
-    const accel = Number.isFinite(telemetry.speedKph)
-      ? clamp((speed - this.prevSpeedKph) / Math.max(step, 0.001) / 30, -1, 1)
-      : 0;
+    // Throttle is not in telemetry: positive acceleration is the load proxy.
+    const accel = clamp((speed - this.prevSpeedKph) / Math.max(step, 0.001) / 30, -1, 1);
     this.prevSpeedKph = speed;
-    const load = clamp(accel, 0, 1);
+    const targetLoad = telemetry.boosting ? 1 : clamp(accel, 0, 1);
+    this.smoothedLoad += (targetLoad - this.smoothedLoad) * Math.min(1, step * 8);
+    const load = this.smoothedLoad;
 
-    // Gear-shift blip: brief pitch/gain dip when the gear changes.
     const gear = Number.isFinite(telemetry.gear) ? Math.round(telemetry.gear) : 0;
     if (this.lastGear === null) {
       this.lastGear = gear;
@@ -389,61 +494,381 @@ export class EngineAudio {
     if (this.shiftTimer > 0) this.shiftTimer = Math.max(0, this.shiftTimer - step);
     const shiftMix = this.shiftTimer / SHIFT_TIME;
 
-    const gearFactor = gear < 0 ? 0.9 : 1 - clamp(gear, 0, 6) * 0.012;
-    const base = (42 + rpmEff * 155) * gearFactor - shiftMix * 18;
-    this.engineLevel = (0.09 + rpmEff * 0.22 + load * 0.07) * (1 - shiftMix * 0.3);
+    const gearFactor = gear < 0 ? 0.9 : 1 - clamp(gear, 0, 6) * 0.008;
+    const base = Math.max(20, (38 + rpmEff * 168) * gearFactor - shiftMix * 16);
+    this.engineLevel = (0.065 + rpmEff * 0.17 + load * 0.06 + (telemetry.boosting ? 0.015 : 0))
+      * (1 - shiftMix * 0.35);
     this.applyEngineGain();
 
     for (let i = 0; i < this.engineOscs.length; i++) {
-      this.setParam(this.engineOscs[i].frequency, base * ENGINE_RATIOS[i], 0.035);
+      this.setParam(this.engineOscs[i].frequency, base * ENGINE_RATIOS[i], 0.03);
     }
-    this.setParam(this.subOsc?.frequency ?? null, base * 0.5, 0.05);
-    this.setParam(this.subGain?.gain ?? null, 0.14 + rpmEff * 0.08, 0.08);
-    this.setParam(this.engineFilter?.frequency ?? null, 260 + rpmEff * 1400 + speedNorm * 500, 0.06);
+    this.setParam(this.subOsc?.frequency ?? null, base * 0.5, 0.04);
+    this.setParam(this.subGain?.gain ?? null, 0.16 + rpm * 0.1, 0.08);
+    this.setParam(this.burbleOsc?.frequency ?? null, Math.max(4, base * 0.25), 0.08);
+    this.setParam(this.burbleGain?.gain ?? null, 0.012 + load * 0.012, 0.1);
+    this.setParam(
+      this.engineFilter?.frequency ?? null,
+      clamp(300 + Math.pow(rpmEff, 1.2) * 2400 + load * 650 + speedNorm * 200, 220, 7000),
+      0.05,
+    );
+    this.setParam(this.engineFilter?.Q ?? null, 0.9 + load * 0.5, 0.1);
+    this.setParam(this.intakeGain?.gain ?? null, load * 0.032 + rpm * 0.01, 0.08);
 
-    // Wind: broadband noise that opens up with speed.
-    const wind = Math.pow(speedNorm, 1.6) * 0.2;
+    const wind = Math.pow(speedNorm, 1.5) * 0.16;
     this.setParam(this.windGain?.gain ?? null, wind, 0.12);
-    this.setParam(this.windFilter?.frequency ?? null, 220 + speedNorm * 2600, 0.1);
+    this.setParam(this.windFilter?.frequency ?? null, 240 + Math.pow(speedNorm, 1.1) * 2600, 0.1);
 
-    // Tire skid: only above ~0.2 slip and while actually rolling.
+    const onAsphalt = telemetry.surface === 'asphalt';
+    const roar = !telemetry.airborne ? Math.pow(speedNorm, 1.3) * (onAsphalt ? 0.055 : 0.02) : 0;
+    this.setParam(this.roarGain?.gain ?? null, roar, 0.1);
+    this.setParam(this.roarFilter?.frequency ?? null, 360 + speedNorm * 640 + (onAsphalt ? 0 : 120), 0.1);
+
     const slip = Number.isFinite(telemetry.slip) ? clamp(telemetry.slip, 0, 1) : 0;
-    const skid = !telemetry.airborne && slip > 0.2 && speed > 8
-      ? ((slip - 0.2) / 0.8) * speedNorm * 0.16
+    const surfaceSkid = telemetry.surface === 'asphalt' ? 1 : telemetry.surface === 'grass' ? 0.45 : 0.65;
+    const skid = !telemetry.airborne && slip > 0.18 && speed > 6
+      ? Math.pow((slip - 0.18) / 0.82, 1.1) * Math.min(1, speed / 55) * 0.16 * surfaceSkid
       : 0;
-    this.setParam(this.skidGain?.gain ?? null, skid, 0.06);
-    this.setParam(this.skidFilter?.frequency ?? null, 850 + slip * 900, 0.08);
+    this.setParam(this.skidGain?.gain ?? null, skid, 0.05);
+    this.setParam(this.skidFilter?.frequency ?? null, 850 + slip * 1400 + (onAsphalt ? 0 : -180), 0.07);
 
-    // Offroad rumble on dirt/grass/sand above 5 kph.
-    const offroad = !telemetry.airborne && speed > 5 &&
-      (telemetry.surface === 'dirt' || telemetry.surface === 'grass' || telemetry.surface === 'sand');
-    const surfaceFactor = telemetry.surface === 'grass' ? 0.7 : 1;
-    this.setParam(this.rumbleGain?.gain ?? null, offroad ? speedNorm * 0.12 * surfaceFactor : 0, 0.1);
+    let rumbleSurface = 0;
+    let rumbleCutoff = 140;
+    if (telemetry.surface === 'grass') {
+      rumbleSurface = 0.55;
+      rumbleCutoff = 105;
+    } else if (telemetry.surface === 'dirt') {
+      rumbleSurface = 1;
+      rumbleCutoff = 145;
+    } else if (telemetry.surface === 'sand') {
+      rumbleSurface = 1.25;
+      rumbleCutoff = 185;
+    }
+    const offroad = !telemetry.airborne && speed > 4 && rumbleSurface > 0;
+    this.setParam(this.rumbleGain?.gain ?? null, offroad ? speedNorm * 0.13 * rumbleSurface : 0, 0.09);
+    this.setParam(this.rumbleFilter?.frequency ?? null, rumbleCutoff, 0.1);
 
-    // Boost: noise whoosh + oscillator sweep with its own rise/fall envelope.
-    if (telemetry.boosting) this.boostPhase = Math.min(1, this.boostPhase + step / 0.7);
-    else this.boostPhase = Math.max(0, this.boostPhase - step / 0.35);
+    if (telemetry.boosting) this.boostPhase = Math.min(1, this.boostPhase + step / 0.55);
+    else this.boostPhase = Math.max(0, this.boostPhase - step / 0.32);
     const boost = this.boostPhase;
-    this.setParam(this.boostGain?.gain ?? null, boost * 0.13, 0.07);
-    this.setParam(this.boostFilter?.frequency ?? null, 450 + boost * 1500, 0.08);
-    this.setParam(this.boostOsc?.frequency ?? null, 110 + boost * 720, 0.08);
+    this.setParam(this.boostGain?.gain ?? null, boost * 0.15, 0.06);
+    this.setParam(this.boostFilter?.frequency ?? null, 340 + boost * 1700, 0.07);
+    this.setParam(this.boostFilter?.Q ?? null, 1.2 + boost * 2.2, 0.1);
+    this.setParam(this.boostOsc?.frequency ?? null, 85 + boost * 760, 0.07);
+    this.setParam(this.boostNoiseGain?.gain ?? null, 0.4 + boost * 0.45, 0.08);
+
+    this.setParam(this.padGain?.gain ?? null, PAD_VOLUME * (1 - speedNorm * 0.2), 0.5);
+    this.setParam(this.padFilter?.frequency ?? null, 500 + speedNorm * 140, 0.5);
+
+    // Off-throttle exhaust pops at high rpm; rare and quiet.
+    this.popCooldown = Math.max(0, this.popCooldown - step);
+    if (!this.paused && this.popCooldown <= 0 && rpm > 0.62 && load < 0.12 && speed > 35 && !telemetry.airborne) {
+      if (Math.random() < step * 2.2) {
+        this.exhaustPop(0.35 + rpm * 0.45);
+        this.popCooldown = 0.1 + Math.random() * 0.28;
+      }
+    }
   }
 
-  /** Short UI tick. No-op before `init()`; cheap enough for menu events. */
+  /**
+   * Impact one-shot. `intensity` 0..1 scales loudness/brightness; `kind`
+   * matches ImpactKind ('traffic', 'building', 'rock', 'tree', 'pole',
+   * 'boundary') and changes the timbre. Never throws, self-cleaning.
+   */
+  crash(intensity: number, kind?: string): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const level = clamp(Number.isFinite(intensity) ? intensity : 0.5, 0, 1);
+    if (level < 0.03) return;
+    const now = this.now() + 0.004;
+    const k = typeof kind === 'string' ? kind.toLowerCase() : '';
+    const isTree = k === 'tree';
+    const isPole = k === 'pole';
+    const isTraffic = k === 'traffic';
+    const isHeavy = k === 'building' || k === 'rock' || k === 'boundary';
+    const pitch = rand(0.9, 1.12);
+    const lvl = level * rand(0.92, 1.06);
+    const bodyScale = isTree ? 0.78 : isTraffic ? 0.72 : isPole ? 0.8 : isHeavy ? 1.15 : 1;
+
+    // Low body thud: pitch drops fast, the weight of the car.
+    this.playTone({
+      type: 'sine',
+      freq: (88 + level * 22) * pitch,
+      endFreq: (30 + level * 8) * pitch,
+      start: now,
+      attack: 0.004,
+      decay: 0.26 + level * 0.3,
+      peak: 0.46 * lvl * bodyScale,
+      destination: dest,
+    });
+    this.playTone({
+      type: 'triangle',
+      freq: (148 + level * 34) * pitch,
+      endFreq: (52 + level * 10) * pitch,
+      start: now + 0.002,
+      attack: 0.003,
+      decay: 0.15 + level * 0.18,
+      peak: 0.18 * lvl * bodyScale,
+      destination: dest,
+    });
+    if (isHeavy) {
+      this.playTone({
+        type: 'sine',
+        freq: (56 + level * 10) * pitch,
+        endFreq: 24,
+        start: now,
+        attack: 0.008,
+        decay: 0.5 + level * 0.45,
+        peak: 0.3 * lvl,
+        destination: dest,
+      });
+    }
+
+    // Crunch: bright noise for metal/stone, woody bandpass for trees.
+    if (isTree) {
+      this.playNoise({
+        start: now,
+        attack: 0.001,
+        decay: 0.09 + level * 0.08,
+        peak: 0.3 * lvl,
+        filterType: 'bandpass',
+        freq: rand(900, 1400),
+        endFreq: 520,
+        q: 3.2,
+        destination: dest,
+      });
+      this.playNoise({
+        start: now + 0.01,
+        attack: 0.01,
+        decay: 0.6 + level * 0.45,
+        peak: 0.055 * lvl,
+        filterType: 'highpass',
+        freq: 2800,
+        endFreq: 5000,
+        q: 0.6,
+        destination: dest,
+        rate: rand(0.9, 1.15),
+      });
+    } else {
+      this.playNoise({
+        start: now,
+        attack: 0.002,
+        decay: 0.17 + level * 0.2,
+        peak: (0.24 + level * 0.14) * lvl,
+        filterType: 'highpass',
+        freq: rand(2100, 2800),
+        endFreq: 1200,
+        q: 0.7,
+        destination: dest,
+        rate: rand(0.85, 1.2),
+      });
+    }
+
+    // Debris / gravel rattle tail.
+    this.playNoise({
+      start: now + 0.02,
+      attack: 0.012,
+      decay: 0.5 + level * 0.5,
+      peak: 0.11 * lvl,
+      filterType: 'bandpass',
+      freq: rand(620, 900),
+      endFreq: rand(260, 380),
+      q: 0.9,
+      destination: dest,
+      rate: rand(0.75, 1.1),
+    });
+
+    if (isPole || isTraffic) {
+      const base = (isPole ? rand(430, 560) : rand(300, 420)) * pitch;
+      const partials = isPole ? [1, 2.37, 4.13] : [1, 1.83, 2.71];
+      for (let i = 0; i < partials.length; i++) {
+        this.playTone({
+          type: 'sine',
+          freq: base * partials[i],
+          endFreq: base * partials[i] * 0.995,
+          start: now + 0.002 + i * 0.001,
+          attack: 0.002,
+          decay: (isPole ? 0.55 : 0.28) + level * 0.45 - i * 0.06,
+          peak: (0.085 - i * 0.022) * lvl * (isTraffic ? 1.15 : 1),
+          destination: dest,
+        });
+      }
+    }
+
+    if (isHeavy && k !== 'boundary') {
+      this.playNoise({
+        start: now + 0.01,
+        attack: 0.006,
+        decay: 0.45 + level * 0.3,
+        peak: 0.17 * lvl,
+        filterType: 'lowpass',
+        freq: 420,
+        endFreq: 160,
+        q: 0.8,
+        destination: dest,
+      });
+    }
+
+    if (!isTree && level > 0.3) {
+      this.playNoise({
+        start: now + 0.01,
+        attack: 0.003,
+        decay: 0.2 + level * 0.18,
+        peak: 0.06 * lvl,
+        filterType: 'highpass',
+        freq: 4600,
+        endFreq: 6800,
+        q: 0.6,
+        destination: dest,
+        rate: rand(0.95, 1.25),
+      });
+    }
+  }
+
+  private exhaustPop(level: number): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.003;
+    const lvl = clamp(level, 0, 1);
+    this.playNoise({
+      start: now,
+      attack: 0.001,
+      decay: 0.03 + 0.03 * lvl,
+      peak: 0.07 * lvl,
+      filterType: 'bandpass',
+      freq: rand(300, 520),
+      endFreq: rand(140, 240),
+      q: 1.4,
+      destination: dest,
+      rate: rand(0.9, 1.3),
+    });
+    this.playTone({
+      type: 'triangle',
+      freq: rand(55, 76),
+      endFreq: 32,
+      start: now,
+      attack: 0.002,
+      decay: 0.055,
+      peak: 0.09 * lvl,
+      destination: dest,
+    });
+  }
+
+  /** Bright ascending chime when passing a Horizon Sprint gate. */
+  gate(): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.01;
+    const notes = [659.25, 987.77, 1318.51];
+    for (let i = 0; i < notes.length; i++) {
+      const f = notes[i];
+      this.playTone({
+        type: 'triangle',
+        freq: f,
+        endFreq: f * 1.004,
+        start: now + i * 0.06,
+        attack: 0.003,
+        decay: 0.16 + i * 0.05,
+        peak: 0.055 - i * 0.006,
+        destination: dest,
+      });
+    }
+    this.playNoise({
+      start: now + 0.02,
+      attack: 0.002,
+      decay: 0.16,
+      peak: 0.024,
+      filterType: 'highpass',
+      freq: 5200,
+      endFreq: 6800,
+      q: 0.7,
+      destination: dest,
+    });
+  }
+
+  /** Short rewarding synth sting when a Horizon Sprint finishes. */
+  finish(): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.02;
+    const detune = rand(0.999, 1.001);
+    this.playTone({
+      type: 'sine',
+      freq: 110,
+      endFreq: 110,
+      start: now,
+      attack: 0.01,
+      decay: 1.15,
+      peak: 0.11,
+      destination: dest,
+    });
+    const arp = [440, 554.37, 659.25, 880];
+    for (let i = 0; i < arp.length; i++) {
+      const f = arp[i] * detune;
+      this.playTone({
+        type: 'triangle',
+        freq: f,
+        endFreq: f,
+        start: now + i * 0.1,
+        attack: 0.004,
+        decay: 0.26,
+        peak: 0.06,
+        destination: dest,
+      });
+    }
+    const chord = [220, 277.18, 329.63, 440];
+    const chordAt = now + 0.38;
+    for (let i = 0; i < chord.length; i++) {
+      const f = chord[i] * detune;
+      this.playTone({
+        type: i === 0 ? 'triangle' : 'sine',
+        freq: f,
+        endFreq: f,
+        start: chordAt,
+        attack: 0.03,
+        decay: 0.95,
+        peak: 0.045,
+        filterFreq: 2400,
+        filterQ: 0.6,
+        destination: dest,
+      });
+    }
+    this.playTone({
+      type: 'sine',
+      freq: 987.77 * detune,
+      endFreq: 987.77 * detune,
+      start: chordAt + 0.02,
+      attack: 0.03,
+      decay: 0.8,
+      peak: 0.026,
+      destination: dest,
+    });
+    this.playNoise({
+      start: chordAt - 0.02,
+      attack: 0.02,
+      decay: 0.8,
+      peak: 0.018,
+      filterType: 'highpass',
+      freq: 6000,
+      endFreq: 8000,
+      q: 0.6,
+      destination: dest,
+    });
+  }
+
+  /** Short UI tick. Works while paused; silent before init or when muted. */
   click(): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || this.disposed) return;
+    if (this.disposed || !this.ready || !ctx || !this.master) return;
+    if (this.muted || this.volume <= 0.001) return;
     try {
       if (ctx.state === 'suspended') this.tryResume();
-      const now = ctx.currentTime;
+      const now = this.now() + 0.002;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(1500, now);
-      osc.frequency.exponentialRampToValueAtTime(720, now + 0.045);
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.004);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+      osc.type = 'triangle';
+      this.glide(osc.frequency, 1750, 1050, now, 0.045);
+      this.envelope(gain.gain, now, 0.055, 0.002, 0.05);
       osc.connect(gain);
       gain.connect(this.master);
       osc.start(now);
@@ -461,87 +886,204 @@ export class EngineAudio {
     }
   }
 
-  /** Stop every source and close the context. Idempotent and guarded. */
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.detachVisibility();
-    this.teardownGraph(true);
+  /** Alias for click() so UI wiring can use an intent-revealing name. */
+  uiClick(): void {
+    this.click();
   }
 
-  private teardownGraph(closeContext: boolean): void {
+  private oneShotTarget(): AudioNode | null {
     const ctx = this.ctx;
-    for (let i = 0; i < this.sources.length; i++) {
-      const source = this.sources[i];
-      try {
-        source.stop();
-      } catch {
-        /* already stopped */
+    if (this.disposed || !this.ready || !ctx || !this.master) return null;
+    if (this.muted || this.volume <= 0.001) return null;
+    if (ctx.state === 'suspended') this.tryResume();
+    return this.compressor ?? this.master;
+  }
+
+  private playTone(opts: {
+    type: OscillatorType;
+    freq: number;
+    endFreq: number;
+    start: number;
+    attack: number;
+    decay: number;
+    peak: number;
+    destination: AudioNode | null;
+    filterFreq?: number;
+    filterQ?: number;
+  }): void {
+    const ctx = this.ctx;
+    const dest = opts.destination;
+    if (!ctx || !dest) return;
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = opts.type;
+      this.glide(osc.frequency, opts.freq, opts.endFreq, opts.start, opts.attack + opts.decay);
+      let filter: BiquadFilterNode | null = null;
+      if (typeof opts.filterFreq === 'number' && opts.filterFreq > 0) {
+        filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = opts.filterFreq;
+        filter.Q.value = clamp(opts.filterQ ?? 0.7, 0.0001, 30);
+        osc.connect(filter);
+        filter.connect(gain);
+      } else {
+        osc.connect(gain);
       }
+      gain.connect(dest);
+      this.envelope(gain.gain, opts.start, opts.peak, opts.attack, opts.decay);
+      const stopAt = opts.start + opts.attack + opts.decay + 0.04;
+      osc.start(opts.start);
+      osc.stop(stopAt);
+      const nodes: AudioNode[] = filter ? [osc, filter, gain] : [osc, gain];
+      osc.onended = (): void => {
+        for (let i = 0; i < nodes.length; i++) {
+          try {
+            nodes[i].disconnect();
+          } catch {
+            /* already gone */
+          }
+        }
+      };
+    } catch {
+      /* context closing */
+    }
+  }
+
+  private playNoise(opts: {
+    start: number;
+    attack: number;
+    decay: number;
+    peak: number;
+    filterType: BiquadFilterType;
+    freq: number;
+    endFreq: number;
+    q: number;
+    destination: AudioNode | null;
+    rate?: number;
+  }): void {
+    const ctx = this.ctx;
+    const buffer = this.noiseBuffer;
+    const dest = opts.destination;
+    if (!ctx || !buffer || !dest) return;
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      if (typeof opts.rate === 'number' && Number.isFinite(opts.rate)) {
+        source.playbackRate.value = clamp(opts.rate, 0.5, 2);
+      }
+      const filter = ctx.createBiquadFilter();
+      filter.type = opts.filterType;
+      const f0 = clamp(opts.freq, 20, 18000);
+      const f1 = clamp(opts.endFreq, 20, 18000);
+      filter.frequency.value = f0;
       try {
-        source.disconnect();
+        if (typeof filter.frequency.setValueAtTime === 'function') {
+          filter.frequency.setValueAtTime(f0, opts.start);
+          if (typeof filter.frequency.exponentialRampToValueAtTime === 'function') {
+            filter.frequency.exponentialRampToValueAtTime(
+              f1,
+              opts.start + Math.max(0.02, opts.attack + opts.decay),
+            );
+          }
+        }
       } catch {
-        /* ignore */
+        /* param unavailable */
+      }
+      filter.Q.value = clamp(opts.q, 0.0001, 30);
+      const gain = ctx.createGain();
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+      this.envelope(gain.gain, opts.start, opts.peak, opts.attack, opts.decay);
+      const stopAt = opts.start + opts.attack + opts.decay + 0.05;
+      source.start(opts.start, rand(0, 1.4));
+      source.stop(stopAt);
+      source.onended = (): void => {
+        try {
+          source.disconnect();
+          filter.disconnect();
+          gain.disconnect();
+        } catch {
+          /* already gone */
+        }
+      };
+    } catch {
+      /* context closing */
+    }
+  }
+
+  private envelope(param: AudioParam, start: number, peak: number, attack: number, decay: number): void {
+    const p = clamp(Number.isFinite(peak) ? peak : 0.01, 0.0002, 1);
+    const a = Math.max(0.001, attack);
+    const d = Math.max(0.01, decay);
+    try {
+      if (typeof param.setValueAtTime === 'function') {
+        param.setValueAtTime(0.0001, start);
+        if (typeof param.exponentialRampToValueAtTime === 'function') {
+          param.exponentialRampToValueAtTime(p, start + a);
+          param.exponentialRampToValueAtTime(0.0001, start + a + d);
+          return;
+        }
+        if (typeof param.linearRampToValueAtTime === 'function') {
+          param.linearRampToValueAtTime(p, start + a);
+          param.linearRampToValueAtTime(0, start + a + d);
+          return;
+        }
+      }
+      param.value = p;
+    } catch {
+      try {
+        param.value = p;
+      } catch {
+        /* context closing */
       }
     }
-    this.sources.length = 0;
-    this.engineOscs.length = 0;
+  }
 
-    const nodes: Array<AudioNode | null> = [
-      this.master,
-      this.compressor,
-      this.engineGain,
-      this.engineFilter,
-      this.subGain,
-      this.windGain,
-      this.windFilter,
-      this.skidGain,
-      this.skidFilter,
-      this.rumbleGain,
-      this.boostGain,
-      this.boostFilter,
-      this.padGain,
-      this.padFilter,
-    ];
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i];
-      if (!node) continue;
+  private glide(param: AudioParam, from: number, to: number, start: number, duration: number): void {
+    const f0 = clamp(Number.isFinite(from) ? from : 100, 1, 18000);
+    const f1 = clamp(Number.isFinite(to) ? to : f0, 1, 18000);
+    try {
+      if (typeof param.setValueAtTime === 'function') param.setValueAtTime(f0, start);
+      if (typeof param.exponentialRampToValueAtTime === 'function') {
+        param.exponentialRampToValueAtTime(f1, start + Math.max(0.01, duration));
+      } else {
+        param.value = f1;
+      }
+    } catch {
       try {
-        node.disconnect();
+        param.value = f1;
       } catch {
-        /* ignore */
+        /* context closing */
       }
     }
+  }
 
-    this.master = null;
-    this.compressor = null;
-    this.engineGain = null;
-    this.engineFilter = null;
-    this.subOsc = null;
-    this.subGain = null;
-    this.windGain = null;
-    this.windFilter = null;
-    this.skidGain = null;
-    this.skidFilter = null;
-    this.rumbleGain = null;
-    this.boostGain = null;
-    this.boostFilter = null;
-    this.boostOsc = null;
-    this.padGain = null;
-    this.padFilter = null;
-    this.noiseBuffer = null;
-    this.ctx = null;
-    this.ready = false;
+  private track<T extends AudioNode>(node: T): T {
+    this.persistentNodes.push(node);
+    return node;
+  }
 
-    if (closeContext && ctx) {
-      try {
-        void ctx.close().catch(() => {
-          /* already closed */
-        });
-      } catch {
-        /* ignore */
-      }
+  private attachUiListener(): void {
+    if (this.uiAttached || typeof document === 'undefined') return;
+    try {
+      document.addEventListener('pointerdown', this.onPointerDown, true);
+      this.uiAttached = true;
+    } catch {
+      /* ignore */
     }
+  }
+
+  private detachUiListener(): void {
+    if (!this.uiAttached || typeof document === 'undefined') return;
+    try {
+      document.removeEventListener('pointerdown', this.onPointerDown, true);
+    } catch {
+      /* ignore */
+    }
+    this.uiAttached = false;
   }
 
   private attachVisibility(): void {
@@ -564,10 +1106,87 @@ export class EngineAudio {
     this.visibilityAttached = false;
   }
 
+  /** Stop every source, detach listeners and close the context. Idempotent. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.detachVisibility();
+    this.detachUiListener();
+    this.teardownGraph(true);
+  }
+
+  private teardownGraph(closeContext: boolean): void {
+    const ctx = this.ctx;
+    for (let i = 0; i < this.sources.length; i++) {
+      const source = this.sources[i];
+      try {
+        source.stop();
+      } catch {
+        /* already stopped */
+      }
+      try {
+        source.disconnect();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.sources.length = 0;
+    for (let i = 0; i < this.persistentNodes.length; i++) {
+      try {
+        this.persistentNodes[i].disconnect();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.persistentNodes.length = 0;
+    this.engineOscs.length = 0;
+
+    this.compressor = null;
+    this.master = null;
+    this.worldBus = null;
+    this.engineGain = null;
+    this.engineFilter = null;
+    this.subOsc = null;
+    this.subGain = null;
+    this.burbleOsc = null;
+    this.burbleGain = null;
+    this.windGain = null;
+    this.windFilter = null;
+    this.roarGain = null;
+    this.roarFilter = null;
+    this.skidGain = null;
+    this.skidFilter = null;
+    this.rumbleGain = null;
+    this.rumbleFilter = null;
+    this.intakeGain = null;
+    this.boostGain = null;
+    this.boostFilter = null;
+    this.boostOsc = null;
+    this.boostOscGain = null;
+    this.boostNoiseGain = null;
+    this.padGain = null;
+    this.padFilter = null;
+    this.noiseBuffer = null;
+    this.ctx = null;
+    this.ready = false;
+
+    if (closeContext && ctx) {
+      try {
+        const p = ctx.close();
+        if (p && typeof p.catch === 'function') {
+          void p.catch(() => {
+            /* already closed */
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   /**
    * Browsers may suspend the context (tab switch, OS audio suspend). Retry
-   * `resume()` at most once a second; a gesture may still be required, so
-   * failures are swallowed. `init()` and visibility changes force a try.
+   * `resume()` at most once a second; gesture failures are swallowed.
    */
   private tryResume(): void {
     const ctx = this.ctx;
@@ -580,12 +1199,22 @@ export class EngineAudio {
     this.resumePending = false;
     this.lastResumeAttempt = now;
     try {
-      void ctx.resume().catch(() => {
-        /* needs a user gesture */
-      });
+      if (typeof ctx.resume === 'function') {
+        const p = ctx.resume();
+        if (p && typeof p.catch === 'function') {
+          void p.catch(() => {
+            /* needs a user gesture */
+          });
+        }
+      }
     } catch {
       /* ignore */
     }
+  }
+
+  private now(): number {
+    const t = this.ctx?.currentTime;
+    return typeof t === 'number' && Number.isFinite(t) ? t : 0;
   }
 
   private setParam(param: AudioParam | null, value: number, timeConstant: number): void {
@@ -595,20 +1224,32 @@ export class EngineAudio {
     const safeValue = Number.isFinite(value) ? value : 0;
     const safeTime = Number.isFinite(timeConstant) && timeConstant > 0 ? timeConstant : 0.01;
     try {
-      param.setTargetAtTime(safeValue, ctx.currentTime, Math.max(0.005, safeTime));
+      if (typeof param.setTargetAtTime === 'function') {
+        param.setTargetAtTime(safeValue, this.now(), Math.max(0.005, safeTime));
+      } else {
+        param.value = safeValue;
+      }
     } catch {
-      /* context closing */
+      try {
+        param.value = safeValue;
+      } catch {
+        /* ignore */
+      }
     }
   }
 
   private applyMaster(): void {
     const volume = Number.isFinite(this.volume) ? clamp(this.volume, 0, 1) : 0.7;
-    const base = this.muted ? 0 : volume * 0.8;
-    this.setParam(this.master?.gain ?? null, base * (this.paused ? 0.35 : 1), 0.1);
+    const target = this.muted ? 0 : Math.pow(volume, 1.35) * MASTER_SCALE;
+    this.setParam(this.master?.gain ?? null, target, 0.08);
+  }
+
+  private applyPauseState(timeConstant: number): void {
+    this.setParam(this.worldBus?.gain ?? null, this.paused ? 0 : 1, timeConstant);
   }
 
   private applyEngineGain(): void {
     const level = Number.isFinite(this.engineLevel) ? this.engineLevel : 0;
-    this.setParam(this.engineGain?.gain ?? null, level * (this.paused ? 0.4 : 1), 0.08);
+    this.setParam(this.engineGain?.gain ?? null, level, 0.07);
   }
 }

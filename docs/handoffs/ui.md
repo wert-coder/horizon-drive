@@ -179,3 +179,173 @@ removed or renamed.
 - Verified title + pause at 1280×720 and 900×600 (no overflow), sprint click
   emits `onStartSprint` from both views; `npm run check` and
   `npm run build` green.
+
+## Wave 3 — AAA interface overhaul
+
+This pass supersedes the layout/colour details above where they differ. The
+public API used by `main.ts` is unchanged; `Menus.setSettings(settings)` was
+added for external sync.
+
+### Design system
+
+- **Palette:** sunset orange `#ff6a3d` (soft `#ff9a6b`), cool cyan `#4dd8ff`
+  (soft `#9eeaff`), text `#f5f7fc`, ink `#05070c`; muted text at 58 % and
+  34 % white, hairlines at 10 % / 5.5 %.
+- **Type:** system display stack for headings and values, system mono stack
+  for micro-labels and units. Uppercase labels, `0.14em–0.4em` tracking,
+  tabular numerals for speed, time, distance and scores.
+- **Surfaces:** dark glass built from two-stop linear gradients
+  (`160–166deg`), 1 px top inner highlight, 8–13 % white border, deep
+  multi-layer shadows, `backdrop-filter: blur(12–26px) saturate(1.16–1.2)`.
+  Cards use 10–22 px radii; an orange→cyan hairline sits on the top edge of
+  menu cards; a procedural SVG noise layer adds 2.5–3.5 % grain.
+- **Motion:** shared `cubic-bezier(0.16, 0.84, 0.32, 1)` ease-out. Views fade
+  over 0.34 s and translate 10 px; title content staggers via the `--d`
+  custom property. `prefers-reduced-motion` removes transitions, pulses and
+  HUD shake.
+- **Layer stack:** canvas 0 < HUD 10 < sprint 15 < menus 20 < boot 50.
+
+### HUD (`src/ui/hud.ts`, `src/ui/ui.css`)
+
+- Top-left: brand mark/wordmark, clock + period + surface + FPS status pill,
+  and a two-row controls hint that fades after 12 s.
+- Top-right: drift panel (tag, score, slip bar) that lights while drifting,
+  lingers 1.5 s, and gains `hd-hot` at ≥60 % slip.
+- Bottom-left: circular north-up minimap plus distance pill.
+- Bottom-right: chassis damage strip (auto-shows above 2 % damage, critical
+  styling at 65 %) above the speedometer.
+- Bottom-centre: serialized toast queue; full-screen crash flash and HUD kick.
+- Gauge is a 270° sweep from 135°, 0–240 km/h, with RPM arc, boost arc, gear
+  badge and digital speed. Both canvases are DPR-aware (cap 2.5) and resize
+  once per second; gauge redraws at ~30 fps, map at ~25 fps, text at ~5.5 fps.
+- State classes: `visible`, `hd-boosting`, `hd-shake`, `hd-impact`,
+  `hd-faded`, `hd-active`, `hd-hot`, `hd-visible`, `hd-critical`.
+- `setVisible()` now toggles `aria-hidden` on `#hud` (the shell ships
+  `aria-hidden="true"` in `index.html`) so the toast live region is exposed
+  only while the HUD is on screen. Hiding clears toasts, crash FX and drift.
+- Responsive tokens: `--hd-pad: clamp(14px, 2.2vw, 28px)`;
+  `--hd-speedo: clamp(196px, min(23vw, 34vh), 300px)`;
+  `--hd-map: clamp(148px, min(18vw, 26vh), 210px)`.
+  - ≤720 px: pad 12 px, speedo `clamp(150px, 40vw, 190px)`, map
+    `clamp(104px, 28vw, 134px)`; period/FPS and the trailing status divider
+    hide; hint hides at ≤860 px.
+  - ≤520 px: surface tag and all status dividers hide; title brand/actions
+    compact.
+  - ≤640 px height: speedo `clamp(150px, min(20vw, 30vh), 210px)`, map
+    `clamp(108px, min(15vw, 23vh), 156px)`; hint hides.
+  - Toasts lift above the speedometer/damage stack at ≤900 px width or
+    ≤640 px height; all HUD edges and menu padding respect
+    `env(safe-area-inset-*)`.
+- `hud.crash(intensity)` is public and ready; see wiring gap below.
+
+### Menus (`src/ui/menus.ts`, `src/ui/ui.css`)
+
+- One persistent tree with `title`, `pause`, `settings` sections; each view
+  is `tabindex="-1"` and receives initial focus when shown, so pressing
+  Space/Enter on the title cannot accidentally launch a run. Visibility
+  flips synchronously on view/menu changes (opacity still animates in), so
+  `:visible` automation never matches a fading-out view.
+- Focus trap on Tab (window capture, wraps first/last, handles focus on the
+  view container). Inactive views are `inert` + `aria-hidden`; focus is
+  blurred before any aria-hidden/visibility change (avoids Chrome's
+  "aria-hidden on focused descendant" warning).
+- Escape in **settings** is captured before `Input` and returns to the view
+  that opened it. Escape on title/pause remains owned by `main.ts`.
+  Clicking the dimmed settings background also returns.
+- Settings are clamped/normalised on ingest (`normalizeSettings`): quality,
+  volume 0–1, mute, sensitivity 0.5–1.5, day 0–60 min, FOV 50–85,
+  shake 0–1. Every change emits a complete `GameSettings` object through
+  `onSettingsChange`; `reset-settings` emits defaults. Persistence stays in
+  `main.ts`.
+- `showTitle` / `showPause` / opening settings re-sync from the external
+  settings object, so the `M` mute shortcut is reflected next time a menu
+  opens. `setSettings(settings)` is available for immediate sync.
+- Quality is a visible LOW/HIGH segmented control plus a visually hidden
+  native `<select data-setting="quality">` mirror for automation.
+
+#### Selector contract
+
+| Selector | Values / purpose |
+|---|---|
+| `button[data-action]` | `new`, `continue`, `sprint`, `settings`, `resume`, `restart`, `quit`, `save-quit`, `back`, `close-settings`, `reset-settings` |
+| `[data-setting]` | `quality`, `fov`, `volume`, `muted`, `steerSensitivity`, `cameraShake`, `dayCycleMinutes` |
+| `[data-quality]` | `low`, `high` (segmented buttons) |
+| `[data-view]` | `title`, `pause`, `settings` |
+| State classes | `hd-open`, `hd-active`, `hd-faded`, `hd-in`, `hd-on` |
+
+- `quit` is the visible pause action; `save-quit` is a 2×2 px, `tabindex="-1"`,
+  `aria-hidden` compatibility alias for automation. Both call `onSaveQuit`.
+- Callback mapping: `new→onStartNew`, `continue→onContinue`,
+  `sprint→onStartSprint`, `resume→onResume`, `restart→onRestart`,
+  `quit`/`save-quit→onSaveQuit`, settings changes→`onSettingsChange`.
+- Ranges: FOV 50–85 step 1, volume 0–100 step 1, sensitivity 0.5–1.5
+  step 0.05, shake 0–1 step 0.05, day 0–60 step 1. Outputs show `°`, `%`,
+  `×`, `%`, `MIN`/`FROZEN`.
+
+### Sprint overlay (`src/game/sprint.css`)
+
+- `#sprint` gets `.sp-root` from `sprint.ts`; fixed inset 0, z-index 15,
+  pointer-events none. Running panel is top-centre glass with time, gate,
+  best and next-gate arrow; finish card is centred with a dimmed 100vmax
+  shadow.
+- Responsive banner offsets: ≤720 px → 84 px; 721–1279 px → 96 px;
+  861–1249 px with the controls hint visible → 176 px; ≥1280 px short
+  (≤640 px height) → 10 px. This keeps the banner clear of the HUD
+  brand/status/hint and the top-right drift panel.
+- Reduced-motion rules disable pulses and transitions.
+
+### Verification
+
+- `npx tsc --noEmit` — green (`EXIT:0`).
+- Static checks: balanced CSS braces; unique menu IDs; all
+  `aria-labelledby` / output `for` references resolve; every HUD `must()`
+  selector exists in its markup; all required `data-action` / `data-setting`
+  values present; ranges match the documented bounds.
+- Per instruction, no build, preview, QA script or dev-server command was run
+  in this pass. Existing `qa-shots/` screenshots predate these edits; re-run
+  `npm run qa` / `npm run qa:sprint` when permitted.
+
+### Remaining wiring in `main.ts` (not owned by interface)
+
+1. **FOV + shake application.** `ChaseCamera` now exposes
+   `setBaseFov(degrees)` and `setShakeScale(0..1)`, but `main.ts` never calls
+   them. Add to `applySettings(updated)` after `Object.assign(settings, updated)`:
+   ```ts
+   chase.setBaseFov(settings.fov);
+   chase.setShakeScale(settings.cameraShake);
+   ```
+   Also call both once after `new ChaseCamera(...)` (or in `beginDrive`) so a
+   persisted FOV/shake is applied on reload, not only after a slider moves.
+2. **Crash feedback.** After `const hud = new HUD(...)`:
+   ```ts
+   car.onCrash = (intensity) => hud.crash(intensity);
+   ```
+   Until then `hud.crash()` is never called and the flash/kick stay dormant.
+3. **Optional mute sync.** In `input.onMute`, after saving, call
+   `menus.setSettings(settings)` so an open settings view updates its switch
+   immediately. Without it, the switch catches up on the next open.
+4. **Optional persistence throttle.** `applySettings` writes localStorage on
+   every range `input` event. Debouncing the save (e.g. 150–250 ms) avoids
+   synchronous writes while dragging; UI values still live-apply.
+
+### Known risks / notes
+
+- If `startSprint()` fails while the HUD is hidden (title path), its
+  `hud.toast('SPRINT UNAVAILABLE')` is dropped by design because `toast()`
+  ignores hidden HUDs. This should not occur after world boot; if it does,
+  surface the message through the menu instead.
+- Minimap offscreen raster is 2048² (~16 MB); lower `MAP_WORLD_RES` if
+  low-memory devices matter.
+- `main.ts` still calls `hud.update()` while paused; the HUD keeps redrawing
+  behind the pause blur. A future `setPaused()` could skip it.
+- Pause/settings scrims use `backdrop-filter`; gate the blur on low quality
+  if fill-rate becomes a problem.
+- `hud.crash` and FOV/shake are the only interface features that remain
+  invisible until the `main.ts` calls above land.
+
+### Orchestrator integration note (2026-12-17)
+
+Wiring gap closed: `main.ts` calls `hud.crash(intensity)` on impact and
+`menus.setSettings()` on load/change. Title orbit, crash banner, damage bar,
+sprint overlay and settings were verified in the `qa:visual` and `qa:aaa`
+runs at 1440×900 with 0 console issues.

@@ -128,3 +128,118 @@ Status: done (audio + save implemented, `npm run check` green)
   (`rpm`, `gear`, `slip`, `surface`, `boost`) is live.
 - Consider a low-quality audio variant (fewer voices/no pad) if CPU matters.
 - Re-run `npm run build` once `src/ui/ui.css` lands.
+
+---
+
+## Wave 3 — AAA audio overhaul
+
+Supersedes the Wave 2 audio details above. `src/save/save.ts` untouched.
+`npx tsc --noEmit` passes (0 errors tree-wide at handoff).
+
+### Files
+- `src/audio/engine-audio.ts` — rewritten procedural WebAudio engine.
+- No assets, samples, packages, network calls or console output.
+
+### Public API (existing kept, additive only)
+- Existing: `init()`, `setSettings(volume, muted)`, `setPaused(paused)`,
+  `update(telemetry, dt)`, `click()`, `dispose()`.
+- Added: `crash(intensity: number, kind?: string)`,
+  `gate()`, `finish()`, `uiClick()` (alias of `click()`).
+- Global UI feedback: `init()` installs a capture-phase `pointerdown`
+  listener on `document`. A tick plays when the event is primary-button and
+  the target matches (or is inside) `button`, `[role="button"]`,
+  `input[type="range"]` or `select`, not disabled/`aria-disabled="true"`,
+  and the engine is initialized, unmuted and volume > 0. It works while
+  paused. `dispose()` removes the listener. `crash` is wired by the
+  orchestrator; nothing else is required for menu ticks.
+
+### Graph (39 persistent nodes, 1 noise buffer)
+`layers → worldBus → compressor/limiter → master → destination`.
+One-shots (crash, gate, finish, pops) connect to the compressor output
+chain; UI click connects directly to master. One shared seeded 2.5 s white
+noise buffer feeds wind, tire roar, skid, rumble, boost and intake.
+- Compressor: threshold −14 dB, knee 18, ratio 5, attack 3 ms, release 180 ms.
+  Skipped safely if the context lacks `createDynamicsCompressor`.
+- Master volume: `muted ? 0 : volume^1.35 × 0.9` (`setTargetAtTime` 80 ms).
+- Pause: `worldBus` fades 1 ↔ 0 with a 150 ms time constant; no stops,
+  resumes smoothly, and one-shots/UI ticks still reach master.
+- Missing-API tolerance: `AudioContext ?? webkitAudioContext`,
+  optional `createPeriodicWave`, optional compressor, optional AudioParam
+  connections (burble/pad LFO), guarded param methods (`setTargetAtTime`,
+  `setValueAtTime`, `exponential/linearRampToValueAtTime`), every node
+  start/stop/connect/disconnect wrapped. `init()` is idempotent; `dispose()`
+  is idempotent; no context is created before `init()` or after `dispose()`.
+
+### Engine (layered)
+- 3 detuned voices: custom pulse-ish `PeriodicWave` at base (falls back to
+  sawtooth), sawtooth at base with +8 ct, square at 2× base; mix 0.44 / 0.30
+  / 0.18, detune −7 / +8 / +5 ct. Soft tanh waveshaper (drive 2.4) → lowpass
+  (Q 0.9–1.4, cutoff tracks rpm/load/speed) → engine gain.
+- Sub sine at 0.5× base (gain 0.16–0.26); combustion burble sine at 0.25×
+  base modulating engine gain (±0.012–0.024).
+- Intake hiss: shared noise into the engine lowpass, gain `load×0.032 +
+  rpm×0.01`, so it brightens with revs.
+- Base pitch `max(20, (38 + rpmEff×168) × gearFactor − shiftMix×16)` Hz
+  (reverse ×0.9, each forward gear −0.8 %). `rpm` falls back to
+  `speed / 240` when telemetry rpm is 0 and speed > 3.
+- Load proxy: smoothed positive speed acceleration (8/s), forced to 1 while
+  `boosting`. Engine level `(0.065 + rpmEff×0.17 + load×0.06 + boost 0.015)`
+  × `(1 − shiftMix×0.35)`.
+- Gear shift: 160 ms dip (−16 Hz pitch, −35 % gain).
+- Off-throttle pops: when rpm > 0.62, smoothed load < 0.12, speed > 35 and
+  not airborne, ~2/s max with 0.10–0.38 s cooldown; tiny bandpassed noise +
+  55–76 Hz triangle thump. These are the only nodes `update()` can create.
+
+### Continuous layers
+- Wind (all surfaces): lowpass noise, gain `(speed/300)^1.5 × 0.16`, cutoff
+  `240 + speedNorm^1.1 × 2600`.
+- Tire roar: bandpass noise, gain `(speed/300)^1.3 × 0.055` on asphalt
+  (×0.02 offroad), cutoff `360 + speedNorm×640` (+120 offroad); silent
+  airborne.
+- Skid: bandpass, gain `((slip−0.18)/0.82)^1.1 × min(1, speed/55) × 0.16 ×
+  surfaceFactor` (asphalt 1, grass 0.45, dirt/sand 0.65); only slip > 0.18,
+  speed > 6, not airborne; cutoff `850 + slip×1400` (−180 offroad).
+- Offroad rumble: lowpass noise, gain `speedNorm × 0.13 × factor` for
+  grass 0.55/cutoff 105, dirt 1.0/145, sand 1.25/185; speed > 4, not airborne.
+- Boost: 0.55 s rise / 0.32 s fall envelope; bandpass gain up to 0.15,
+  cutoff 340→2040 Hz, Q 1.2→3.4, saw 85→845 Hz, noise input raised 0.4→0.85.
+- Ambient pad: A2 / E3 / B3 (110 / 164.81 / 246.94 Hz) saw/saw/triangle,
+  detune −6/+5/+9 ct, lowpass ~500–640 Hz with 0.045 Hz ±140 Hz LFO, gain
+  0.02 (ducks to 0.016 at top speed); fades in over 1.2 s after `init()`.
+
+### One-shots
+- `crash(intensity, kind?)`: clamps/normalizes input; no-op if uninitialized,
+  muted, volume ≈ 0, or intensity < 0.03. Layers: pitch-dropping sine +
+  triangle body thud (plus deep sine and low noise for heavy kinds), bright
+  highpass crunch or woody bandpass crack + leafy highpass tail for `tree`,
+  0.5–1 s bandpass debris rattle, inharmonic ringing partials for `pole`
+  (1 / 2.37 / 4.13, long ring) and `traffic` (1 / 1.83 / 2.71, lighter,
+  shorter), glassy highpass sparkle for intensity > 0.3 (not tree).
+  `building`/`rock`/`boundary` are heavy; every call randomizes pitch ±10 %
+  and gain ±6 %. All sources stop and disconnect in `onended`.
+- `gate()`: E5 → B5 → E6 triangle arpeggio (60 ms spacing) with a short
+  highpass shimmer.
+- `finish()`: A major fanfare — A2 sub, rising A4-C#5-E5-A5 triangle
+  arpeggio, then filtered A3/C#4/E4/A4 chord + B5 sparkle + airy noise tail
+  (~1.4 s), lightly detuned per call.
+- `click()` / `uiClick()`: 45 ms triangle tick 1750→1050 Hz, gain 0.055
+  direct to master; works while paused; silent when muted/volume ≈ 0.
+- All one-shots are guarded, independent of `update()`, and self-clean on
+  `ended`.
+
+### Known limitations / notes
+- Depends on `onended` firing for one-shot node disconnection; in browsers
+  that is standard, and closing/disposing the context releases everything.
+- `update()` can allocate a few transient nodes when an off-throttle pop
+  fires (~2/s max); normal frames allocate none.
+- Crashes are stateless one-shots: no cooldown inside `EngineAudio`, so the
+  caller should debounce per impact frame if physics reports contacts every
+  frame.
+- No stereo panning/convolution reverb; mono sources into a stereo destination.
+- No persist/mute logic inside audio; orchestrator owns settings and calls.
+- Verified with `npx tsc --noEmit` and a throwaway Node mock WebAudio harness
+  (39 persistent nodes, 0 nodes from 600 normal updates, finite params,
+  one-shot stop/disconnect cleanup, pause/mute targets, pointerdown tick
+  gating, duplicate-init safety, missing-compressor/PeriodicWave fallback,
+  no-context fallback, dispose idempotence). Still needs an ear-tuning pass
+  on real speakers; build/preview/QA left to the orchestrator.

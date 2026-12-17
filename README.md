@@ -1,8 +1,9 @@
 # HORIZON DRIVE
 
-Open-world 3D driving in the browser. Procedural world, arcade-sim handling,
-day/night cycle with drifting clouds, traffic, drift scoring, a timed Horizon
-Sprint mode, procedural audio, and autosave.
+Open-world 3D driving in the browser. A hand-built Blender sports coupe on a
+procedural 4 km² island: arcade-sim handling, day/night cycle with drifting
+clouds, traffic, drift scoring, a timed Horizon Sprint mode, procedural audio,
+and autosave.
 
 ![Title screen](docs/screenshots/title.jpg)
 
@@ -19,6 +20,8 @@ npm run build      # production bundle in dist/
 npm run preview    # serve the production build
 npm run qa         # headless smoke test + screenshots (needs a Chromium)
 npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
+npm run qa:aaa     # acceptance checks: GLB, steering, crash, sprint
+npm run qa:visual  # hero-state screenshot set for look review
 ```
 
 ## Controls
@@ -40,6 +43,8 @@ npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
 
 - 4 km × 4 km procedural terrain with highway, mountain and town road loops,
   detail grain, grass/rock/sand variation and snow-dusted peaks
+- Hand-modelled Blender hero car (clearcoat paint, glass canopy, forged wheels,
+  brakes, carbon aero) with crash damage, brake/reverse lights and boost glow
 - Raycast-suspension car: 6-speed auto gearbox, boost, drift, terrain-aware
   grip, headlights that come on at dusk, skid marks, smoke and dust
 - Collidable AI traffic that yields and recovers after a bump
@@ -54,8 +59,9 @@ npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
 
 ## Tech
 
-Vite · TypeScript · three.js r170. No assets, no backend. All geometry,
-textures, and audio are generated at runtime.
+Vite · TypeScript · three.js r170. No backend and no runtime network calls.
+The hero car is a hand-built Blender GLB (`tools/blender/`); terrain, roads,
+props, sky, textures and audio are generated at runtime.
 
 ## Project docs
 

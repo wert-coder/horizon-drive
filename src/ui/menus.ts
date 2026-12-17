@@ -1,9 +1,18 @@
 import type { GameSettings, MenuCallbacks } from '../core/types';
 
 /**
- * Title / pause / settings menus. One persistent DOM tree, three views with
- * CSS transitions. Settings stay in a local copy and emit a complete
- * GameSettings object on every user change — persistence belongs to main.
+ * Horizon Drive — title, pause and settings menus.
+ *
+ * One persistent DOM tree, three views with CSS transitions. Settings live in
+ * a local copy and emit a complete `GameSettings` object on every user change;
+ * persistence belongs to `main.ts`.
+ *
+ * QA contract (kept from wave 1/2 and extended):
+ *  - `button[data-action]`: new, continue, sprint, resume, restart, quit,
+ *    save-quit (compatibility alias), settings, back, close-settings,
+ *    reset-settings
+ *  - `[data-setting]`: quality (native <select> mirror), volume,
+ *    steerSensitivity, dayCycleMinutes, fov, cameraShake, muted
  */
 
 type MenuView = 'title' | 'pause' | 'settings';
@@ -11,45 +20,94 @@ type RootView = Exclude<MenuView, 'settings'>;
 
 const VIEWS: MenuView[] = ['title', 'pause', 'settings'];
 
-function clamp(value: number, min: number, max: number): number {
-  return value < min ? min : value > max ? max : value;
-}
+/** Mirrors the defaults in `src/save/save.ts`. */
+const DEFAULTS: Readonly<GameSettings> = {
+  quality: 'high',
+  volume: 0.7,
+  muted: false,
+  steerSensitivity: 1,
+  dayCycleMinutes: 24,
+  fov: 62,
+  cameraShake: 0.6,
+};
+
+const GO_SVG = `
+  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M3.5 8h8.6M8.6 4.4 12.2 8l-3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+`;
 
 const MENU_HTML = `
   <div class="hd-menu" role="dialog" aria-modal="true" aria-label="Main menu" aria-hidden="true">
     <section class="hd-view hd-title" data-view="title" aria-label="Main menu">
-      <div class="hd-title-bg" aria-hidden="true"></div>
+      <div class="hd-title-scrim" aria-hidden="true"></div>
+      <div class="hd-title-bars" aria-hidden="true"><i></i><i></i></div>
+
       <div class="hd-title-content">
-        <div class="hd-kicker hd-reveal" style="--d: 0ms">
-          <span class="hd-kicker-line"></span>OPEN WORLD DRIVING
+        <div class="hd-title-lockup">
+          <div class="hd-kicker hd-reveal" style="--d: 0ms">
+            <span class="hd-kicker-line"></span>OPEN WORLD DRIVING
+          </div>
+          <h1 class="hd-title-brand hd-reveal" style="--d: 70ms">
+            <span class="hd-title-brand-main">HORIZON</span>
+            <span class="hd-title-brand-alt">DRIVE</span>
+          </h1>
+          <p class="hd-tagline hd-reveal" style="--d: 130ms">Endless roads. Zero limits.</p>
+          <div class="hd-title-meta hd-reveal" style="--d: 180ms" aria-hidden="true">
+            <span>PROCEDURAL WORLD</span><i></i>
+            <span>DAY / NIGHT CYCLE</span><i></i>
+            <span>HORIZON SPRINT</span>
+          </div>
         </div>
-        <h1 class="hd-title-brand hd-reveal" style="--d: 70ms">
-          <span class="hd-title-brand-main">HORIZON</span>
-          <span class="hd-title-brand-alt">DRIVE</span>
-        </h1>
-        <div class="hd-rule hd-reveal" style="--d: 140ms" aria-hidden="true"></div>
-        <p class="hd-tagline hd-reveal" style="--d: 180ms">Endless roads. Zero limits.</p>
-        <div class="hd-actions hd-reveal" style="--d: 240ms">
-          <button type="button" class="hd-btn hd-btn-primary" data-action="continue">CONTINUE</button>
-          <button type="button" class="hd-btn" data-action="new">NEW DRIVE</button>
-          <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
-            <span class="hd-btn-label">HORIZON SPRINT</span><span class="hd-btn-tag">TIMED RUN</span>
+
+        <nav class="hd-actions hd-reveal" style="--d: 240ms" aria-label="Main actions">
+          <button type="button" class="hd-btn hd-btn-primary" data-action="continue">
+            <span class="hd-btn-index">01</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">CONTINUE</span>
+              <span class="hd-btn-sub">PICK UP WHERE YOU LEFT OFF</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
-          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">SETTINGS</button>
-        </div>
+          <button type="button" class="hd-btn" data-action="new">
+            <span class="hd-btn-index">02</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">NEW DRIVE</span>
+              <span class="hd-btn-sub">START A FRESH RUN</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+            <span class="hd-btn-index">03</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">HORIZON SPRINT <span class="hd-btn-tag">TIMED RUN</span></span>
+              <span class="hd-btn-sub">10 GATES &middot; HIGHWAY LOOP</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
+            <span class="hd-btn-index">04</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">SETTINGS</span>
+              <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+        </nav>
+
         <div class="hd-legend hd-reveal" style="--d: 320ms" aria-label="Controls">
           <span class="hd-legend-item"><kbd>WASD</kbd>DRIVE</span>
           <span class="hd-legend-item"><kbd>SPACE</kbd>DRIFT</span>
           <span class="hd-legend-item"><kbd>SHIFT</kbd>BOOST</span>
-          <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
           <span class="hd-legend-item"><kbd>C</kbd>CAMERA</span>
-          <span class="hd-legend-item"><kbd>M</kbd>MUTE</span>
+          <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
           <span class="hd-legend-item"><kbd>ESC</kbd>PAUSE</span>
         </div>
       </div>
+
       <div class="hd-title-footer" aria-hidden="true">
-        <span>AUTOSAVE ON &middot; YOUR RUN IS KEPT</span>
-        <span class="hd-footer-right">V0.1 &middot; OPEN WORLD</span>
+        <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
+        <span class="hd-title-foot-right">V0.2 &middot; PROCEDURAL WORLD</span>
       </div>
     </section>
 
@@ -57,19 +115,70 @@ const MENU_HTML = `
       <div class="hd-scrim hd-pause-scrim" aria-hidden="true"></div>
       <div class="hd-pause-wrap">
         <div class="hd-pause-card">
-          <div class="hd-kicker"><span class="hd-kicker-line"></span>THE ROAD WILL WAIT</div>
-          <h2 class="hd-pause-title">PAUSED</h2>
-          <p class="hd-pause-sub">Take a breath. Your progress is saved.</p>
-          <div class="hd-actions hd-actions-compact">
-            <button type="button" class="hd-btn hd-btn-primary" data-action="resume">RESUME</button>
-            <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
-              <span class="hd-btn-label">HORIZON SPRINT</span><span class="hd-btn-tag">TIMED RUN</span>
-            </button>
-            <button type="button" class="hd-btn" data-action="restart">RESTART DRIVE</button>
-            <button type="button" class="hd-btn" data-action="settings">SETTINGS</button>
-            <button type="button" class="hd-btn hd-btn-ghost" data-action="quit">SAVE &amp; QUIT TO TITLE</button>
+          <div class="hd-pause-main">
+            <div class="hd-pause-glyph" aria-hidden="true"><i></i><i></i></div>
+            <div class="hd-kicker"><span class="hd-kicker-line"></span>THE ROAD WILL WAIT</div>
+            <h2 class="hd-pause-title">PAUSED</h2>
+            <p class="hd-pause-sub">Catch your breath. Your run is saved automatically.</p>
+
+            <div class="hd-cheats" aria-label="Controls">
+              <span class="hd-cheats-title">CONTROLS</span>
+              <div class="hd-cheats-grid">
+                <span><kbd>WASD</kbd>DRIVE</span>
+                <span><kbd>SPACE</kbd>DRIFT</span>
+                <span><kbd>SHIFT</kbd>BOOST</span>
+                <span><kbd>C</kbd>CAMERA</span>
+                <span><kbd>T</kbd>SPRINT</span>
+                <span><kbd>R</kbd>RESET</span>
+                <span><kbd>M</kbd>MUTE</span>
+                <span><kbd>ESC</kbd>RESUME</span>
+              </div>
+            </div>
           </div>
-          <div class="hd-pause-foot">ESC TO RESUME</div>
+
+          <div class="hd-pause-side">
+            <div class="hd-actions hd-actions-compact">
+              <button type="button" class="hd-btn hd-btn-primary" data-action="resume">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">RESUME</span>
+                  <span class="hd-btn-sub">BACK TO THE ROAD</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">HORIZON SPRINT</span>
+                  <span class="hd-btn-sub">10 GATES &middot; TIMED RUN</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn" data-action="restart">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">RESTART DRIVE</span>
+                  <span class="hd-btn-sub">RESET TO THE COAST ROAD</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn" data-action="settings">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">SETTINGS</span>
+                  <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-ghost" data-action="quit">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">SAVE &amp; QUIT TO TITLE</span>
+                  <span class="hd-btn-sub">RETURN TO THE MAIN MENU</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+            </div>
+            <div class="hd-pause-foot"><kbd>ESC</kbd> TO RESUME</div>
+          </div>
+
+          <!-- Compatibility alias for QA/automation that targets save-quit. -->
+          <button type="button" class="hd-quit-alias" data-action="save-quit" tabindex="-1" aria-hidden="true"></button>
         </div>
       </div>
     </section>
@@ -83,95 +192,193 @@ const MENU_HTML = `
               <span class="hd-back-icon" aria-hidden="true"></span>BACK
             </button>
             <div class="hd-settings-title">
-              <div class="hd-kicker">TUNING</div>
+              <div class="hd-kicker">SYSTEM</div>
               <h2>SETTINGS</h2>
             </div>
+            <button type="button" class="hd-close" data-action="close-settings" aria-label="Close settings">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </button>
           </header>
 
           <div class="hd-settings-body">
-            <div class="hd-setting">
-              <div class="hd-setting-info">
-                <span class="hd-setting-name">GRAPHICS QUALITY</span>
-                <span class="hd-setting-desc">Bloom and resolution. LOW favours framerate.</span>
-              </div>
-              <div class="hd-setting-control">
-                <div class="hd-seg" role="group" aria-label="Graphics quality">
-                  <button type="button" class="hd-seg-btn" data-quality="low" aria-pressed="false">LOW</button>
-                  <button type="button" class="hd-seg-btn" data-quality="high" aria-pressed="true">HIGH</button>
+            <section class="hd-setting-group" aria-labelledby="hd-group-display">
+              <header class="hd-group-head">
+                <span class="hd-group-index">01</span>
+                <h3 id="hd-group-display">DISPLAY &amp; GRAPHICS</h3>
+                <span class="hd-group-line"></span>
+              </header>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">GRAPHICS QUALITY</span>
+                  <span class="hd-setting-desc">Bloom and render resolution. Low favours framerate.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-seg" role="group" aria-label="Graphics quality">
+                    <button type="button" class="hd-seg-btn" data-quality="low" aria-pressed="false">LOW</button>
+                    <button type="button" class="hd-seg-btn" data-quality="high" aria-pressed="true">HIGH</button>
+                  </div>
+                  <select class="hd-quality-native" data-setting="quality" tabindex="-1" aria-hidden="true">
+                    <option value="low">LOW</option>
+                    <option value="high">HIGH</option>
+                  </select>
                 </div>
               </div>
-            </div>
 
-            <div class="hd-setting">
-              <div class="hd-setting-info">
-                <span class="hd-setting-name">MASTER VOLUME</span>
-                <span class="hd-setting-desc">Engine, tires, wind and interface.</span>
-              </div>
-              <div class="hd-setting-control">
-                <div class="hd-slider">
-                  <input class="hd-range" id="hd-volume" type="range" min="0" max="100" step="1" value="70" aria-label="Master volume">
-                  <output class="hd-value" id="hd-volume-value" for="hd-volume">70%</output>
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">FIELD OF VIEW</span>
+                  <span class="hd-setting-desc">Camera lens width. Wider shows more road and scenery.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-slider">
+                    <input class="hd-range" id="hd-fov" data-setting="fov" type="range" min="50" max="85" step="1" value="62" aria-label="Field of view in degrees">
+                    <output class="hd-value" id="hd-fov-value" for="hd-fov">62&deg;</output>
+                  </div>
                 </div>
               </div>
-            </div>
+            </section>
 
-            <div class="hd-setting">
-              <div class="hd-setting-info">
-                <span class="hd-setting-name">MUTE AUDIO</span>
-                <span class="hd-setting-desc">Silence everything without losing the mix.</span>
-              </div>
-              <div class="hd-setting-control">
-                <span class="hd-value hd-mute-value">OFF</span>
-                <label class="hd-switch">
-                  <input class="hd-switch-input" id="hd-mute" type="checkbox" aria-label="Mute all audio">
-                  <span class="hd-switch-track" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
+            <section class="hd-setting-group" aria-labelledby="hd-group-audio">
+              <header class="hd-group-head">
+                <span class="hd-group-index">02</span>
+                <h3 id="hd-group-audio">AUDIO</h3>
+                <span class="hd-group-line"></span>
+              </header>
 
-            <div class="hd-setting">
-              <div class="hd-setting-info">
-                <span class="hd-setting-name">STEERING SENSITIVITY</span>
-                <span class="hd-setting-desc">How quickly the wheel answers your input.</span>
-              </div>
-              <div class="hd-setting-control">
-                <div class="hd-slider">
-                  <input class="hd-range" id="hd-sensitivity" type="range" min="0.5" max="1.5" step="0.05" value="1" aria-label="Steering sensitivity">
-                  <output class="hd-value" id="hd-sensitivity-value" for="hd-sensitivity">1.00&times;</output>
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">MASTER VOLUME</span>
+                  <span class="hd-setting-desc">Engine, tires, wind and interface.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-slider">
+                    <input class="hd-range" id="hd-volume" data-setting="volume" type="range" min="0" max="100" step="1" value="70" aria-label="Master volume">
+                    <output class="hd-value" id="hd-volume-value" for="hd-volume">70%</output>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div class="hd-setting">
-              <div class="hd-setting-info">
-                <span class="hd-setting-name">DAY LENGTH</span>
-                <span class="hd-setting-desc">Real minutes per in-game day. Zero freezes time.</span>
-              </div>
-              <div class="hd-setting-control">
-                <div class="hd-slider">
-                  <input class="hd-range" id="hd-day" type="range" min="0" max="60" step="1" value="24" aria-label="Day length in minutes, zero freezes time">
-                  <output class="hd-value" id="hd-day-value" for="hd-day">24 MIN</output>
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">MUTE AUDIO</span>
+                  <span class="hd-setting-desc">Silence everything without losing the mix.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <span class="hd-value hd-mute-value">OFF</span>
+                  <label class="hd-switch">
+                    <input class="hd-switch-input" id="hd-mute" data-setting="muted" type="checkbox" aria-label="Mute all audio">
+                    <span class="hd-switch-track" aria-hidden="true"></span>
+                  </label>
                 </div>
               </div>
-            </div>
+            </section>
+
+            <section class="hd-setting-group" aria-labelledby="hd-group-handling">
+              <header class="hd-group-head">
+                <span class="hd-group-index">03</span>
+                <h3 id="hd-group-handling">HANDLING &amp; CAMERA</h3>
+                <span class="hd-group-line"></span>
+              </header>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">STEERING SENSITIVITY</span>
+                  <span class="hd-setting-desc">How quickly the wheel answers your input.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-slider">
+                    <input class="hd-range" id="hd-sensitivity" data-setting="steerSensitivity" type="range" min="0.5" max="1.5" step="0.05" value="1" aria-label="Steering sensitivity">
+                    <output class="hd-value" id="hd-sensitivity-value" for="hd-sensitivity">1.00&times;</output>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">CAMERA SHAKE</span>
+                  <span class="hd-setting-desc">Impact and speed shake. Zero is perfectly stable.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-slider">
+                    <input class="hd-range" id="hd-shake" data-setting="cameraShake" type="range" min="0" max="1" step="0.05" value="0.6" aria-label="Camera shake">
+                    <output class="hd-value" id="hd-shake-value" for="hd-shake">60%</output>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="hd-setting-group" aria-labelledby="hd-group-world">
+              <header class="hd-group-head">
+                <span class="hd-group-index">04</span>
+                <h3 id="hd-group-world">WORLD</h3>
+                <span class="hd-group-line"></span>
+              </header>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">DAY LENGTH</span>
+                  <span class="hd-setting-desc">Real minutes per in-game day. Zero freezes time.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-slider">
+                    <input class="hd-range" id="hd-day" data-setting="dayCycleMinutes" type="range" min="0" max="60" step="1" value="24" aria-label="Day length in minutes, zero freezes time">
+                    <output class="hd-value" id="hd-day-value" for="hd-day">24 MIN</output>
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <footer class="hd-settings-foot">CHANGES APPLY IMMEDIATELY &middot; SAVED AUTOMATICALLY</footer>
+          <footer class="hd-settings-foot">
+            <span class="hd-settings-note">CHANGES APPLY IMMEDIATELY &middot; SAVED AUTOMATICALLY</span>
+            <button type="button" class="hd-reset" data-action="reset-settings">RESET TO DEFAULTS</button>
+          </footer>
         </div>
       </div>
     </section>
   </div>
 `;
 
+function clamp(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+/** Never trust an external settings object: fill gaps and clamp every field. */
+function normalizeSettings(input: Partial<GameSettings> | null | undefined): GameSettings {
+  const source = input ?? {};
+  const num = (value: unknown, fallback: number, min: number, max: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? clamp(value, min, max) : fallback;
+  return {
+    quality: source.quality === 'low' ? 'low' : 'high',
+    volume: num(source.volume, DEFAULTS.volume, 0, 1),
+    muted: source.muted === true,
+    steerSensitivity: num(
+      source.steerSensitivity,
+      DEFAULTS.steerSensitivity,
+      0.5,
+      1.5,
+    ),
+    dayCycleMinutes: Math.round(
+      num(source.dayCycleMinutes, DEFAULTS.dayCycleMinutes, 0, 60),
+    ),
+    fov: Math.round(num(source.fov, DEFAULTS.fov, 50, 85)),
+    cameraShake: num(source.cameraShake, DEFAULTS.cameraShake, 0, 1),
+  };
+}
+
 export class Menus {
-  private readonly root: HTMLElement;
-  private readonly external: GameSettings;
+  private external: GameSettings;
   private settings: GameSettings;
   private readonly overlay: HTMLElement;
   private readonly views: Record<MenuView, HTMLElement>;
+  private readonly titleActionButtons: HTMLButtonElement[];
   private readonly continueBtn: HTMLButtonElement;
   private readonly newBtn: HTMLButtonElement;
   private readonly qualityButtons: HTMLButtonElement[];
+  private readonly qualitySelect: HTMLSelectElement;
   private readonly volumeInput: HTMLInputElement;
   private readonly volumeValue: HTMLOutputElement;
   private readonly muteInput: HTMLInputElement;
@@ -180,27 +387,26 @@ export class Menus {
   private readonly sensitivityValue: HTMLOutputElement;
   private readonly dayInput: HTMLInputElement;
   private readonly dayValue: HTMLOutputElement;
+  private readonly fovInput: HTMLInputElement;
+  private readonly fovValue: HTMLOutputElement;
+  private readonly shakeInput: HTMLInputElement;
+  private readonly shakeValue: HTMLOutputElement;
+  private readonly settingsBody: HTMLElement;
 
   private open = false;
   private current: MenuView = 'title';
   private previousView: RootView = 'title';
 
   constructor(root: HTMLElement, private cb: MenuCallbacks, settings: GameSettings) {
-    this.root = root;
     this.external = settings;
-    this.settings = { ...settings };
+    this.settings = normalizeSettings(settings);
 
     root.classList.add('hd-menu-root');
-    root.innerHTML = '';
+    root.innerHTML = MENU_HTML;
     root.style.pointerEvents = 'none';
 
-    const overlay = document.createElement('div');
-    overlay.className = 'hd-menu';
-    overlay.innerHTML = MENU_HTML;
-    // The wrapper above is a placeholder; use the real dialog node inside it.
-    const dialog = overlay.firstElementChild;
+    const dialog = root.querySelector('.hd-menu');
     if (!(dialog instanceof HTMLElement)) throw new Error('Menus: failed to build overlay');
-    root.appendChild(dialog);
     this.overlay = dialog;
 
     this.views = {
@@ -208,11 +414,19 @@ export class Menus {
       pause: this.must<HTMLElement>('[data-view="pause"]'),
       settings: this.must<HTMLElement>('[data-view="settings"]'),
     };
+    // The active view itself receives focus when a menu opens: it is the
+    // dialog surface, so Enter/Space on the title screen cannot accidentally
+    // trigger the first action. Tab then walks the real controls.
+    for (const key of VIEWS) this.views[key].tabIndex = -1;
+    this.titleActionButtons = Array.from(
+      this.views.title.querySelectorAll<HTMLButtonElement>('button[data-action]'),
+    );
     this.continueBtn = this.must<HTMLButtonElement>('[data-action="continue"]');
     this.newBtn = this.must<HTMLButtonElement>('[data-action="new"]');
     this.qualityButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-quality]'),
     );
+    this.qualitySelect = this.must<HTMLSelectElement>('select[data-setting="quality"]');
     this.volumeInput = this.must<HTMLInputElement>('#hd-volume');
     this.volumeValue = this.must<HTMLOutputElement>('#hd-volume-value');
     this.muteInput = this.must<HTMLInputElement>('#hd-mute');
@@ -221,6 +435,11 @@ export class Menus {
     this.sensitivityValue = this.must<HTMLOutputElement>('#hd-sensitivity-value');
     this.dayInput = this.must<HTMLInputElement>('#hd-day');
     this.dayValue = this.must<HTMLOutputElement>('#hd-day-value');
+    this.fovInput = this.must<HTMLInputElement>('#hd-fov');
+    this.fovValue = this.must<HTMLOutputElement>('#hd-fov-value');
+    this.shakeInput = this.must<HTMLInputElement>('#hd-shake');
+    this.shakeValue = this.must<HTMLOutputElement>('#hd-shake-value');
+    this.settingsBody = this.must<HTMLElement>('.hd-settings-body');
 
     this.bind();
     this.renderAll();
@@ -259,10 +478,15 @@ export class Menus {
           this.cb.onRestart();
           break;
         case 'quit':
+        case 'save-quit':
           this.cb.onSaveQuit();
           break;
         case 'back':
+        case 'close-settings':
           this.backFromSettings();
+          break;
+        case 'reset-settings':
+          this.resetSettings();
           break;
         default:
           break;
@@ -279,48 +503,144 @@ export class Menus {
       });
     }
 
-    this.volumeInput.addEventListener('input', () => {
-      const value = clamp(Number(this.volumeInput.value), 0, 100);
-      this.settings.volume = value / 100;
+    const onQuality = (): void => {
+      const quality = this.qualitySelect.value === 'low' ? 'low' : 'high';
+      if (this.settings.quality === quality) return;
+      this.settings.quality = quality;
+      this.renderQuality();
+      this.emit();
+    };
+    this.qualitySelect.addEventListener('change', onQuality);
+    this.qualitySelect.addEventListener('input', onQuality);
+
+    const onVolume = (): void => {
+      const value = clamp(Number(this.volumeInput.value), 0, 100) / 100;
+      if (Math.abs(value - this.settings.volume) < 1e-6) return;
+      this.settings.volume = value;
       this.renderVolume();
       this.emit();
-    });
+    };
+    this.volumeInput.addEventListener('input', onVolume);
+    this.volumeInput.addEventListener('change', onVolume);
 
-    this.muteInput.addEventListener('change', () => {
-      this.settings.muted = this.muteInput.checked;
+    const onMute = (): void => {
+      const muted = this.muteInput.checked;
+      if (this.settings.muted === muted) return;
+      this.settings.muted = muted;
       this.renderMute();
       this.emit();
-    });
+    };
+    this.muteInput.addEventListener('change', onMute);
+    this.muteInput.addEventListener('input', onMute);
 
-    this.sensitivityInput.addEventListener('input', () => {
+    const onSensitivity = (): void => {
       const value = clamp(Number(this.sensitivityInput.value), 0.5, 1.5);
+      if (Math.abs(value - this.settings.steerSensitivity) < 1e-6) return;
       this.settings.steerSensitivity = value;
       this.renderSensitivity();
       this.emit();
-    });
+    };
+    this.sensitivityInput.addEventListener('input', onSensitivity);
+    this.sensitivityInput.addEventListener('change', onSensitivity);
 
-    this.dayInput.addEventListener('input', () => {
-      const value = clamp(Number(this.dayInput.value), 0, 60);
-      this.settings.dayCycleMinutes = Math.round(value);
+    const onDayLength = (): void => {
+      const value = Math.round(clamp(Number(this.dayInput.value), 0, 60));
+      if (value === this.settings.dayCycleMinutes) return;
+      this.settings.dayCycleMinutes = value;
       this.renderDayLength();
       this.emit();
+    };
+    this.dayInput.addEventListener('input', onDayLength);
+    this.dayInput.addEventListener('change', onDayLength);
+
+    const onFov = (): void => {
+      const value = Math.round(clamp(Number(this.fovInput.value), 50, 85));
+      if (value === this.settings.fov) return;
+      this.settings.fov = value;
+      this.renderFov();
+      this.emit();
+    };
+    this.fovInput.addEventListener('input', onFov);
+    this.fovInput.addEventListener('change', onFov);
+
+    const onShake = (): void => {
+      const value = clamp(Number(this.shakeInput.value), 0, 1);
+      if (Math.abs(value - this.settings.cameraShake) < 1e-6) return;
+      this.settings.cameraShake = value;
+      this.renderShake();
+      this.emit();
+    };
+    this.shakeInput.addEventListener('input', onShake);
+    this.shakeInput.addEventListener('change', onShake);
+
+    // Window capture keeps Tab inside the modal even if a click on a card
+    // background moves focus to the document body.
+    window.addEventListener('keydown', this.onKeyDown, true);
+
+    // Clicking the dimmed area outside the settings card closes it. The scrim
+    // is pointer-events:none, so the click lands on the view element itself.
+    // Require the press to start there too: releasing a slider drag outside
+    // the card must not dismiss the whole panel.
+    let settingsPressOnScrim = false;
+    this.views.settings.addEventListener('pointerdown', (event) => {
+      settingsPressOnScrim = event.target === this.views.settings;
+    });
+    this.views.settings.addEventListener('click', (event) => {
+      const onScrim = settingsPressOnScrim && event.target === this.views.settings;
+      settingsPressOnScrim = false;
+      if (onScrim) this.backFromSettings();
     });
 
-    this.overlay.addEventListener('keydown', this.onKeyDown);
+    // Capture Escape for the settings view before `Input` (window bubble) can
+    // interpret it as a pause/resume toggle. Other views stay owned by main.ts.
+    window.addEventListener('keydown', this.onWindowKeyDown, true);
+
+    // `Input` listens on window bubble and preventDefaults Space/Arrows for
+    // driving. Stop those events once they have bubbled through the dialog so
+    // buttons, the mute checkbox and range sliders keep native keyboard
+    // behaviour while menus are open (default actions still run).
+    this.overlay.addEventListener('keydown', (event) => {
+      if (!this.open) return;
+      if (
+        event.code === 'Space' ||
+        event.key === ' ' ||
+        event.key === 'Spacebar' ||
+        event.key.startsWith('Arrow')
+      ) {
+        event.stopPropagation();
+      }
+    });
   }
+
+  private onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!this.open || this.current !== 'settings') return;
+    if (event.key !== 'Escape' && event.code !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.backFromSettings();
+  };
 
   private onKeyDown = (event: KeyboardEvent): void => {
     if (!this.open || event.key !== 'Tab') return;
     const view = this.views[this.current];
     const focusables = Array.from(
       view.querySelectorAll<HTMLElement>(
-        'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])',
+        'button:not([disabled]):not([hidden]):not([tabindex="-1"]), input:not([disabled]):not([hidden]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
       ),
-    ).filter((el) => el.offsetParent !== null);
+    ).filter(
+      (el) => el.offsetParent !== null && el.getAttribute('aria-hidden') !== 'true',
+    );
     if (focusables.length === 0) return;
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement;
+    // The view container is the initial focus target and therefore the trap
+    // boundary: Tab leaves it forward to the first control, Shift+Tab to last.
+    if (active === view) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
     if (event.shiftKey) {
       if (active === first || !view.contains(active)) {
         event.preventDefault();
@@ -339,6 +659,7 @@ export class Menus {
     this.continueBtn.disabled = !hasSave;
     this.continueBtn.classList.toggle('hd-btn-primary', hasSave);
     this.newBtn.classList.toggle('hd-btn-primary', !hasSave);
+    this.renumberTitleActions();
     this.showView('title');
   }
 
@@ -349,12 +670,13 @@ export class Menus {
   }
 
   hide(): void {
+    // Blur before aria-hidden: Chrome logs a warning (and QA fails) when an
+    // aria-hidden ancestor still contains the focused element.
+    this.blurActive();
     this.open = false;
-    this.root.style.pointerEvents = 'none';
+    this.rootPointerEvents(false);
     this.overlay.classList.remove('hd-open');
     this.overlay.setAttribute('aria-hidden', 'true');
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && this.overlay.contains(active)) active.blur();
   }
 
   isOpen(): boolean {
@@ -365,15 +687,47 @@ export class Menus {
     return { ...this.settings };
   }
 
+  /** Sync the visible controls with an externally changed settings object. */
+  setSettings(settings: GameSettings): void {
+    this.external = settings;
+    this.settings = normalizeSettings(settings);
+    this.renderAll();
+  }
+
+  private blurActive(): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.overlay.contains(active)) active.blur();
+  }
+
+  private rootPointerEvents(enabled: boolean): void {
+    const root = this.overlay.parentElement;
+    if (root instanceof HTMLElement) root.style.pointerEvents = enabled ? 'auto' : 'none';
+  }
+
   private syncSettings(): void {
-    this.settings = { ...this.external };
+    this.settings = normalizeSettings(this.external);
+  }
+
+  private renumberTitleActions(): void {
+    let index = 0;
+    for (const button of this.titleActionButtons) {
+      const indexEl = button.querySelector<HTMLElement>('.hd-btn-index');
+      if (!indexEl) continue;
+      if (button.hidden) {
+        indexEl.textContent = '';
+        continue;
+      }
+      index += 1;
+      indexEl.textContent = String(index).padStart(2, '0');
+    }
   }
 
   private openSettings(): void {
-    if (!this.open) return;
+    if (!this.open || this.current === 'settings') return;
     this.previousView = this.current === 'pause' ? 'pause' : 'title';
     this.syncSettings();
     this.renderAll();
+    this.settingsBody.scrollTop = 0;
     this.showView('settings');
   }
 
@@ -382,15 +736,27 @@ export class Menus {
     this.showView(this.previousView);
   }
 
+  private resetSettings(): void {
+    this.settings = normalizeSettings(DEFAULTS);
+    this.renderAll();
+    this.emit();
+  }
+
   private showView(view: MenuView): void {
+    // Move focus out of any view that is about to become aria-hidden/inert.
+    this.blurActive();
     this.current = view;
     for (const key of VIEWS) {
       const element = this.views[key];
       const active = key === view;
       element.classList.toggle('hd-active', active);
-      element.setAttribute('aria-hidden', active ? 'false' : 'true');
-      if (active) element.removeAttribute('inert');
-      else element.setAttribute('inert', '');
+      if (active) {
+        element.removeAttribute('inert');
+        element.setAttribute('aria-hidden', 'false');
+      } else {
+        element.setAttribute('inert', '');
+        element.setAttribute('aria-hidden', 'true');
+      }
     }
     const labels: Record<MenuView, string> = {
       title: 'Main menu',
@@ -399,7 +765,7 @@ export class Menus {
     };
     this.overlay.setAttribute('aria-label', labels[view]);
     this.open = true;
-    this.root.style.pointerEvents = 'auto';
+    this.rootPointerEvents(true);
     this.overlay.classList.add('hd-open');
     this.overlay.setAttribute('aria-hidden', 'false');
     this.focusActive();
@@ -409,16 +775,14 @@ export class Menus {
     requestAnimationFrame(() => {
       if (!this.open) return;
       const view = this.views[this.current];
-      const target =
-        view.querySelector<HTMLElement>('.hd-btn-primary:not([hidden]):not([disabled])') ??
-        view.querySelector<HTMLElement>('button:not([disabled]):not([hidden]), input:not([disabled])');
-      target?.focus({ preventScroll: true });
+      view.focus({ preventScroll: true });
     });
   }
 
   private setClosed(): void {
+    this.blurActive();
     this.open = false;
-    this.root.style.pointerEvents = 'none';
+    this.rootPointerEvents(false);
     this.overlay.classList.remove('hd-open');
     this.overlay.setAttribute('aria-hidden', 'true');
   }
@@ -433,6 +797,8 @@ export class Menus {
     this.renderMute();
     this.renderSensitivity();
     this.renderDayLength();
+    this.renderFov();
+    this.renderShake();
   }
 
   private renderQuality(): void {
@@ -440,10 +806,11 @@ export class Menus {
       const active = button.dataset.quality === this.settings.quality;
       button.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    this.qualitySelect.value = this.settings.quality;
   }
 
   private renderVolume(): void {
-    const percent = Math.round(this.settings.volume * 100);
+    const percent = Math.round(clamp(this.settings.volume, 0, 1) * 100);
     this.volumeInput.value = String(percent);
     this.volumeValue.textContent = `${percent}%`;
     this.setFill(this.volumeInput);
@@ -452,19 +819,35 @@ export class Menus {
   private renderMute(): void {
     this.muteInput.checked = this.settings.muted;
     this.muteValue.textContent = this.settings.muted ? 'ON' : 'OFF';
+    this.muteValue.classList.toggle('hd-on', this.settings.muted);
   }
 
   private renderSensitivity(): void {
-    this.sensitivityInput.value = String(this.settings.steerSensitivity);
-    this.sensitivityValue.textContent = `${this.settings.steerSensitivity.toFixed(2)}\u00d7`;
+    const value = clamp(this.settings.steerSensitivity, 0.5, 1.5);
+    this.sensitivityInput.value = String(value);
+    this.sensitivityValue.textContent = `${value.toFixed(2)}\u00d7`;
     this.setFill(this.sensitivityInput);
   }
 
   private renderDayLength(): void {
-    const minutes = Math.round(this.settings.dayCycleMinutes);
+    const minutes = Math.round(clamp(this.settings.dayCycleMinutes, 0, 60));
     this.dayInput.value = String(minutes);
     this.dayValue.textContent = minutes === 0 ? 'FROZEN' : `${minutes} MIN`;
     this.setFill(this.dayInput);
+  }
+
+  private renderFov(): void {
+    const fov = Math.round(clamp(this.settings.fov, 50, 85));
+    this.fovInput.value = String(fov);
+    this.fovValue.textContent = `${fov}\u00b0`;
+    this.setFill(this.fovInput);
+  }
+
+  private renderShake(): void {
+    const shake = clamp(this.settings.cameraShake, 0, 1);
+    this.shakeInput.value = String(shake);
+    this.shakeValue.textContent = `${Math.round(shake * 100)}%`;
+    this.setFill(this.shakeInput);
   }
 
   private setFill(input: HTMLInputElement): void {

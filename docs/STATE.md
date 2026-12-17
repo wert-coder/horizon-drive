@@ -1,8 +1,8 @@
 # State — resume here
 
-**Phase:** v0.1.0 complete. Wave 1 and wave 2 integrated, QA green, release
-tagged. Optional post-v0.1 backlog remains.
-**Last updated:** 2026-12-16.
+**Phase:** Wave 3 "AAA overhaul" complete and integrated. QA green across all
+harnesses; ready to commit/release as v0.2.0.
+**Last updated:** 2026-12-17.
 
 ## How to resume in a fresh session
 
@@ -14,48 +14,66 @@ tagged. Optional post-v0.1 backlog remains.
 
 ## Current status
 
-- Game is fully playable: title → drive → drift/boost → pause → save & quit →
-  reload → continue, plus Horizon Sprint from title or pause.
-- World: 4 km² terrain with detail texture and richer vertex colours, 3 road
-  loops + 4 connectors, 3k trees, 36-building town, traffic, drifting clouds,
+- Game is fully playable: title → drive → drift/boost → crash → pause →
+  save & quit → reload → continue, plus Horizon Sprint from title or pause.
+- Hero car: hand-modelled Blender sports coupe (`public/models/car.glb`,
+  built by `tools/blender/build_car.py` + `car_lib.py`), loaded through
+  `src/vehicle/car-model.ts` with per-instance paint, brake/reverse/boost
+  lights, headlight glow and crash wear. Procedural fallback stays if the
+  GLB is missing. Same GLB powers the traffic cars with distinct paints.
+- Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
+  paint/glass tuned for the game's tone mapping.
+- World: 4 km² terrain with carved road beds, 3 road loops (4-lane highway,
+  mountain pass with double yellow, town loop with concrete curbs) + 4
+  connectors, procedural asphalt/lane textures, 3.4k trees, shrubs, rocks,
+  40–72 building town with landmark set, guardrails, power lines, sign
+  gantries, billboards, wind turbines, radio mast, night lights, clouds,
   day/night cycle, stars, bloom.
-- Car: 0–50 km/h ≈ 1.5 s, 230/300 km/h, drift + countersteer, prop and traffic
-  collisions, skid marks, smoke/dust, dusk-aware headlights.
-- Traffic: 12 AI cars follow splines, avoid the player, collide with the
-  player, yield after a bump and recover.
+- Driving feel: raycast-suspension car, 6-speed auto, drift + countersteer,
+  boost, terrain-aware grip, crash impacts that stop the car (no bounce) with
+  damage, camera shake, HUD crash banner, audio crash, smoke/dust, skid marks.
+- Camera: spring-damped chase / far / hood modes, lean, speed+boost FOV kick,
+  impact shake scaled by settings, title orbit on the menu.
+- Traffic: 10 GLB AI cars follow splines, avoid the player, collide, yield
+  after a bump and recover.
 - Horizon Sprint: 10 glowing gates on the highway loop, live timer, next-gate
   arrow, beacon, finish card, T retry, best time persisted under
   `horizon-drive.sprint.v1`.
-- HUD: speedo, RPM, gear, boost, minimap, clock, drift score, toasts.
-- Menus: cinematic title, pause, settings (quality/volume/mute/sensitivity/
-  day length), Sprint entries, all persisted.
-- Audio: procedural engine/wind/skid/rumble/boost + quiet synthwave pad.
+- HUD: speedometer with RPM/boost/gear, minimap, clock/surface/FPS, drift
+  score, toasts, crash damage banner.
+- Menus: cinematic title, pause, settings (quality, FOV, volume, mute,
+  sensitivity, camera shake, day length), focus trap, responsive layout.
+- Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
+  pause bus.
 - Save: versioned, validated, autosave every 20 s, in-memory fallback.
-- QA: `npm run qa` and `npm run qa:sprint` pass with 0 console issues;
-  screenshots in `docs/screenshots/`; log in `docs/QA.md`.
-- Release: tag `v0.1.0` on `main`.
+- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa`, `qa:visual` all
+  pass with 0 console issues; screenshots refreshed in `docs/screenshots/`;
+  log in `docs/QA.md`.
 
-## Completed wave 2
+## Completed wave 3
 
 | Agent | Delivered | Handoff |
 |-------|-----------|---------|
-| gameplay | Horizon Sprint mode, gates, overlay, best time | `docs/handoffs/sprint.md` |
-| interface | Sprint entries on title/pause, HUD hint, styling | `docs/handoffs/ui.md` |
-| world-dressing | Procedural cloud layer, day/night colours | `docs/handoffs/world-dressing.md` |
-| world-core | Terrain detail texture, grass/rock/snow variation | `docs/handoffs/world-core.md` |
-| vehicle | Traffic collisions, bump/yield, effects polish | `docs/handoffs/vehicle.md` |
+| orchestrator | Blender hero car + GLB loader, PMREM IBL, crash wiring, title orbit, QA, docs | `docs/handoffs/car-model.md` |
+| vehicle | chase/far/hood camera rebuild, GLB traffic with paints, crash physics | `docs/handoffs/vehicle.md` |
+| systems | procedural audio overhaul (crash, gates, finish, UI, pause bus) | `docs/handoffs/systems.md` |
+| interface | HUD/menus/settings redesign, focus trap, responsive CSS | `docs/handoffs/ui.md` |
+| world-dressing | full PropSystem rebuild (town, nature, infrastructure, night lights) | `docs/handoffs/world-dressing.md` |
+| world-core | bed carve, exact ribbon heights, junction warp, procedural road textures, curbs | `docs/handoffs/world-core.md` |
 
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
-`docs/*`, integration, QA and commits.
+`src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
+integration, QA and commits.
 
-## Next actions (post v0.1)
+## Next actions
 
-1. Verify gamepad on physical hardware (T32).
-2. Do a real-speaker listening pass on the procedural audio.
-3. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
+1. Optional release bump/tag to v0.2.0.
+2. Verify gamepad on physical hardware (T32).
+3. Do a real-speaker listening pass on the procedural audio.
+4. Optional follow-ups noted in handoffs: chunk instanced nature for culling,
+   place unused speed/welcome sign rects, smooth junction texture seams.
+5. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    mobile touch, ghost replay.
-4. Keep `npm run check`, `npm run build`, `npm run qa` and `npm run qa:sprint`
-   green before each commit.
 
 ## Known issues
 
@@ -63,10 +81,13 @@ Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
-- Rare ≤0.14 m asphalt pokes where road ribbons cross (visual only).
-- Mountain loop grade reaches ~9.8%.
-- The town building cluster is intentionally dense; the debug teleport can
-  place the car very close to a facade.
+- Traffic is kinematic (one circle collider per car) and does not collide
+  with props or other traffic.
+- Whole-world instanced nature (trees/rocks) is not chunked, so it always
+  enters the main pass; first perf lever if the frame budget is tight.
+- Junction mouths can show a mild asphalt-tone seam where two road styles
+  meet (visual only; no height pokes).
+- Mountain loop grade maxes at 9.0%.
 
 ## Commands
 
@@ -78,5 +99,7 @@ npm run build     # production build
 npm run preview   # serve dist on :4173
 npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
+npm run qa:aaa    # acceptance checks: GLB, steering, crash, sprint
+npm run qa:visual # hero-state screenshot set
 ./scripts/resume.sh --check
 ```

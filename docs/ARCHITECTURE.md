@@ -21,6 +21,7 @@ src/
     sky.ts              sky/cloud shader, sun/moon, stars, fog, day cycle
   vehicle/
     car.ts              player vehicle physics + visuals + effects
+    car-model.ts        Blender GLB loader, material tuning, per-instance paint
     traffic.ts          AI cars following road splines + dynamic colliders
   camera/chase.ts       chase/far/hood camera
   game/
@@ -31,6 +32,7 @@ src/
     menus.ts            title/pause/settings
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings
+tools/blender/          build_car.py + car_lib.py: hero car → public/models/car.glb
 ```
 
 ## Frame order
@@ -53,6 +55,8 @@ Paused freezes simulation; sky advances only when playing (and slowly on title).
 - Y up. Car forward is local **+Z**. Yaw = `atan2(forward.x, forward.z)`.
 - Strict TypeScript; no `any` unless unavoidable.
 - No new npm dependencies, no external assets, no network calls at runtime.
+  The hero car is the one shipped asset, built in Blender and exported to
+  `public/models/car.glb` (`docs/handoffs/car-model.md`).
 - Hot paths avoid allocations (reuse scratch vectors).
 - Module boundaries are the interfaces in `src/core/types.ts`; do not change
   exported signatures without updating the orchestrator.

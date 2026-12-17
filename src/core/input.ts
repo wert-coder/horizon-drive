@@ -56,9 +56,10 @@ export class Input {
 
   update(dt: number): void {
     const k = this.keys;
+    // Positive steer turns LEFT (yaw increases toward +X while forward is +Z).
     let steerTarget = 0;
-    if (LEFT.some((c) => k.has(c))) steerTarget -= 1;
-    if (RIGHT.some((c) => k.has(c))) steerTarget += 1;
+    if (LEFT.some((c) => k.has(c))) steerTarget += 1;
+    if (RIGHT.some((c) => k.has(c))) steerTarget -= 1;
     let throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
     let brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
     let handbrake = k.has('Space');
@@ -67,7 +68,7 @@ export class Input {
     const pad = navigator.getGamepads?.().find((p) => p && p.connected) ?? null;
     if (pad) {
       const ax = pad.axes[0] ?? 0;
-      if (Math.abs(ax) > 0.12) steerTarget = Math.max(-1, Math.min(1, ax * 1.15));
+      if (Math.abs(ax) > 0.12) steerTarget = Math.max(-1, Math.min(1, -ax * 1.15));
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
       if (rt > 0.04) throttle = Math.max(throttle, rt);
@@ -79,8 +80,10 @@ export class Input {
       this.padPrevPause = paused;
     }
 
-    const rate = steerTarget === 0 ? 7 : 5;
-    this.steerValue += (steerTarget - this.steerValue) * Math.min(1, rate * dt);
+    // Analog-feeling keyboard steering: quick initial turn-in, smooth recentre.
+    const delta = steerTarget - this.steerValue;
+    const rate = steerTarget === 0 ? 9 : Math.sign(delta) === Math.sign(steerTarget) ? 4.2 : 10;
+    this.steerValue += delta * Math.min(1, rate * dt);
     this.controls.steer = Math.max(-1, Math.min(1, this.steerValue * this.steerSensitivity));
     this.controls.throttle = throttle;
     this.controls.brake = brake;

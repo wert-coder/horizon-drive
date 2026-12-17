@@ -4,10 +4,13 @@ import type {
   CarTelemetry,
   Collider,
   ColliderWorld,
+  ImpactKind,
   RoadQuery,
   SurfaceType,
   WorldSampler,
 } from '../core/types';
+import { CAR_PAINTS, loadCarModel } from './car-model';
+import type { CarModel } from './car-model';
 
 /* ------------------------------------------------------------------ */
 /* Tuning                                                              */
@@ -18,42 +21,63 @@ const MAX_SUBSTEPS = 8;
 
 const GRAVITY = 9.81;
 const RIDE_HEIGHT = 0.62;
-const MIN_CLEARANCE = 0.34;
-const SPRING_K = 62;
-const SPRING_DAMP = 11.5;
+const MIN_CLEARANCE = 0.32;
+/** Static suspension sag at rest (m). Kept in sync with K below. */
+const STATIC_SAG = GRAVITY / 75;
+const SPRING_K = 75;
+const SPRING_DAMP = 15.5;
 
 const WHEELBASE = 2.7;
 const TRACK = 1.64;
 const WHEEL_RADIUS = 0.34;
-const CAR_RADIUS = 1.28;
+const CAR_RADIUS = 1.3;
 
+/* Steering: low-speed lock plus a grip-derived speed limit so full lock at
+ * any speed equals the available lateral grip (linear, never twitchy). */
 const MAX_STEER = 0.55;
-const STEER_RATE = 10;
+const STEER_RATE = 14;
+const STEER_RETURN = 10;
 
-const LAT_GRIP = 8.5;
-const MAX_LAT_ACCEL = 12.5;
-const MAX_YAW_RATE = 2.35;
+/* Lateral grip. 13 m/s^2 ~ 1.33 g of cornering force on asphalt. */
+const LAT_ACCEL_MAX = 13.0;
+const LAT_RATE = 8.0;
+const MAX_YAW_RATE = 2.6;
 
-const ENGINE_ACCEL = 10.8;
-const BRAKE_ACCEL = 20;
-const REVERSE_ACCEL = 5.5;
-const DRAG = 0.0006;
-const ROLLING = 0.22;
-const HANDBRAKE_DECEL = 4.6;
-const BOOST_ACCEL = 7;
-const BOOST_DRAIN = 0.1;
-const BOOST_REGEN = 0.045;
+/* Handbrake: rear grip drops and yaw authority rises for a catchable slide. */
+const HANDBRAKE_LAT_RATE = 0.28;
+const HANDBRAKE_LAT_LIMIT = 0.58;
+const HANDBRAKE_YAW_MULT = 2.8;
+const HANDBRAKE_RESPONSE = 15;
+const HANDBRAKE_DECEL = 5.2;
 
-const MAX_FORWARD_SPEED = 230 / 3.6;
+/* Longitudinal. Traction-capped launch + flat torque curve gives
+ * 0-100 ~4.3 s, 0-200 ~13.4 s, top 250 km/h (300 boost). */
+const ENGINE_ACCEL = 10.5;
+const TRACTION_CAP = 6.7;
+const TORQUE_BASE = 0.78;
+const TORQUE_PEAK = 0.22;
+const BRAKE_ACCEL = 10.0;
+const REVERSE_ACCEL = 5.2;
+const DRAG = 0.00045;
+const ROLLING = 0.24;
+const ENGINE_BRAKE = 0.5;
+const OFFROAD_DRAG = 0.9;
+const BOOST_ACCEL = 5.0;
+const BOOST_TRACTION = 1.6;
+const BOOST_DRAIN = 0.075;
+const BOOST_REGEN = 0.04;
+
+const MAX_FORWARD_SPEED = 250 / 3.6;
 const MAX_BOOST_SPEED = 300 / 3.6;
 const MAX_REVERSE_SPEED = 12;
 
-const GEAR_RATIOS = [3.55, 2.3, 1.72, 1.35, 1.12, 0.96];
-const FINAL_DRIVE = 3.4;
+const GEAR_RATIOS = [3.2, 2.35, 1.85, 1.5, 1.27, 1.1];
+const REVERSE_RATIO = 3.4;
+const FINAL_DRIVE = 3.6;
 const REDLINE = 7800;
-const SHIFT_UP = 0.9;
-const SHIFT_DOWN = 0.34;
-const SHIFT_TIME = 0.16;
+const SHIFT_UP = 0.92;
+const SHIFT_DOWN = 0.46;
+const SHIFT_TIME = 0.14;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
   asphalt: 1,
@@ -62,12 +86,24 @@ const SURFACE_GRIP: Record<SurfaceType, number> = {
   sand: 0.48,
 };
 
-const COLLIDER_HEAVY: Record<string, number> = {
-  building: 0.85,
-  rock: 0.8,
-  tree: 0.5,
-  pole: 0.22,
+/* Crash response: fully inelastic normal kill + impact-proportional loss. */
+interface CrashResponse {
+  loss: number;
+  refSpeed: number;
+  damage: number;
+}
+const CRASH_RESPONSE: Record<ImpactKind, CrashResponse> = {
+  building: { loss: 0.95, refSpeed: 24, damage: 0.12 },
+  rock: { loss: 0.88, refSpeed: 24, damage: 0.1 },
+  tree: { loss: 0.68, refSpeed: 26, damage: 0.075 },
+  pole: { loss: 0.5, refSpeed: 24, damage: 0.06 },
+  traffic: { loss: 0.55, refSpeed: 22, damage: 0.04 },
+  boundary: { loss: 0.7, refSpeed: 26, damage: 0.06 },
 };
+const CRASH_TANGENT_KEEP = 0.72;
+const CRASH_COOLDOWN = 0.25;
+const CRASH_MAX_YAW_KICK = 0.14;
+const CRASH_MAX_DAMAGE_LOSS = 0.25;
 
 const SKID_MAX = 640;
 const PARTICLE_MAX = 220;
@@ -97,9 +133,13 @@ interface ParticleData {
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
-const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const finite = (v: number, fallback = 0): number =>
   Number.isFinite(v) ? v : fallback;
+const wrapAngle = (a: number): number => {
+  if (a > Math.PI) return a - Math.PI * 2;
+  if (a < -Math.PI) return a + Math.PI * 2;
+  return a;
+};
 
 /** Build an 8-corner tapered box (wider bottom, narrower top). */
 function taperedBox(
@@ -166,7 +206,7 @@ function makeSkidMaterial(): THREE.ShaderMaterial {
   });
 }
 
-function makeParticleMaterial(color: number): THREE.ShaderMaterial {
+function makeParticleMaterial(color: number, additive = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { uColor: { value: new THREE.Color(color) } },
     vertexShader: `
@@ -193,6 +233,24 @@ function makeParticleMaterial(color: number): THREE.ShaderMaterial {
     `,
     transparent: true,
     depthWrite: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+  });
+}
+
+function disposeMaterial(mat: THREE.Material | THREE.Material[]): void {
+  if (Array.isArray(mat)) {
+    for (let i = 0; i < mat.length; i++) mat[i].dispose();
+  } else {
+    mat.dispose();
+  }
+}
+
+/** Free per-instance GLB materials only; template geometry is shared. */
+function disposeModelInstanceMaterials(model: CarModel): void {
+  model.root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    disposeMaterial(mesh.material);
   });
 }
 
@@ -203,6 +261,9 @@ function makeParticleMaterial(color: number): THREE.ShaderMaterial {
 export class Car {
   readonly group = new THREE.Group();
   readonly telemetry: CarTelemetry;
+
+  /** Fired once per impact (0..1 intensity, collider kind). */
+  onCrash: ((intensity: number, kind: ImpactKind) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
@@ -229,6 +290,14 @@ export class Car {
   private airborne = false;
   private surface: SurfaceType = 'asphalt';
   private groundY = 0;
+  private damage = 0;
+  private night = 0;
+  private accelLong = 0;
+  private accelLat = 0;
+  private lastBrakeLevel = -1;
+  private lastReverse = false;
+  private lastBoostGlow = false;
+  private lastDamageVisual = -1;
 
   private readonly wheelGroundY = [0, 0, 0, 0];
   private readonly wheelWorld = [
@@ -238,19 +307,38 @@ export class Car {
     new THREE.Vector3(),
   ];
   private readonly colliderScratch: Collider[] = [];
+  private crashCooldowns = new WeakMap<Collider, number>();
+  private lastBoundaryCrash = -10;
 
   /* visuals */
   private readonly bodyPivot = new THREE.Group();
   private readonly wheelPivots: THREE.Group[] = [];
   private readonly wheelSpins: THREE.Group[] = [];
-  private readonly flames: THREE.Mesh[] = [];
+  private readonly fallbackBody = new THREE.Group();
+  private readonly fallbackWheels: THREE.Group[] = [];
   private brakeMat!: THREE.MeshStandardMaterial;
   private reverseMat!: THREE.MeshStandardMaterial;
+  private headMat!: THREE.MeshStandardMaterial;
+  private paintMat!: THREE.MeshPhysicalMaterial;
+  private readonly fallbackPaintBase = new THREE.Color(CAR_PAINTS[0]);
+  private model: CarModel | null = null;
+
+  /** True once the Blender GLB has attached (false = procedural fallback). */
+  get usesGlb(): boolean {
+    return this.model !== null;
+  }
+  private modelRequested = false;
+  private disposed = false;
+  private visualWheelRadius = WHEEL_RADIUS;
   private wheelSpin = 0;
   private rearSpin = 0;
   private bodyPitch = 0;
   private bodyRoll = 0;
   private bodyHeave = 0;
+  private joltPitch = 0;
+  private joltRoll = 0;
+  private joltPitchVel = 0;
+  private joltRollVel = 0;
 
   /* skid marks */
   private skidGeo!: THREE.BufferGeometry;
@@ -263,20 +351,33 @@ export class Car {
     new THREE.Vector3(),
   ];
   private readonly skidLastValid = [false, false];
+  private skidMesh!: THREE.Mesh;
 
   /* particles */
   private smokePoints!: THREE.Points;
   private dustPoints!: THREE.Points;
+  private sparkPoints!: THREE.Points;
+  private debrisPoints!: THREE.Points;
   private smokePos!: THREE.BufferAttribute;
   private smokeSize!: THREE.BufferAttribute;
   private smokeAlpha!: THREE.BufferAttribute;
   private dustPos!: THREE.BufferAttribute;
   private dustSize!: THREE.BufferAttribute;
   private dustAlpha!: THREE.BufferAttribute;
+  private sparkPos!: THREE.BufferAttribute;
+  private sparkSize!: THREE.BufferAttribute;
+  private sparkAlpha!: THREE.BufferAttribute;
+  private debrisPos!: THREE.BufferAttribute;
+  private debrisSize!: THREE.BufferAttribute;
+  private debrisAlpha!: THREE.BufferAttribute;
   private readonly smokeData = this.makeParticleData();
   private readonly dustData = this.makeParticleData();
+  private readonly sparkData = this.makeParticleData();
+  private readonly debrisData = this.makeParticleData();
   private smokeCursor = 0;
   private dustCursor = 0;
+  private sparkCursor = 0;
+  private debrisCursor = 0;
   private smokeAccum = 0;
   private dustAccum = 0;
   private randState = 0x2f6e2b1;
@@ -294,6 +395,7 @@ export class Car {
     this.colliders = colliders;
 
     this.telemetry = {
+      damage: 0,
       position: this.pos,
       quaternion: new THREE.Quaternion(),
       forward: new THREE.Vector3(0, 0, 1),
@@ -315,20 +417,103 @@ export class Car {
     scene.add(this.group);
 
     this.reset(new THREE.Vector3(0, world.heightAt(0, 0), 0), 0);
+    void this.loadModel();
   }
 
   /* ---------------------------------------------------------------- */
-  /* Visual construction                                              */
+  /* Model loading                                                    */
+  /* ---------------------------------------------------------------- */
+
+  private async loadModel(): Promise<void> {
+    if (this.modelRequested) return;
+    this.modelRequested = true;
+    try {
+      const model = await loadCarModel();
+      if (this.disposed) {
+        disposeModelInstanceMaterials(model);
+        return;
+      }
+      this.attachModel(model);
+    } catch {
+      /* Keep the procedural fallback; never throw or log. */
+    }
+  }
+
+  private attachModel(model: CarModel): void {
+    this.model = model;
+
+    model.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model.body);
+
+    const bodyOffsetY = -(RIDE_HEIGHT - STATIC_SAG);
+    model.body.position.set(0, bodyOffsetY, 0);
+    this.bodyPivot.add(model.body);
+
+    const centre = new THREE.Vector3();
+    for (let i = 0; i < 4; i++) {
+      const wheel = model.wheels[i];
+      if (!wheel) continue;
+      centre.copy(wheel.position);
+      if (centre.y > 0.1) this.visualWheelRadius = centre.y;
+      wheel.position.set(0, 0, 0);
+      this.wheelSpins[i].add(wheel);
+      this.wheelPivots[i].position.x = centre.x;
+      this.wheelPivots[i].position.z = centre.z;
+    }
+
+    // Mark GLB meshes so dispose() never frees shared template geometry.
+    model.body.traverse((obj) => {
+      obj.userData.hdShared = true;
+    });
+    for (let i = 0; i < model.wheels.length; i++) {
+      model.wheels[i].traverse((obj) => {
+        obj.userData.hdShared = true;
+      });
+    }
+
+    this.fallbackBody.visible = false;
+    for (let i = 0; i < this.fallbackWheels.length; i++) {
+      this.fallbackWheels[i].visible = false;
+    }
+
+    // Reposition lamps + flames from the real body bounds.
+    const bodyTop = Number.isFinite(box.max.y) ? box.max.y : 1.2;
+    const headZ = Number.isFinite(box.max.z) ? box.max.z - 0.12 : 2.1;
+    const headY = clamp(bodyTop * 0.55, 0.42, 0.78) + bodyOffsetY;
+    for (let i = 0; i < this.headlights.length; i++) {
+      const light = this.headlights[i];
+      const x = i === 0 ? -0.58 : 0.58;
+      light.position.set(x, headY, headZ);
+      light.target.position.set(x * 0.55, -0.75, headZ + 22);
+    }
+
+    model.setPaint(CAR_PAINTS[0]);
+    model.setDamage(this.damage);
+    model.setHeadlights(this.night);
+    model.setBrakes(0);
+    model.setReverse(this.gear === -1);
+    model.setBoost(this.boosting);
+    this.lastDamageVisual = this.damage;
+    this.lastBrakeLevel = 0;
+    this.lastReverse = this.gear === -1;
+    this.lastBoostGlow = this.boosting;
+
+    this.updateVisuals(0, this.neutralControls);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Visual construction (procedural fallback)                        */
   /* ---------------------------------------------------------------- */
 
   private buildVisuals(): void {
-    const paint = new THREE.MeshPhysicalMaterial({
-      color: 0xff4d1a,
+    this.paintMat = new THREE.MeshPhysicalMaterial({
+      color: CAR_PAINTS[0],
       metalness: 0.7,
       roughness: 0.26,
       clearcoat: 1,
       clearcoatRoughness: 0.16,
     });
+    const paint = this.paintMat;
     const trim = new THREE.MeshStandardMaterial({
       color: 0x0b0c0e,
       metalness: 0.35,
@@ -346,12 +531,13 @@ export class Car {
       metalness: 0.95,
       roughness: 0.2,
     });
-    const headMat = new THREE.MeshStandardMaterial({
+    this.headMat = new THREE.MeshStandardMaterial({
       color: 0xfff6df,
       emissive: 0xfff1c8,
-      emissiveIntensity: 2.4,
+      emissiveIntensity: 1.2,
       roughness: 0.15,
     });
+    const headMat = this.headMat;
     this.brakeMat = new THREE.MeshStandardMaterial({
       color: 0x3a0505,
       emissive: 0xff1616,
@@ -365,22 +551,23 @@ export class Car {
       roughness: 0.2,
     });
 
+    this.group.add(this.bodyPivot);
+    this.bodyPivot.add(this.fallbackBody);
+
     const add = (
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
       x: number,
       y: number,
       z: number,
-      parent: THREE.Object3D = this.bodyPivot,
     ): THREE.Mesh => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(x, y, z);
       mesh.castShadow = true;
-      parent.add(mesh);
+      mesh.receiveShadow = true;
+      this.fallbackBody.add(mesh);
       return mesh;
     };
-
-    this.group.add(this.bodyPivot);
 
     // Main hull.
     add(taperedBox(1.9, 1.7, 0.46, 4.32, 3.98, -0.06), paint, 0, -0.1, 0);
@@ -424,49 +611,33 @@ export class Car {
     add(exhaustGeo, chrome, -0.34, -0.3, -2.12);
     add(exhaustGeo, chrome, 0.34, -0.3, -2.12);
 
-    // Wheels: FL, FR, RL, RR.
+    // Wheels: FL, FR, RL, RR. Shared pivots/spins for fallback + GLB.
     const wheelX = [-TRACK / 2, TRACK / 2, -TRACK / 2, TRACK / 2];
     const wheelZ = [WHEELBASE / 2, WHEELBASE / 2, -WHEELBASE / 2, -WHEELBASE / 2];
     for (let i = 0; i < 4; i++) {
       const pivot = new THREE.Group();
-      pivot.position.set(wheelX[i], -0.21, wheelZ[i]);
-      const spin = this.buildWheel();
+      pivot.position.set(wheelX[i], -0.15, wheelZ[i]);
+      const spin = new THREE.Group();
+      const fallbackWheel = this.buildWheel();
+      spin.add(fallbackWheel);
       pivot.add(spin);
       this.group.add(pivot);
       this.wheelPivots.push(pivot);
       this.wheelSpins.push(spin);
+      this.fallbackWheels.push(fallbackWheel);
     }
 
-    // Headlight spotlights (modest; read at night).
+    // Headlight spotlights (modest in daylight, strong at night).
     for (const x of [-0.62, 0.62]) {
-      const light = new THREE.SpotLight(0xfff1d6, 42, 85, 0.46, 0.75, 1.35);
-      light.position.set(x, 0.08, 2.1);
+      const light = new THREE.SpotLight(0xfff1d6, 11, 70, 0.52, 0.55, 1.2);
+      light.position.set(x, 0.1, 2.1);
       light.castShadow = false;
       const target = new THREE.Object3D();
-      target.position.set(x * 0.55, -0.9, 22);
+      target.position.set(x * 0.6, -0.55, 24);
       this.bodyPivot.add(target);
       light.target = target;
       this.bodyPivot.add(light);
       this.headlights.push(light);
-    }
-
-    // Exhaust flames.
-    const flameGeo = new THREE.ConeGeometry(0.11, 0.55, 8, 1, true);
-    flameGeo.rotateX(-Math.PI / 2);
-    flameGeo.translate(0, 0, -0.26);
-    const flameMat = new THREE.MeshBasicMaterial({
-      color: 0xff7a2a,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    for (const x of [-0.34, 0.34]) {
-      const flame = new THREE.Mesh(flameGeo, flameMat);
-      flame.position.set(x, -0.3, -2.18);
-      flame.visible = false;
-      this.bodyPivot.add(flame);
-      this.flames.push(flame);
     }
   }
 
@@ -512,18 +683,28 @@ export class Car {
   }
 
   /* ---------------------------------------------------------------- */
-  /* Simulation                                                       */
+  /* Public API                                                       */
   /* ---------------------------------------------------------------- */
 
-  private readonly normal = new THREE.Vector3();
-  private readonly neutralControls: CarControls = {
-    steer: 0,
-    throttle: 0,
-    brake: 0,
-    handbrake: false,
-    boost: false,
-  };
-  private boostLocked = false;
+  /** 0 = full daylight, 1 = night. Keeps headlight beams subtle in daylight. */
+  setNight(night: number): void {
+    const n = clamp(finite(night, 0), 0, 1);
+    this.night = n;
+    const intensity = 2 + 46 * n;
+    for (const light of this.headlights) light.intensity = intensity;
+    this.headMat.emissiveIntensity = 1.0 + 2.8 * n;
+    this.model?.setHeadlights(n);
+  }
+
+  /** Current steering angle (rad); positive = right. For camera/audio. */
+  getSteerAngle(): number {
+    return this.steerAngle;
+  }
+
+  /** Current yaw rate (rad/s); positive = right. For camera/audio. */
+  getYawRate(): number {
+    return this.yawRate;
+  }
 
   update(dt: number, controls: CarControls): void {
     const step = clamp(finite(dt, 0), 0, 0.05);
@@ -543,13 +724,6 @@ export class Car {
     this.syncTelemetry();
   }
 
-  /** 0 = full daylight, 1 = night. Keeps headlight beams subtle in daylight. */
-  setNight(night: number): void {
-    const n = clamp(finite(night, 0), 0, 1);
-    const intensity = 2 + 46 * n;
-    for (const light of this.headlights) light.intensity = intensity;
-  }
-
   reset(position: THREE.Vector3, yaw: number): void {
     const limit = Math.max(50, this.world.size / 2 - 25);
     this.pos.set(
@@ -559,7 +733,7 @@ export class Car {
     );
     this.yaw = finite(yaw, 0);
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
-    this.pos.y = avgGround + RIDE_HEIGHT - GRAVITY / SPRING_K;
+    this.pos.y = avgGround + RIDE_HEIGHT - STATIC_SAG;
     this.groundY = avgGround;
 
     this.vel.set(0, 0, 0);
@@ -577,15 +751,27 @@ export class Car {
     this.slip = 0;
     this.drifting = false;
     this.airborne = false;
+    this.damage = 0;
+    this.accelLong = 0;
+    this.accelLat = 0;
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
     this.bodyPitch = 0;
     this.bodyRoll = 0;
     this.bodyHeave = 0;
+    this.joltPitch = 0;
+    this.joltRoll = 0;
+    this.joltPitchVel = 0;
+    this.joltRollVel = 0;
     this.wheelSpin = 0;
     this.rearSpin = 0;
     this.skidLastValid[0] = false;
     this.skidLastValid[1] = false;
-    for (const d of [this.smokeData, this.dustData]) {
+    this.crashCooldowns = new WeakMap<Collider, number>();
+    this.lastBoundaryCrash = -10;
+
+    const pools = [this.smokeData, this.dustData, this.sparkData, this.debrisData];
+    for (let p = 0; p < pools.length; p++) {
+      const d = pools[p];
       d.life.fill(0);
       d.alpha.fill(0);
       d.size.fill(0);
@@ -594,12 +780,44 @@ export class Car {
     this.smokeAlpha.needsUpdate = true;
     this.dustSize.needsUpdate = true;
     this.dustAlpha.needsUpdate = true;
+    this.sparkSize.needsUpdate = true;
+    this.sparkAlpha.needsUpdate = true;
+    this.debrisSize.needsUpdate = true;
+    this.debrisAlpha.needsUpdate = true;
     this.smokeAccum = 0;
     this.dustAccum = 0;
+
+    const model = this.model;
+    if (model) {
+      model.setDamage(0);
+      model.setBoost(false);
+      model.setReverse(false);
+      model.setBrakes(0);
+    }
+    this.lastDamageVisual = 0;
+    this.lastBoostGlow = false;
+    this.lastReverse = false;
+    this.lastBrakeLevel = 0;
+    this.paintMat.color.copy(this.fallbackPaintBase);
+    this.paintMat.roughness = 0.26;
 
     this.updateVisuals(0, this.neutralControls);
     this.syncTelemetry();
   }
+
+  /* ---------------------------------------------------------------- */
+  /* Simulation                                                       */
+  /* ---------------------------------------------------------------- */
+
+  private readonly normal = new THREE.Vector3();
+  private readonly neutralControls: CarControls = {
+    steer: 0,
+    throttle: 0,
+    brake: 0,
+    handbrake: false,
+    boost: false,
+  };
+  private boostLocked = false;
 
   private physicsStep(h: number, controls: CarControls): void {
     if (
@@ -608,7 +826,8 @@ export class Car {
       !Number.isFinite(this.pos.z) ||
       !Number.isFinite(this.vel.x) ||
       !Number.isFinite(this.vel.z) ||
-      !Number.isFinite(this.yaw)
+      !Number.isFinite(this.yaw) ||
+      !Number.isFinite(this.yawRate)
     ) {
       this.reset(
         new THREE.Vector3(finite(this.pos.x, 0), 0, finite(this.pos.z, 0)),
@@ -625,10 +844,11 @@ export class Car {
     const grip = SURFACE_GRIP[this.surface];
     const normal = this.world.normalAt(this.pos.x, this.pos.z, this.normal);
 
-    /* Vertical suspension / ballistic air. */
+    /* ---------------- Vertical suspension / air ---------------- */
     const targetY = avgGround + RIDE_HEIGHT;
-    if (this.pos.y < targetY) {
-      this.vy += (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * this.vy) * h;
+    if (this.pos.y <= targetY + 0.02) {
+      this.vy +=
+        (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * this.vy) * h;
     }
     this.vy -= GRAVITY * h;
     this.pos.y += this.vy * h;
@@ -638,27 +858,43 @@ export class Car {
       if (this.vy < 0) this.vy = 0;
     }
     const wasAirborne = this.airborne;
-    this.airborne = this.pos.y - avgGround > RIDE_HEIGHT + 0.16;
+    this.airborne = this.pos.y - avgGround > RIDE_HEIGHT + 0.18;
+    const grounded = !this.airborne;
     if (wasAirborne && !this.airborne) {
-      if (this.vy < 0) this.vy *= 0.12;
-      this.yawRate *= 0.7;
+      if (this.vy < 0) this.vy *= 0.1;
+      this.yawRate *= 0.72;
     }
 
-    /* Speed-sensitive steering. */
-    const speedAbs = Math.hypot(this.vel.x, this.vel.z);
-    const speedFactor = clamp(speedAbs / 55, 0, 1);
-    const maxSteer = MAX_STEER * (1 - 0.72 * speedFactor);
-    const steerTarget = clamp(controls.steer, -1, 1) * maxSteer;
-    this.steerAngle += (steerTarget - this.steerAngle) * Math.min(1, STEER_RATE * h);
-
+    /* ---------------- Local frame + steering ---------------- */
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const rx = Math.cos(this.yaw);
     const rz = -Math.sin(this.yaw);
     let vF = this.vel.x * fx + this.vel.z * fz;
     let vL = this.vel.x * rx + this.vel.z * rz;
+    const speedAbs = Math.hypot(this.vel.x, this.vel.z);
 
-    /* Automatic gearbox. */
+    const handbrake = controls.handbrake && grounded && speedAbs > 1.2;
+    const damagePower = 1 - CRASH_MAX_DAMAGE_LOSS * this.damage;
+    const damageSteer = 1 - 0.16 * this.damage;
+
+    const baseLatLimit = LAT_ACCEL_MAX * grip;
+    let steerYawLimit = Math.min(
+      MAX_YAW_RATE,
+      (baseLatLimit / Math.max(speedAbs, 2.5)) *
+        (handbrake ? HANDBRAKE_YAW_MULT : 1),
+    );
+    const maxSteer = Math.min(
+      MAX_STEER * damageSteer,
+      Math.atan((steerYawLimit * WHEELBASE) / Math.max(speedAbs, 2.5)),
+    );
+    const steerTarget = clamp(controls.steer, -1, 1) * maxSteer;
+    const steerResponse =
+      Math.abs(steerTarget) < Math.abs(this.steerAngle) ? STEER_RETURN : STEER_RATE;
+    this.steerAngle +=
+      (steerTarget - this.steerAngle) * Math.min(1, steerResponse * h);
+
+    /* ---------------- Automatic gearbox ---------------- */
     if (vF < -0.6) this.gear = -1;
     else if (vF > 0.6) {
       if (this.gear < 1) this.gear = 1;
@@ -678,24 +914,15 @@ export class Car {
         }
       }
     } else if (this.gear === -1) {
-      this.rpm = this.computeRpm(vF, 3.9);
+      this.rpm = this.computeRpm(vF, REVERSE_RATIO);
     } else {
       this.rpm = 0.12;
     }
     this.shiftTimer = Math.max(0, this.shiftTimer - h);
 
-    /* Longitudinal forces. */
+    /* ---------------- Boost state ---------------- */
     const throttle = clamp(controls.throttle, 0, 1);
     const brake = clamp(controls.brake, 0, 1);
-    const grounded = !this.airborne;
-    const driveRatio =
-      this.gear >= 1
-        ? GEAR_RATIOS[this.gear - 1]
-        : this.gear === -1
-          ? 3.9
-          : GEAR_RATIOS[0];
-    const torque = 0.72 + 0.28 * Math.sin(Math.PI * clamp(this.rpm, 0, 1));
-
     if (this.boost <= 0.005) this.boostLocked = true;
     if (this.boost > 0.2) this.boostLocked = false;
     const wantBoost =
@@ -712,107 +939,129 @@ export class Car {
       this.boost = Math.min(1, this.boost + BOOST_REGEN * h);
     }
 
+    /* ---------------- Longitudinal forces ---------------- */
+    const driveRatio =
+      this.gear >= 1
+        ? GEAR_RATIOS[this.gear - 1]
+        : this.gear === -1
+          ? REVERSE_RATIO
+          : GEAR_RATIOS[0];
+    const torque =
+      TORQUE_BASE +
+      TORQUE_PEAK * Math.sin(Math.PI * clamp(this.rpm, 0, 1));
+
     let aLong = 0;
     if (grounded) {
       if (throttle > 0) {
         if (vF < -0.5) {
           aLong += BRAKE_ACCEL * 0.75 * throttle;
         } else {
-          const shiftCut = this.shiftTimer > 0 ? 0.12 : 1;
-          aLong +=
+          const shiftCut = this.shiftTimer > 0 ? 0.15 : 1;
+          let drive =
             ENGINE_ACCEL *
             throttle *
             shiftCut *
             torque *
             (driveRatio / GEAR_RATIOS[0]) *
-            (0.62 + 0.38 * grip);
+            (0.72 + 0.28 * grip) *
+            damagePower;
+          const traction =
+            TRACTION_CAP * grip +
+            Math.min(1.2, speedAbs * 0.02) +
+            (wantBoost ? BOOST_TRACTION : 0);
+          if (drive > traction) drive = traction;
+          aLong += drive;
           if (wantBoost) aLong += BOOST_ACCEL * throttle;
         }
       }
       if (brake > 0) {
         if (vF > 0.6) {
-          aLong -= BRAKE_ACCEL * brake * grip;
+          aLong -= BRAKE_ACCEL * brake * (0.7 + 0.3 * grip);
         } else if (vF > -MAX_REVERSE_SPEED) {
-          aLong -= REVERSE_ACCEL * brake * grip;
+          aLong -= REVERSE_ACCEL * brake * (0.7 + 0.3 * grip);
         }
       }
       aLong += GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
-      if (controls.handbrake && speedAbs > 1) {
-        aLong -= Math.sign(vF) * HANDBRAKE_DECEL;
-      }
+      if (handbrake) aLong -= Math.sign(vF) * HANDBRAKE_DECEL;
       if (throttle < 0.05 && brake < 0.05 && speedAbs > 0.2) {
-        aLong -= Math.sign(vF) * 0.4;
+        aLong -= Math.sign(vF) * ENGINE_BRAKE;
       }
+      aLong -= (1 - grip) * OFFROAD_DRAG * clamp(speedAbs / 12, 0, 1);
     }
     aLong -= DRAG * vF * Math.abs(vF);
     if (speedAbs > 0.05) aLong -= Math.sign(vF) * ROLLING;
+
     const maxForward = wantBoost ? MAX_BOOST_SPEED : MAX_FORWARD_SPEED;
     if (vF > maxForward) aLong -= (vF - maxForward) * 5;
     if (vF < -MAX_REVERSE_SPEED) aLong += (-MAX_REVERSE_SPEED - vF) * 5;
     vF += aLong * h;
     if (wantBoost && vF > MAX_BOOST_SPEED) vF = MAX_BOOST_SPEED;
     if (vF < -MAX_REVERSE_SPEED) vF = -MAX_REVERSE_SPEED;
+    this.accelLong = aLong;
 
-    /* Lateral grip / handbrake slide / lift-off oversteer. */
-    let latRate = LAT_GRIP * grip;
-    let maxLat = MAX_LAT_ACCEL * grip;
+    /* Rebuild world velocity before rotating the chassis. */
+    this.vel.x = fx * vF + rx * vL;
+    this.vel.z = fz * vF + rz * vL;
+
+    /* ---------------- Yaw dynamics (grip-limited) ---------------- */
     const liftOff =
       grounded &&
       throttle < 0.05 &&
       brake < 0.05 &&
-      speedAbs > 10 &&
-      Math.abs(controls.steer) > 0.22;
-    if (controls.handbrake) {
-      latRate *= 0.34;
-      maxLat *= 0.52;
-    } else if (liftOff) {
-      latRate *= 0.9;
-    }
-    if (grounded && speedAbs > 0.15) {
-      const dv = clamp(vL * latRate * h, -maxLat * h, maxLat * h);
-      vL -= dv;
-    } else if (!grounded) {
-      vL *= 1 - 0.02 * h;
-    }
+      speedAbs > 8 &&
+      Math.abs(controls.steer) > 0.2;
+    let yawLimit = baseLatLimit / Math.max(Math.abs(vF), 2.5);
+    if (handbrake) yawLimit *= HANDBRAKE_YAW_MULT;
+    else if (liftOff) yawLimit *= 1.05;
+    yawLimit = Math.min(yawLimit, MAX_YAW_RATE);
 
-    /* Yaw. */
     let targetYaw = (vF / WHEELBASE) * Math.tan(this.steerAngle);
-    let yawLimit = ((MAX_LAT_ACCEL * grip) / Math.max(Math.abs(vF), 3)) * 1.18;
-    if (controls.handbrake) yawLimit *= 2.4;
-    else if (liftOff) yawLimit *= 1.12;
     targetYaw = clamp(targetYaw, -yawLimit, yawLimit);
-    targetYaw = clamp(targetYaw, -MAX_YAW_RATE, MAX_YAW_RATE);
     if (grounded) {
-      const response = controls.handbrake ? 13 : 9;
+      const response = handbrake ? HANDBRAKE_RESPONSE : 10;
       this.yawRate += (targetYaw - this.yawRate) * Math.min(1, response * h);
-      if (Math.abs(controls.steer) < 0.08) this.yawRate *= 1 - 1.2 * h;
+      if (Math.abs(controls.steer) < 0.05 && !handbrake) {
+        this.yawRate *= 1 - 2.0 * h;
+      }
     } else {
-      this.yawRate += controls.steer * 0.8 * h;
-      this.yawRate *= 1 - 0.5 * h;
+      this.yawRate += controls.steer * 0.55 * h;
+      this.yawRate *= 1 - 0.45 * h;
     }
-    this.yawRate = clamp(this.yawRate, -3.2, 3.2);
-
-    /* Slip + drift bookkeeping. */
-    const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
-    const rawSlip = clamp(slipAngle / 0.65, 0, 1);
-    this.slip += (rawSlip - this.slip) * Math.min(1, 14 * h);
-    const steering = Math.abs(controls.steer) > 0.06;
-    this.drifting =
-      grounded &&
-      Math.abs(vF) > 5 &&
-      ((this.slip > 0.27 && (steering || this.slip > 0.55)) ||
-        (controls.handbrake && speedAbs > 4 && this.slip > 0.1));
-
-    /* Integrate. */
-    this.vel.x = fx * vF + rx * vL;
-    this.vel.z = fz * vF + rz * vL;
-    this.pos.x += this.vel.x * h;
-    this.pos.z += this.vel.z * h;
+    this.yawRate = clamp(this.yawRate, -MAX_YAW_RATE, MAX_YAW_RATE);
     this.yaw += this.yawRate * h;
     if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
     else if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
 
-    this.clampToWorld(h);
+    /* ---------------- Lateral grip in the new frame ---------------- */
+    const fx2 = Math.sin(this.yaw);
+    const fz2 = Math.cos(this.yaw);
+    const rx2 = Math.cos(this.yaw);
+    const rz2 = -Math.sin(this.yaw);
+    vF = this.vel.x * fx2 + this.vel.z * fz2;
+    vL = this.vel.x * rx2 + this.vel.z * rz2;
+    let latRate = LAT_RATE * grip;
+    let latLimit = baseLatLimit;
+    if (handbrake) {
+      latRate *= HANDBRAKE_LAT_RATE;
+      latLimit *= HANDBRAKE_LAT_LIMIT;
+    } else if (liftOff) {
+      latRate *= 0.94;
+    }
+    if (grounded && speedAbs > 0.12) {
+      const dv = clamp(vL * latRate * h, -latLimit * h, latLimit * h);
+      vL -= dv;
+    } else if (!grounded) {
+      vL *= 1 - 0.03 * h;
+    }
+    this.vel.x = fx2 * vF + rx2 * vL;
+    this.vel.z = fz2 * vF + rz2 * vL;
+    this.accelLat = this.yawRate * vF;
+
+    /* ---------------- Integrate ---------------- */
+    this.pos.x += this.vel.x * h;
+    this.pos.z += this.vel.z * h;
+
+    this.clampToWorld();
     this.resolveCollisions();
 
     this.speed = Math.hypot(this.vel.x, this.vel.z);
@@ -823,8 +1072,19 @@ export class Car {
       this.pos.y = endFloor;
       if (this.vy < 0) this.vy = 0;
     }
-    this.airborne = this.pos.y - centerGround > RIDE_HEIGHT + 0.16;
+    this.airborne = this.pos.y - centerGround > RIDE_HEIGHT + 0.18;
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
+
+    /* ---------------- Slip + drift bookkeeping ---------------- */
+    const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
+    const rawSlip = clamp(slipAngle / 0.62, 0, 1);
+    this.slip += (rawSlip - this.slip) * Math.min(1, 14 * h);
+    const steering = Math.abs(controls.steer) > 0.1;
+    this.drifting =
+      grounded &&
+      Math.abs(vF) > 5 &&
+      this.slip > 0.26 &&
+      (steering || handbrake);
   }
 
   private computeRpm(vF: number, ratio: number): number {
@@ -833,27 +1093,53 @@ export class Car {
     return clamp(raw, 0.12, 1);
   }
 
-  private clampToWorld(h: number): void {
+  /** Hard inelastic world boundary: stop perpendicular motion, slide along it. */
+  private clampToWorld(): void {
     const limit = Math.max(50, this.world.size / 2 - 25);
-    const soft = limit - 30;
-    if (this.pos.x > soft) this.vel.x -= (this.pos.x - soft) * 0.8 * h;
-    else if (this.pos.x < -soft) this.vel.x += (-soft - this.pos.x) * 0.8 * h;
-    if (this.pos.z > soft) this.vel.z -= (this.pos.z - soft) * 0.8 * h;
-    else if (this.pos.z < -soft) this.vel.z += (-soft - this.pos.z) * 0.8 * h;
+    const soft = limit - 24;
+    if (this.pos.x > soft) this.vel.x -= (this.pos.x - soft) * 0.25 * FIXED_STEP;
+    else if (this.pos.x < -soft) this.vel.x += (-soft - this.pos.x) * 0.25 * FIXED_STEP;
+    if (this.pos.z > soft) this.vel.z -= (this.pos.z - soft) * 0.25 * FIXED_STEP;
+    else if (this.pos.z < -soft) this.vel.z += (-soft - this.pos.z) * 0.25 * FIXED_STEP;
 
+    let impact = 0;
     if (this.pos.x > limit) {
       this.pos.x = limit;
-      if (this.vel.x > 0) this.vel.x *= -0.15;
+      if (this.vel.x > 0) {
+        impact = Math.max(impact, this.vel.x);
+        this.vel.x = 0;
+      }
     } else if (this.pos.x < -limit) {
       this.pos.x = -limit;
-      if (this.vel.x < 0) this.vel.x *= -0.15;
+      if (this.vel.x < 0) {
+        impact = Math.max(impact, -this.vel.x);
+        this.vel.x = 0;
+      }
     }
     if (this.pos.z > limit) {
       this.pos.z = limit;
-      if (this.vel.z > 0) this.vel.z *= -0.15;
+      if (this.vel.z > 0) {
+        impact = Math.max(impact, this.vel.z);
+        this.vel.z = 0;
+      }
     } else if (this.pos.z < -limit) {
       this.pos.z = -limit;
-      if (this.vel.z < 0) this.vel.z *= -0.15;
+      if (this.vel.z < 0) {
+        impact = Math.max(impact, -this.vel.z);
+        this.vel.z = 0;
+      }
+    }
+    if (impact > 0.8) {
+      this.handleCrash(
+        null,
+        impact,
+        'boundary',
+        this.pos.x,
+        this.pos.y - 0.1,
+        this.pos.z,
+        0,
+        0,
+      );
     }
   }
 
@@ -861,47 +1147,118 @@ export class Car {
     const list = this.colliders.queryNear(
       this.pos.x,
       this.pos.z,
-      3.5,
+      CAR_RADIUS + 2.2,
       this.colliderScratch,
     );
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
-      if (this.pos.y > c.y + c.height + 0.9) continue;
+      if (this.pos.y > c.y + c.height + 0.85) continue;
       const dx = this.pos.x - c.x;
       const dz = this.pos.z - c.z;
       const minDist = CAR_RADIUS + c.radius;
       const distSq = dx * dx + dz * dz;
-      if (distSq >= minDist * minDist || distSq < 1e-8) continue;
-      const dist = Math.sqrt(distSq);
-      const nx = dx / dist;
-      const nz = dz / dist;
-      this.pos.x += nx * (minDist - dist);
-      this.pos.z += nz * (minDist - dist);
+      if (distSq >= minDist * minDist) continue;
 
-      const inward = this.vel.x * nx + this.vel.z * nz;
-      if (inward >= 0) continue;
-      const impact = -inward;
-      const kindLoss = COLLIDER_HEAVY[c.kind] ?? 0.4;
-      this.vel.x -= nx * inward * 1.15;
-      this.vel.z -= nz * inward * 1.15;
-      const loss = clamp(impact / 22, 0, 1) * kindLoss;
-      const keep = 1 - loss * 0.75;
+      let nx: number;
+      let nz: number;
+      let dist: number;
+      if (distSq < 1e-8) {
+        nx = 1;
+        nz = 0;
+        dist = 0;
+      } else {
+        dist = Math.sqrt(distSq);
+        nx = dx / dist;
+        nz = dz / dist;
+      }
+      // Push out of the collider.
+      const push = minDist - dist;
+      this.pos.x += nx * push;
+      this.pos.z += nz * push;
+
+      const vn = this.vel.x * nx + this.vel.z * nz;
+      if (vn >= 0) continue;
+      const impact = -vn;
+
+      // Inelastic: remove the entire inward normal component (no bounce).
+      this.vel.x -= nx * vn;
+      this.vel.z -= nz * vn;
+
+      const kind: ImpactKind = c.kind;
+      const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
+      const loss =
+        clamp(impact / response.refSpeed, 0, 1) * response.loss;
+      const keep = 1 - loss * CRASH_TANGENT_KEEP;
       this.vel.x *= keep;
       this.vel.z *= keep;
 
-      const rx = Math.cos(this.yaw);
-      const rz = -Math.sin(this.yaw);
-      const side = -dx * rx - dz * rz;
-      const kick = clamp(impact * 0.02, 0, 0.55) * (0.6 + kindLoss);
-      this.yawRate -= Math.sign(side || 1) * kick;
-      this.yawRate = clamp(this.yawRate, -3, 3);
-      if (kindLoss < 0.6) {
-        const deflect = impact * (0.55 - kindLoss * 0.5) * 0.8;
-        const sgn = Math.sign(side || 1);
-        this.vel.x += nz * sgn * deflect;
-        this.vel.z += -nx * sgn * deflect;
-      }
-      this.vy = Math.max(this.vy, impact * 0.035);
+      // Small, capped yaw kick away from the obstacle (never a spin).
+      const rxv = Math.cos(this.yaw);
+      const rzv = -Math.sin(this.yaw);
+      const side = nx * rxv + nz * rzv;
+      const sideSign = side >= 0 ? 1 : -1;
+      const kick =
+        clamp(impact * 0.006, 0, CRASH_MAX_YAW_KICK) * (0.6 + response.loss) * -sideSign;
+      this.yawRate = clamp(this.yawRate + kick, -MAX_YAW_RATE, MAX_YAW_RATE);
+
+      // Contact point on the car surface.
+      const cx = this.pos.x - nx * CAR_RADIUS;
+      const cz = this.pos.z - nz * CAR_RADIUS;
+      const cy = this.pos.y - 0.12;
+      this.handleCrash(c, impact, kind, cx, cy, cz, nx, nz);
+    }
+  }
+
+  private handleCrash(
+    collider: Collider | null,
+    impact: number,
+    kind: ImpactKind,
+    cx: number,
+    cy: number,
+    cz: number,
+    nx: number,
+    nz: number,
+  ): void {
+    const now = this.time;
+    if (collider) {
+      const last = this.crashCooldowns.get(collider) ?? -100;
+      if (now - last < CRASH_COOLDOWN) return;
+      this.crashCooldowns.set(collider, now);
+    } else {
+      if (now - this.lastBoundaryCrash < CRASH_COOLDOWN) return;
+      this.lastBoundaryCrash = now;
+    }
+
+    const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
+    const intensity = clamp(impact / 28, 0, 1);
+
+    this.damage = clamp(this.damage + intensity * response.damage, 0, 1);
+    this.applyDamageVisual();
+    this.onCrash?.(intensity, kind);
+
+    // Body jolt (spring settles quickly; no upward hop of the chassis).
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const frontal = -(nx * fx + nz * fz);
+    const side = nx * rx + nz * rz;
+    this.joltPitchVel += intensity * (1.1 + 2.4 * frontal);
+    this.joltRollVel += -side * intensity * 2.6;
+    this.joltPitchVel = clamp(this.joltPitchVel, -9, 9);
+    this.joltRollVel = clamp(this.joltRollVel, -9, 9);
+
+    this.spawnCrashBurst(cx, cy, cz, intensity, kind, nx, nz);
+  }
+
+  private applyDamageVisual(): void {
+    if (Math.abs(this.damage - this.lastDamageVisual) < 0.002) return;
+    this.lastDamageVisual = this.damage;
+    if (this.model) {
+      this.model.setDamage(this.damage);
+    } else {
+      this.paintMat.color.copy(this.fallbackPaintBase).multiplyScalar(1 - 0.38 * this.damage);
+      this.paintMat.roughness = 0.26 + 0.45 * this.damage;
     }
   }
 
@@ -926,6 +1283,7 @@ export class Car {
 
   private syncTelemetry(): void {
     const t = this.telemetry;
+    t.damage = this.damage;
     t.position.copy(this.pos);
     t.quaternion.copy(this.group.quaternion);
     t.forward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
@@ -945,8 +1303,6 @@ export class Car {
   /* Visual sync                                                      */
   /* ---------------------------------------------------------------- */
 
-  private skidMesh!: THREE.Mesh;
-
   private updateVisuals(dt: number, controls: CarControls): void {
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
     this.groundY = avgGround;
@@ -959,21 +1315,23 @@ export class Car {
     const vF = this.vel.x * fx + this.vel.z * fz;
     const speed = Math.hypot(this.vel.x, this.vel.z);
 
+    /* Wheels: spin, steer, per-wheel terrain contact. */
     this.wheelSpin += (vF / WHEEL_RADIUS) * dt;
     const rearLocked = controls.handbrake && Math.abs(vF) > 1;
     if (!rearLocked) this.rearSpin += (vF / WHEEL_RADIUS) * dt;
+    const radius = this.model ? this.visualWheelRadius : WHEEL_RADIUS;
     for (let i = 0; i < 4; i++) {
       const pivot = this.wheelPivots[i];
       pivot.position.y = clamp(
-        this.wheelGroundY[i] + WHEEL_RADIUS - this.pos.y,
-        -0.3,
-        0.02,
+        this.wheelGroundY[i] + radius - this.pos.y,
+        -0.38,
+        0.06,
       );
       pivot.rotation.y = i < 2 ? this.steerAngle : 0;
       this.wheelSpins[i].rotation.x = i < 2 ? this.wheelSpin : this.rearSpin;
     }
 
-    /* Body pitch / roll / heave. */
+    /* Body pitch / roll / heave: terrain + weight transfer + crash jolt. */
     const frontH = (this.wheelGroundY[0] + this.wheelGroundY[1]) * 0.5;
     const rearH = (this.wheelGroundY[2] + this.wheelGroundY[3]) * 0.5;
     const leftH = (this.wheelGroundY[0] + this.wheelGroundY[2]) * 0.5;
@@ -983,33 +1341,46 @@ export class Car {
 
     if (this.airborne) {
       pitchTarget = clamp(
-        -Math.atan2(this.vy, Math.max(speed, 6)) * 0.6,
-        -0.3,
-        0.3,
+        -Math.atan2(this.vy, Math.max(speed, 6)) * 0.45,
+        -0.22,
+        0.22,
       );
     } else {
       const brake = clamp(controls.brake, 0, 1);
       const throttle = clamp(controls.throttle, 0, 1);
-      const accelPitch =
-        brake > 0.05 ? 0.022 : throttle > 0.05 ? -0.016 : 0;
-      pitchTarget += accelPitch * clamp(speed / 30, 0, 1);
-      rollTarget += clamp(this.yawRate * vF * 0.006, -0.075, 0.075);
+      // Subtle dive/squat + outward roll from lateral acceleration.
+      const accelPitch = clamp(-this.accelLong * 0.0042, -0.045, 0.05);
+      const accelRoll = clamp(-this.accelLat * 0.004, -0.055, 0.055);
+      const inputBias =
+        brake > 0.05 ? 0.012 * clamp(speed / 30, 0, 1) : throttle > 0.05 ? -0.008 * clamp(speed / 30, 0, 1) : 0;
+      pitchTarget += accelPitch + inputBias;
+      rollTarget += accelRoll;
     }
-    pitchTarget = clamp(pitchTarget, -0.28, 0.28);
-    rollTarget = clamp(rollTarget, -0.12, 0.12);
-    const k = dt > 0 ? Math.min(1, 7 * dt) : 1;
+    pitchTarget = clamp(pitchTarget, -0.26, 0.26);
+    rollTarget = clamp(rollTarget, -0.13, 0.13);
+    const k = dt > 0 ? Math.min(1, 8 * dt) : 1;
     this.bodyPitch += (pitchTarget - this.bodyPitch) * k;
     this.bodyRoll += (rollTarget - this.bodyRoll) * k;
-    this.bodyPivot.rotation.x = this.bodyPitch;
-    this.bodyPivot.rotation.z = this.bodyRoll;
 
-    const heaveTarget = clamp(
-      (avgGround + RIDE_HEIGHT - this.pos.y) * 0.45,
-      -0.06,
-      0.07,
-    );
+    // Crash jolt spring-damper.
+    if (dt > 0) {
+      const jk = 130;
+      const jd = 14;
+      this.joltPitchVel += (-jk * this.joltPitch - jd * this.joltPitchVel) * dt;
+      this.joltPitch += this.joltPitchVel * dt;
+      this.joltRollVel += (-jk * this.joltRoll - jd * this.joltRollVel) * dt;
+      this.joltRoll += this.joltRollVel * dt;
+      this.joltPitch = clamp(this.joltPitch, -0.16, 0.16);
+      this.joltRoll = clamp(this.joltRoll, -0.16, 0.16);
+    }
+
+    this.bodyPivot.rotation.x = this.bodyPitch + this.joltPitch;
+    this.bodyPivot.rotation.z = this.bodyRoll + this.joltRoll;
+
+    const restY = avgGround + RIDE_HEIGHT - STATIC_SAG;
+    const heaveTarget = clamp((this.pos.y - restY) * 0.5, -0.055, 0.055);
     this.bodyHeave += (heaveTarget - this.bodyHeave) * k;
-    this.bodyPivot.position.y = -this.bodyHeave;
+    this.bodyPivot.position.y = this.bodyHeave;
 
     /* Lights + flames. */
     const braking =
@@ -1019,17 +1390,21 @@ export class Car {
     this.brakeMat.emissiveIntensity = braking ? 3.6 : 0.55;
     this.reverseMat.emissiveIntensity = this.gear === -1 ? 2.2 : 0;
 
-    for (let i = 0; i < this.flames.length; i++) {
-      const flame = this.flames[i];
-      flame.visible = this.boosting;
-      if (this.boosting) {
-        const flicker =
-          0.85 +
-          0.3 * Math.sin(this.time * 47 + i * 2.4) +
-          0.12 * Math.sin(this.time * 91 + i * 1.3);
-        flame.scale.set(1, 1, clamp(flicker, 0.6, 1.4));
-      }
+    const brakeLevel = braking ? 1 : 0;
+    if (this.model && brakeLevel !== this.lastBrakeLevel) {
+      this.model.setBrakes(brakeLevel);
+      this.lastBrakeLevel = brakeLevel;
     }
+    const reversing = this.gear === -1;
+    if (this.model && reversing !== this.lastReverse) {
+      this.model.setReverse(reversing);
+      this.lastReverse = reversing;
+    }
+    if (this.model && this.boosting !== this.lastBoostGlow) {
+      this.model.setBoost(this.boosting);
+      this.lastBoostGlow = this.boosting;
+    }
+
   }
 
   /* ---------------------------------------------------------------- */
@@ -1066,7 +1441,7 @@ export class Car {
     this.skidMesh.renderOrder = 1;
     this.scene.add(this.skidMesh);
 
-    /* Smoke + dust point pools. */
+    /* Smoke, dust, sparks, debris: pooled point systems. */
     this.smokePoints = this.makePoints(this.smokeData, 0x9c9c9c);
     this.smokePos = this.smokePoints.geometry.getAttribute('position') as THREE.BufferAttribute;
     this.smokeSize = this.smokePoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
@@ -1075,6 +1450,14 @@ export class Car {
     this.dustPos = this.dustPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
     this.dustSize = this.dustPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
     this.dustAlpha = this.dustPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
+    this.sparkPoints = this.makePoints(this.sparkData, 0xffb347, true);
+    this.sparkPos = this.sparkPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    this.sparkSize = this.sparkPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
+    this.sparkAlpha = this.sparkPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
+    this.debrisPoints = this.makePoints(this.debrisData, 0x6e7278);
+    this.debrisPos = this.debrisPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    this.debrisSize = this.debrisPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
+    this.debrisAlpha = this.debrisPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
   }
 
   private makeParticleData(): ParticleData {
@@ -1089,7 +1472,7 @@ export class Car {
     };
   }
 
-  private makePoints(data: ParticleData, color: number): THREE.Points {
+  private makePoints(data: ParticleData, color: number, additive = false): THREE.Points {
     const geo = new THREE.BufferGeometry();
     const pos = new THREE.BufferAttribute(data.pos, 3);
     const size = new THREE.BufferAttribute(data.size, 1);
@@ -1100,9 +1483,9 @@ export class Car {
     geo.setAttribute('position', pos);
     geo.setAttribute('aSize', size);
     geo.setAttribute('aAlpha', alpha);
-    const points = new THREE.Points(geo, makeParticleMaterial(color));
+    const points = new THREE.Points(geo, makeParticleMaterial(color, additive));
     points.frustumCulled = false;
-    points.renderOrder = 2;
+    points.renderOrder = additive ? 3 : 2;
     this.scene.add(points);
     return points;
   }
@@ -1127,8 +1510,8 @@ export class Car {
     if (dt > 0 && grounded && speed > 3) {
       const offroad = this.surface !== 'asphalt';
       const hardBrake = controls.brake > 0.75 && speed > 16;
-      const steering = Math.abs(controls.steer) > 0.06;
-      const sliding = this.slip > 0.3 && (steering || this.slip > 0.55);
+      const steering = Math.abs(controls.steer) > 0.1;
+      const sliding = this.slip > 0.26 && (steering || this.slip > 0.55);
       const slipping =
         sliding ||
         hardBrake ||
@@ -1144,16 +1527,15 @@ export class Car {
           this.smokeAccum += rate * dt;
           while (this.smokeAccum >= 1) {
             this.smokeAccum -= 1;
-            this.spawnParticle(this.smokeData, false);
+            this.spawnWheelParticle(this.smokeData, false);
           }
         }
       } else {
-        const rate =
-          clamp((speed - 4) * 1.5, 0, 46) + (slipping ? 18 : 0);
+        const rate = clamp((speed - 4) * 1.5, 0, 46) + (slipping ? 18 : 0);
         this.dustAccum += rate * dt;
         while (this.dustAccum >= 1) {
           this.dustAccum -= 1;
-          this.spawnParticle(this.dustData, true);
+          this.spawnWheelParticle(this.dustData, true);
         }
       }
     }
@@ -1164,7 +1546,12 @@ export class Car {
       this.smokeSize,
       this.smokeAlpha,
       dt,
-      false,
+      2.2,
+      1.3,
+      0,
+      1.8,
+      0.42,
+      1.3,
     );
     this.integrateParticles(
       this.dustData,
@@ -1172,7 +1559,38 @@ export class Car {
       this.dustSize,
       this.dustAlpha,
       dt,
-      true,
+      1.5,
+      0.25,
+      0,
+      1.8,
+      0.38,
+      1.3,
+    );
+    this.integrateParticles(
+      this.sparkData,
+      this.sparkPos,
+      this.sparkSize,
+      this.sparkAlpha,
+      dt,
+      1.4,
+      0,
+      -13,
+      -0.65,
+      1.0,
+      0.85,
+    );
+    this.integrateParticles(
+      this.debrisData,
+      this.debrisPos,
+      this.debrisSize,
+      this.debrisAlpha,
+      dt,
+      0.5,
+      0,
+      -9.8,
+      -0.25,
+      0.95,
+      0.6,
     );
   }
 
@@ -1236,7 +1654,7 @@ export class Car {
     }
   }
 
-  private spawnParticle(d: ParticleData, dust: boolean): void {
+  private spawnWheelParticle(d: ParticleData, dust: boolean): void {
     const cursor = dust ? this.dustCursor : this.smokeCursor;
     const wi = this.rand() < 0.5 ? 2 : 3;
     const w = this.wheelWorld[wi];
@@ -1255,9 +1673,90 @@ export class Car {
       ? 0.26 + this.rand() * 0.32
       : 0.2 + this.rand() * 0.3;
     d.size[cursor] = d.baseSize[cursor];
-    d.alpha[cursor] = dust ? 0.34 : 0.36;
+    d.alpha[cursor] = dust ? 0.38 : 0.42;
     if (dust) this.dustCursor = (cursor + 1) % PARTICLE_MAX;
     else this.smokeCursor = (cursor + 1) % PARTICLE_MAX;
+  }
+
+  /** Emit sparks, debris and smoke at a crash point. Allocation-free. */
+  private spawnCrashBurst(
+    x: number,
+    y: number,
+    z: number,
+    intensity: number,
+    kind: ImpactKind,
+    nx: number,
+    nz: number,
+  ): void {
+    const sparks = Math.round(
+      (kind === 'pole' || kind === 'tree' ? 5 : 12) * (0.4 + intensity * 1.4),
+    );
+    const debris = Math.round(
+      (kind === 'tree' ? 18 : kind === 'traffic' ? 10 : 14) * (0.35 + intensity * 1.1),
+    );
+    const smoke = Math.round(5 + intensity * 12);
+
+    // Sparks (hot, fast, gravity).
+    for (let i = 0; i < sparks; i++) {
+      const c = this.sparkCursor;
+      const i3 = c * 3;
+      this.sparkData.pos[i3] = x + (this.rand() - 0.5) * 0.35;
+      this.sparkData.pos[i3 + 1] = y + (this.rand() - 0.5) * 0.35 + 0.1;
+      this.sparkData.pos[i3 + 2] = z + (this.rand() - 0.5) * 0.35;
+      const side = (this.rand() - 0.5) * 9;
+      this.sparkData.vel[i3] =
+        this.vel.x * 0.35 + nx * (1 + this.rand() * 5) + nz * side;
+      this.sparkData.vel[i3 + 1] = 1.2 + this.rand() * 5.5;
+      this.sparkData.vel[i3 + 2] =
+        this.vel.z * 0.35 + nz * (1 + this.rand() * 5) - nx * side;
+      const life = 0.22 + this.rand() * 0.42;
+      this.sparkData.life[c] = life;
+      this.sparkData.maxLife[c] = life;
+      this.sparkData.baseSize[c] = 0.1 + this.rand() * 0.18;
+      this.sparkData.size[c] = this.sparkData.baseSize[c];
+      this.sparkData.alpha[c] = 1;
+      this.sparkCursor = (c + 1) % PARTICLE_MAX;
+    }
+
+    // Debris / glass / dirt bits.
+    for (let i = 0; i < debris; i++) {
+      const c = this.debrisCursor;
+      const i3 = c * 3;
+      this.debrisData.pos[i3] = x + (this.rand() - 0.5) * 0.3;
+      this.debrisData.pos[i3 + 1] = y + (this.rand() - 0.5) * 0.3 + 0.15;
+      this.debrisData.pos[i3 + 2] = z + (this.rand() - 0.5) * 0.3;
+      this.debrisData.vel[i3] =
+        this.vel.x * 0.3 + nx * this.rand() * 4 + (this.rand() - 0.5) * 7;
+      this.debrisData.vel[i3 + 1] = 1 + this.rand() * 5;
+      this.debrisData.vel[i3 + 2] =
+        this.vel.z * 0.3 + nz * this.rand() * 4 + (this.rand() - 0.5) * 7;
+      const life = 0.5 + this.rand() * 0.9;
+      this.debrisData.life[c] = life;
+      this.debrisData.maxLife[c] = life;
+      this.debrisData.baseSize[c] = 0.12 + this.rand() * 0.2;
+      this.debrisData.size[c] = this.debrisData.baseSize[c];
+      this.debrisData.alpha[c] = 0.95;
+      this.debrisCursor = (c + 1) % PARTICLE_MAX;
+    }
+
+    // Smoke puff (uses the existing smoke pool).
+    for (let i = 0; i < smoke; i++) {
+      const c = this.smokeCursor;
+      const i3 = c * 3;
+      this.smokeData.pos[i3] = x + (this.rand() - 0.5) * 0.6;
+      this.smokeData.pos[i3 + 1] = y + this.rand() * 0.4;
+      this.smokeData.pos[i3 + 2] = z + (this.rand() - 0.5) * 0.6;
+      this.smokeData.vel[i3] = this.vel.x * 0.15 + (this.rand() - 0.5) * 2.4;
+      this.smokeData.vel[i3 + 1] = 0.4 + this.rand() * 1.3;
+      this.smokeData.vel[i3 + 2] = this.vel.z * 0.15 + (this.rand() - 0.5) * 2.4;
+      const life = 0.6 + this.rand() * 0.7;
+      this.smokeData.life[c] = life;
+      this.smokeData.maxLife[c] = life;
+      this.smokeData.baseSize[c] = 0.28 + this.rand() * 0.35;
+      this.smokeData.size[c] = this.smokeData.baseSize[c];
+      this.smokeData.alpha[c] = 0.42;
+      this.smokeCursor = (c + 1) % PARTICLE_MAX;
+    }
   }
 
   private integrateParticles(
@@ -1266,11 +1765,18 @@ export class Car {
     sizeAttr: THREE.BufferAttribute,
     alphaAttr: THREE.BufferAttribute,
     dt: number,
-    dust: boolean,
+    dragRate: number,
+    rise: number,
+    gravity: number,
+    grow: number,
+    alphaScale: number,
+    fadePow: number,
   ): void {
+    if (dt <= 0) return;
     let any = false;
-    const drag = Math.exp(-(dust ? 1.5 : 2.2) * dt);
-    const rise = (dust ? 0.25 : 1.3) * dt;
+    const drag = Math.exp(-dragRate * dt);
+    const riseD = rise * dt;
+    const gravD = gravity * dt;
     for (let i = 0; i < PARTICLE_MAX; i++) {
       if (d.life[i] <= 0) continue;
       any = true;
@@ -1283,14 +1789,14 @@ export class Car {
       const t = clamp(d.life[i] / d.maxLife[i], 0, 1);
       const age = 1 - t;
       const i3 = i * 3;
-      d.vel[i3 + 1] += rise;
+      d.vel[i3 + 1] += riseD + gravD;
       d.vel[i3] *= drag;
       d.vel[i3 + 2] *= drag;
       d.pos[i3] += d.vel[i3] * dt;
       d.pos[i3 + 1] += d.vel[i3 + 1] * dt;
       d.pos[i3 + 2] += d.vel[i3 + 2] * dt;
-      d.size[i] = d.baseSize[i] * (1 + age * 1.8);
-      d.alpha[i] = Math.pow(t, 1.3) * (dust ? 0.38 : 0.42);
+      d.size[i] = d.baseSize[i] * Math.max(0.05, 1 + age * grow);
+      d.alpha[i] = Math.pow(t, fadePow) * alphaScale;
     }
     if (any) {
       posAttr.needsUpdate = true;
@@ -1305,23 +1811,31 @@ export class Car {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.scene.remove(this.group);
     this.scene.remove(this.skidMesh);
     this.scene.remove(this.smokePoints);
     this.scene.remove(this.dustPoints);
+    this.scene.remove(this.sparkPoints);
+    this.scene.remove(this.debrisPoints);
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        const mat = obj.material;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else mat.dispose();
+        if (!obj.userData.hdShared) obj.geometry.dispose();
+        disposeMaterial(obj.material);
       }
     });
     this.skidGeo.dispose();
-    (this.skidMesh.material as THREE.Material).dispose();
-    this.smokePoints.geometry.dispose();
-    (this.smokePoints.material as THREE.Material).dispose();
-    this.dustPoints.geometry.dispose();
-    (this.dustPoints.material as THREE.Material).dispose();
+    disposeMaterial(this.skidMesh.material as THREE.Material);
+    const pointSystems = [
+      this.smokePoints,
+      this.dustPoints,
+      this.sparkPoints,
+      this.debrisPoints,
+    ];
+    for (let i = 0; i < pointSystems.length; i++) {
+      pointSystems[i].geometry.dispose();
+      disposeMaterial(pointSystems[i].material as THREE.Material);
+    }
+    void this.roads;
   }
 }

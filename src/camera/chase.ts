@@ -2,86 +2,424 @@ import * as THREE from 'three';
 import type { WorldSampler } from '../core/types';
 import type { Car } from '../vehicle/car';
 
+/* ------------------------------------------------------------------ */
+/* Tuning                                                              */
+/* ------------------------------------------------------------------ */
+
+/** Base FOV bounds from GameSettings (degrees). */
+const MIN_BASE_FOV = 50;
+const MAX_BASE_FOV = 85;
+
+/** Reference speed for boom length, look-ahead and FOV kick (km/h). */
+const SPEED_REF = 250;
+
+const FOV_RATE = 4.2;
+
+/* Mode 0 — chase. */
+const CHASE_BACK = 6.9;
+const CHASE_BACK_SPEED = 1.5;
+const CHASE_HEIGHT = 2.5;
+const CHASE_HEIGHT_SPEED = 0.25;
+const CHASE_LOOK = 6.8;
+const CHASE_LOOK_SPEED = 8;
+const CHASE_FOV_KICK = 15;
+const CHASE_OMEGA = 10;
+const CHASE_CLEAR = 0.95;
+
+/* Mode 1 — far. */
+const FAR_BACK = 12.4;
+const FAR_BACK_SPEED = 2.2;
+const FAR_HEIGHT = 4.7;
+const FAR_HEIGHT_SPEED = 0.4;
+const FAR_LOOK = 9.5;
+const FAR_LOOK_SPEED = 8;
+const FAR_FOV_KICK = 11;
+const FAR_OMEGA = 7.5;
+const FAR_CLEAR = 1.15;
+
+/* Mode 2 — hood. */
+const HOOD_FORWARD = 1.0;
+const HOOD_UP = 0.72;
+const HOOD_LOOK_REACH = 24;
+const HOOD_LOOK_UP = 0.55;
+const HOOD_FOV_KICK = 18;
+const HOOD_CLEAR = 0.35;
+
+/* Follow / look springs. */
+const LOOK_OMEGA = 15;
+const SPRING_ZETA = 1.05;
+const SPRING_SUBSTEP = 1 / 90;
+const YAW_FOLLOW = 6.5;
+const LEAN_RATE = 6;
+const LEAN_ACCEL = 0.0017;
+const LEAN_HOOD = 0.0022;
+const LEAN_MAX = 0.05;
+
+/* Shake (subtle; all scaled by setShakeScale). */
+const SHAKE_DECAY = 6.5;
+const SHAKE_IMPACT_AMP = 0.13;
+const SHAKE_RUMBLE_AMP = 0.0045;
+const SHAKE_ROLL_IMPACT = 0.045;
+const SHAKE_ROLL_RUMBLE = 0.006;
+
+const clamp = (v: number, lo: number, hi: number): number =>
+  v < lo ? lo : v > hi ? hi : v;
+const finite = (v: number, fallback = 0): number =>
+  Number.isFinite(v) ? v : fallback;
+const wrapAngle = (a: number): number => {
+  if (a > Math.PI) return a - Math.PI * 2;
+  if (a < -Math.PI) return a + Math.PI * 2;
+  return a;
+};
+
 /**
  * Smooth chase / far / hood camera. Mode 0 = chase, 1 = far, 2 = hood.
- * The camera never clips under the terrain.
+ * Critically damped follow with velocity feed-forward (no steady-state lag),
+ * smoothed heading, speed/steer look-ahead, subtle roll lean and decay-only
+ * impact shake. The camera never clips under the terrain along its boom.
  */
 export class ChaseCamera {
   mode = 0;
 
-  private smoothPos = new THREE.Vector3();
+  private camPos = new THREE.Vector3();
+  private camVel = new THREE.Vector3();
+  private lookPos = new THREE.Vector3();
+  private lookVel = new THREE.Vector3();
   private desired = new THREE.Vector3();
-  private look = new THREE.Vector3();
-  private tmp = new THREE.Vector3();
+  private lookTarget = new THREE.Vector3();
+  private ff = new THREE.Vector3();
+  private normal = new THREE.Vector3();
+
+  private camYaw = 0;
   private fov = 62;
+  private baseFov = 62;
+  private shakeScale = 0.6;
+  private impact = 0;
+  private lean = 0;
+  private time = 0;
 
   constructor(
     private camera: THREE.PerspectiveCamera,
     private car: Car,
     private world: WorldSampler,
-  ) {}
+  ) {
+    this.baseFov = clamp(finite(camera.fov, 62), MIN_BASE_FOV, MAX_BASE_FOV);
+    this.fov = this.baseFov;
+    this.snap();
+  }
 
+  /** Cycle chase -> far -> hood. The new angle is placed immediately. */
   toggle(): void {
     this.mode = (this.mode + 1) % 3;
+    this.snap();
+  }
+
+  /** Base (speed-independent) camera FOV in degrees, 50..85. */
+  setBaseFov(fov: number): void {
+    const base = clamp(finite(fov, this.baseFov), MIN_BASE_FOV, MAX_BASE_FOV);
+    const delta = base - this.baseFov;
+    this.baseFov = base;
+    if (Math.abs(delta) < 1e-4) return;
+    this.fov = clamp(this.fov + delta, 40, 108);
+    if (Math.abs(this.camera.fov - this.fov) > 1e-3) {
+      this.camera.fov = this.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /** Camera shake multiplier 0..1 (from settings; 0 disables all shake). */
+  setShakeScale(scale: number): void {
+    this.shakeScale = clamp(finite(scale, this.shakeScale), 0, 1);
+  }
+
+  /** Add a decaying impact kick (0..1 crash intensity). Subtle. */
+  shake(strength: number): void {
+    const s = clamp(finite(strength, 0), 0, 1.5);
+    if (s <= 0) return;
+    this.impact = Math.min(1.5, Math.max(this.impact, s) + s * 0.2);
   }
 
   /** Place the camera immediately behind the car (after spawn / reset). */
   snap(): void {
     const t = this.car.telemetry;
-    this.desired.copy(t.position).addScaledVector(t.forward, -8);
-    this.desired.y += 3.2;
-    this.smoothPos.copy(this.desired);
-    this.camera.position.copy(this.desired);
-    this.look.copy(t.position).addScaledVector(t.forward, 6);
-    this.look.y += 1.4;
-    this.camera.lookAt(this.look);
-    this.fov = 62;
-    this.camera.fov = 62;
-    this.camera.updateProjectionMatrix();
+    const px = finite(t.position.x);
+    const py = finite(t.position.y);
+    const pz = finite(t.position.z);
+    const yaw = Math.atan2(finite(t.forward.x), finite(t.forward.z));
+    this.camYaw = yaw;
+    this.impact = 0;
+    this.lean = 0;
+
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const vx = finite(t.velocity.x);
+    const vz = finite(t.velocity.z);
+    this.ff.set(vx, 0, vz);
+
+    const sp = clamp(finite(t.speedKph, 0) / SPEED_REF, 0, 1.2);
+    if (this.mode === 2) {
+      this.rigHood(px, py, pz, fx, fz, vx, vz, clamp(finite(this.car.getSteerAngle(), 0), -0.8, 0.8));
+      this.camPos.copy(this.desired);
+      const gy = this.world.heightAt(this.camPos.x, this.camPos.z);
+      if (Number.isFinite(gy) && this.camPos.y < gy + HOOD_CLEAR) {
+        this.camPos.y = gy + HOOD_CLEAR;
+      }
+    } else {
+      const far = this.mode === 1;
+      this.rigChase(far, sp, px, py, pz, yaw, fx, fz, vx, vz, clamp(finite(this.car.getSteerAngle(), 0), -0.8, 0.8));
+      this.clearBoom(px, py + 1.3, pz, this.desired, far ? FAR_CLEAR : CHASE_CLEAR);
+      this.camPos.copy(this.desired);
+    }
+    this.lookPos.copy(this.lookTarget);
+    this.camVel.copy(this.ff);
+    this.lookVel.copy(this.ff);
+    this.fov = this.targetFov(finite(t.speedKph, 0), !!t.boosting);
+    this.applyCamera(false);
   }
 
   update(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    const step = Math.min(dt, 0.05);
     const t = this.car.telemetry;
-    const speed = Math.min(Math.abs(t.speedKph) / 240, 1);
-
-    if (this.mode === 2) {
-      this.camera.position.copy(t.position).addScaledVector(t.forward, 0.4);
-      this.camera.position.y += 1.15;
-      this.tmp.copy(t.position).addScaledVector(t.forward, 20);
-      this.tmp.y += 1.1;
-      this.camera.lookAt(this.tmp);
-    } else {
-      const back = this.mode === 0 ? 7.4 + speed * 2.4 : 13.5 + speed * 2;
-      const height = this.mode === 0 ? 3.1 : 5.6;
-
-      this.desired.copy(t.position).addScaledVector(t.forward, -back);
-      this.desired.y += height;
-      const ground = this.world.heightAt(this.desired.x, this.desired.z) + 1.2;
-      if (this.desired.y < ground) this.desired.y = ground;
-
-      const k = 1 - Math.exp(-7.5 * dt);
-      this.smoothPos.lerp(this.desired, k);
-
-      const ground2 = this.world.heightAt(this.smoothPos.x, this.smoothPos.z) + 0.8;
-      if (this.smoothPos.y < ground2) this.smoothPos.y = ground2;
-
-      this.camera.position.copy(this.smoothPos);
-
-      this.look.copy(t.position).addScaledVector(t.forward, 6 + speed * 7);
-      this.look.y += 1.4;
-      this.camera.lookAt(this.look);
-
-      // Subtle speed shake.
-      const shake = speed * speed * 0.05;
-      if (shake > 0.002) {
-        this.camera.position.x += (Math.random() - 0.5) * shake;
-        this.camera.position.y += (Math.random() - 0.5) * shake;
-      }
+    const px = t.position.x;
+    const py = t.position.y;
+    const pz = t.position.z;
+    const fwd = t.forward;
+    if (
+      !Number.isFinite(px) ||
+      !Number.isFinite(py) ||
+      !Number.isFinite(pz) ||
+      !Number.isFinite(fwd.x) ||
+      !Number.isFinite(fwd.z)
+    ) {
+      return;
+    }
+    if (
+      !Number.isFinite(
+        this.camPos.x + this.camPos.y + this.camPos.z +
+        this.camVel.x + this.camVel.y + this.camVel.z +
+        this.lookPos.x + this.lookPos.y + this.lookPos.z +
+        this.lookVel.x + this.lookVel.y + this.lookVel.z +
+        this.camYaw + this.fov,
+      )
+    ) {
+      this.snap();
+      return;
     }
 
-    const targetFov = 62 + speed * 15;
-    this.fov += (targetFov - this.fov) * Math.min(1, dt * 3);
-    this.camera.fov = this.fov;
-    this.camera.updateProjectionMatrix();
+    const yaw = Math.atan2(fwd.x, fwd.z);
+    const speedKph = Math.max(0, finite(t.speedKph));
+    const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
+    const vx = finite(t.velocity.x);
+    const vz = finite(t.velocity.z);
+    const steer = clamp(finite(this.car.getSteerAngle()), -0.8, 0.8);
+    const yawRate = clamp(finite(this.car.getYawRate()), -6, 6);
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    this.time += step;
+
+    /* Smoothed camera heading (trails the car slightly in corners/drifts). */
+    const dYaw = wrapAngle(yaw - this.camYaw);
+    this.camYaw = wrapAngle(this.camYaw + dYaw * (1 - Math.exp(-YAW_FOLLOW * step)));
+
+    this.ff.set(vx, 0, vz);
+
+    if (this.mode === 2) {
+      /* Hood: rigid mount, slope-aware look, direct placement. */
+      this.rigHood(px, py, pz, fx, fz, vx, vz, steer);
+      this.camPos.copy(this.desired);
+      const gy = this.world.heightAt(this.camPos.x, this.camPos.z);
+      if (Number.isFinite(gy) && this.camPos.y < gy + HOOD_CLEAR) {
+        this.camPos.y = gy + HOOD_CLEAR;
+      }
+      this.lookPos.copy(this.lookTarget);
+      this.camVel.copy(this.ff);
+      this.lookVel.copy(this.ff);
+    } else {
+      const far = this.mode === 1;
+      this.rigChase(far, sp, px, py, pz, yaw, fx, fz, vx, vz, steer);
+      this.clearBoom(px, py + 1.3, pz, this.desired, far ? FAR_CLEAR : CHASE_CLEAR);
+
+      /* Critically damped spring with horizontal velocity feed-forward. */
+      const omega = far ? FAR_OMEGA : CHASE_OMEGA;
+      const k = omega * omega;
+      const d = 2 * SPRING_ZETA * omega;
+      const sub = Math.max(1, Math.ceil(step / SPRING_SUBSTEP));
+      const h = step / sub;
+      const lookK = LOOK_OMEGA * LOOK_OMEGA;
+      const lookD = 2 * SPRING_ZETA * LOOK_OMEGA;
+      for (let i = 0; i < sub; i++) {
+        let ax = (this.desired.x - this.camPos.x) * k - (this.camVel.x - vx) * d;
+        let ay = (this.desired.y - this.camPos.y) * k - this.camVel.y * d;
+        let az = (this.desired.z - this.camPos.z) * k - (this.camVel.z - vz) * d;
+        this.camVel.x += ax * h;
+        this.camVel.y += ay * h;
+        this.camVel.z += az * h;
+        this.camPos.x += this.camVel.x * h;
+        this.camPos.y += this.camVel.y * h;
+        this.camPos.z += this.camVel.z * h;
+
+        ax = (this.lookTarget.x - this.lookPos.x) * lookK - (this.lookVel.x - vx) * lookD;
+        ay = (this.lookTarget.y - this.lookPos.y) * lookK - this.lookVel.y * lookD;
+        az = (this.lookTarget.z - this.lookPos.z) * lookK - (this.lookVel.z - vz) * lookD;
+        this.lookVel.x += ax * h;
+        this.lookVel.y += ay * h;
+        this.lookVel.z += az * h;
+        this.lookPos.x += this.lookVel.x * h;
+        this.lookPos.y += this.lookVel.y * h;
+        this.lookPos.z += this.lookVel.z * h;
+      }
+
+      /* Hard safety: never sit below terrain or lose the line of sight. */
+      const beforeY = this.camPos.y;
+      this.clearBoom(px, py + 1.3, pz, this.camPos, 0.55);
+      if (this.camPos.y > beforeY && this.camVel.y < 0) this.camVel.y = 0;
+    }
+
+    /* Lean (roll) and shake state. */
+    const latAccel = clamp(yawRate * (vx * fx + vz * fz), -18, 18);
+    const leanGain = this.mode === 2 ? LEAN_HOOD : LEAN_ACCEL;
+    const leanTarget = clamp(-latAccel * leanGain, -LEAN_MAX, LEAN_MAX);
+    this.lean += (leanTarget - this.lean) * (1 - Math.exp(-LEAN_RATE * step));
+    this.impact *= Math.exp(-SHAKE_DECAY * step);
+    if (this.impact < 0.001) this.impact = 0;
+
+    /* FOV: speed kick on top of the base FOV, eased (settings-safe). */
+    const target = this.targetFov(speedKph, !!t.boosting);
+    this.fov += (target - this.fov) * (1 - Math.exp(-FOV_RATE * step));
+    this.applyCamera(true);
+  }
+
+  /* ---------------------------------------------------------------- */
+
+  private targetFov(speedKph: number, boosting: boolean): number {
+    const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
+    const kick =
+      this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
+    const boostKick = boosting && this.mode !== 2 ? 2.5 : 0;
+    return clamp(this.baseFov + sp * kick + boostKick, 40, 108);
+  }
+
+  private rigChase(
+    far: boolean,
+    sp: number,
+    px: number,
+    py: number,
+    pz: number,
+    yaw: number,
+    fx: number,
+    fz: number,
+    vx: number,
+    vz: number,
+    steer: number,
+  ): void {
+    const back = (far ? FAR_BACK : CHASE_BACK) + sp * (far ? FAR_BACK_SPEED : CHASE_BACK_SPEED);
+    const height = (far ? FAR_HEIGHT : CHASE_HEIGHT) + sp * (far ? FAR_HEIGHT_SPEED : CHASE_HEIGHT_SPEED);
+    const sy = Math.sin(this.camYaw);
+    const cy = Math.cos(this.camYaw);
+    this.desired.set(px - sy * back, py + height, pz - cy * back);
+
+    /* Look ahead along heading + travel; lean toward steering. */
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const vF = vx * fx + vz * fz;
+    const vSide = vx * rx + vz * rz;
+    const reach = (far ? FAR_LOOK : CHASE_LOOK) + sp * (far ? FAR_LOOK_SPEED : CHASE_LOOK_SPEED);
+    const ahead = reach + clamp(vF, 0, 75) * 0.08;
+    const shift = clamp(
+      vSide * 0.12 - steer * (2.4 + sp * 1.2),
+      -4.5,
+      4.5,
+    );
+    this.lookTarget.set(
+      px + fx * ahead + rx * shift,
+      py + (far ? 1.15 : 1.1),
+      pz + fz * ahead + rz * shift,
+    );
+  }
+
+  private rigHood(
+    px: number,
+    py: number,
+    pz: number,
+    fx: number,
+    fz: number,
+    vx: number,
+    vz: number,
+    steer: number,
+  ): void {
+    const yaw = Math.atan2(fx, fz);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    this.desired.set(
+      px + fx * HOOD_FORWARD,
+      py + HOOD_UP,
+      pz + fz * HOOD_FORWARD,
+    );
+
+    const n = this.world.normalAt(px, pz, this.normal);
+    const ny = Math.abs(n.y) > 0.05 ? n.y : 1;
+    const slope = clamp(-(n.x * fx + n.z * fz) / ny, -0.4, 0.4);
+    const reach = HOOD_LOOK_REACH;
+    const shift = clamp(-steer * (3.0 + 0.6) + (vx * rx + vz * rz) * 0.06, -4, 4);
+    this.lookTarget.set(
+      px + fx * reach + rx * shift,
+      py + HOOD_LOOK_UP + slope * reach,
+      pz + fz * reach + rz * shift,
+    );
+  }
+
+  /** Lift `to.y` so the segment from the car eye to it clears the terrain. */
+  private clearBoom(
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    to: THREE.Vector3,
+    margin: number,
+  ): void {
+    const dx = to.x - fromX;
+    const dz = to.z - fromZ;
+    for (let i = 1; i <= 4; i++) {
+      const t = i * 0.25;
+      const x = fromX + dx * t;
+      const z = fromZ + dz * t;
+      const h = this.world.heightAt(x, z);
+      if (!Number.isFinite(h)) continue;
+      const needY = fromY + (h + margin - fromY) / t;
+      if (to.y < needY) to.y = needY;
+    }
+  }
+
+  /** Final placement + orientation, lean, shake and FOV write. */
+  private applyCamera(addShake: boolean): void {
+    const cam = this.camera;
+    cam.up.set(0, 1, 0);
+    cam.position.copy(this.camPos);
+    cam.lookAt(this.lookPos);
+
+    let roll = this.lean;
+    if (addShake && this.shakeScale > 0.001) {
+      const speedKph = Math.max(0, finite(this.car.telemetry.speedKph));
+      const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
+      const rumble = sp * sp * this.shakeScale;
+      const kick = this.impact * this.shakeScale;
+      const amp = kick * SHAKE_IMPACT_AMP + rumble * SHAKE_RUMBLE_AMP;
+      const t = this.time;
+      if (amp > 0.00005) {
+        const ox = (Math.sin(t * 57.3) + 0.55 * Math.sin(t * 91.7 + 1.1)) * amp * 0.7;
+        const oy = (Math.sin(t * 63.1 + 0.6) + 0.55 * Math.sin(t * 103.3 + 2.3)) * amp;
+        cam.translateX(ox);
+        cam.translateY(oy);
+      }
+      roll +=
+        kick * SHAKE_ROLL_IMPACT * Math.sin(t * 47.9 + 0.9) +
+        rumble * SHAKE_ROLL_RUMBLE * Math.sin(t * 71.3 + 2.1);
+    }
+    if (Math.abs(roll) > 1e-5) cam.rotateZ(roll);
+
+    if (Math.abs(cam.fov - this.fov) > 0.005) {
+      cam.fov = this.fov;
+      cam.updateProjectionMatrix();
+    }
   }
 }

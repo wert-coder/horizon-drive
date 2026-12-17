@@ -1,8 +1,70 @@
 # QA log
 
 Automated headless runs (Chromium, WebGL via ANGLE/Metal, 1440×900) plus manual
-review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`) and
-`scripts/qa-sprint.mjs` (`npm run qa:sprint`) against `npm run preview`.
+review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
+`scripts/qa-sprint.mjs` (`npm run qa:sprint`), `scripts/qa-aaa.mjs`
+(`npm run qa:aaa`) and `scripts/qa-visual.mjs` (`npm run qa:visual`) against
+`npm run preview`.
+
+## Wave 3 verification — pass (v0.2 AAA overhaul)
+
+| Check | Result |
+|---|---|
+| Typecheck (`npm run check`) | pass |
+| Production build | pass, ~845 kB JS / ~233 kB gzip, ~54 kB CSS |
+| Smoke loop (`npm run qa`) | pass, 0 console errors/warnings |
+| Sprint loop (`npm run qa:sprint`) | pass, 0 console errors/warnings |
+| Acceptance (`npm run qa:aaa`) | 9/9 checks, 0 console issues |
+| Visual set (`npm run qa:visual`) | 16 screenshots, 0 console issues |
+| FPS | 33–48 fps headless at 1440×900 high quality |
+
+### Acceptance checks (`qa:aaa`)
+
+| Check | Result |
+|---|---|
+| `car.glb` served | 200, 1,233,244 bytes |
+| Title actions | ≥ 3 visible |
+| GLB attached | `carModel: true` |
+| W accelerates forward | 6.2 m in 1.4 s |
+| A steers left | 0.93 m left of heading |
+| Crash stops the car | 36 → 0.1 km/h at highway guardrail |
+| Crash deals damage | 3% on the chassis meter |
+| No post-crash rebound | 0.1 km/h after impact |
+| Horizon Sprint starts | running, 10 gates |
+
+Earlier crash probes: off-road obstacle 71 → 0.4 km/h; boosted guardrail run
+at 107 km/h stopped dead on the rail.
+
+### Hero car (Blender) and camera
+
+| Check | Result |
+|---|---|
+| Blender build | live Blender app, `tools/blender/build_car.py` + `car_lib.py` |
+| GLB contract | nodes `Body`, `Wheel_FL/FR/RL/RR`; 17 materials incl. `Paint`, `Glass`, `BoostGlow`; clearcoat + emissive strength extensions |
+| Materials | paint roughness ≥ 0.28, clearcoat ≤ 0.82, env 1.15; glass roughness 0.10; emission tuned for brake/reverse/boost/headlights |
+| IBL | procedural PMREM studio-sky environment; intensity follows time of day |
+| Camera | chase / far / hood modes, springs with velocity feed-forward, lean, FOV kick, impact shake; title orbit on menu; hood/shake/FOV wired to settings |
+| Traffic | 10 GLB coupes with per-index paint; collisions verified (no bounce), yield and recover |
+
+### Crashes, HUD, audio
+
+| Check | Result |
+|---|---|
+| Impact FX | `car.onCrash` → camera shake + HUD crash banner + audio crash once per hit |
+| Damage | accumulates on chassis meter, wears paint via `setDamage` |
+| UI | title, settings, HUD, sprint overlay, finish card, crash banner render cleanly; focus trap and responsive CSS |
+| Audio | mocked WebAudio graph: engine/wind/skid/rumble/boost, crash, gate, finish, UI ticks, pause bus |
+
+### Roads and terrain (world-core harness + browser pass)
+
+| Check | Result |
+|---|---|
+| Asphalt vs rendered terrain | 0/206,820 below, min clearance +0.052 m |
+| Drive height vs drawn asphalt | max 0.013 m |
+| Connector vs loop asphalt | 0 pokes, min +0.005 m |
+| Grades | highway 5.5%, mountain 9.0%, town 7.5%, connectors 4.0–8.0% |
+| Network | 7 splines (14/10/9/10/10/10/10 m), 15 road meshes, 66,714 tris |
+| Visual pass | highway 4-lane dashes, rural dashed centre, mountain double yellow, town concrete curbs + dropped-curb mouths, gravel shoulders, clean junctions; no pokes day/dusk/night, chase/far/hood |
 
 ## Wave 2 verification — pass (v0.1.0)
 
@@ -61,11 +123,20 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`) and
 ## Visual review
 
 - Screenshots in `docs/screenshots/`: title, sprint, sprint finish, town,
-  driving, sunset, night, settings.
-- Night readability came from raising moon directional + night hemisphere
-  intensity; sunset got twilight fill before moon takeover.
-- Headlight spotlights scale with night factor; daylight beams are subtle.
-- Terrain detail and cloud layers read cleanly through bloom and direct path.
+  driving, sunset, night, settings (all refreshed for Wave 3, 1440×900).
+- Title orbit shows the Blender coupe from behind with the highway sweeping
+  right; day/dusk/night reads cleanly with IBL, bloom and fog.
+- Paint reads deep crimson with a crisp highlight after the material pass;
+  glass canopy, carbon wing, quad exhausts, full-width tail bar, wheels and
+  calipers read clearly from chase, far and drift angles.
+- Night readability comes from moon directional + hemisphere fill plus boosted
+  headlight spotlights (intensity 11, 70 m); lane dashes and gravel shoulders
+  stay legible while driving.
+- Road textures: aggregate and tire-wear bands at 1024² with 16× anisotropy;
+  highway four-lane dashes, rural dashed centre, mountain double yellow, town
+  curbs — sharp through bloom and in the direct low-quality path.
+- HUD gauges sized down (`--hd-speedo` ≤ 210 px, `--hd-map` ≤ 210 px) so the
+  car and road stay the focus at 1440×900.
 
 ## Known gaps
 
@@ -73,12 +144,19 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`) and
 - Audio graph was verified against a mocked WebAudio context; listening test
   pending on real speakers.
 - Sprint beacon glows strongly within ~50 m of a gate at night.
-- Occasional ≤0.14 m asphalt pokes where road ribbons cross (visual only).
-- Mountain loop reaches ~9.8% grade.
+- Junction mouths can show a mild asphalt-tone seam where two road styles meet
+  (visual only; no height pokes).
+- Mountain loop reaches 9.0% grade.
+- Traffic is kinematic: one circle collider per car, no traffic↔traffic or
+  traffic↔prop collisions.
+- Whole-world instanced nature (trees/rocks) is not chunked, so it always
+  enters the main pass.
 
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
-2. `npm run qa` and `npm run qa:sprint` (need `playwright-core`; set
-   `CHROME_PATH` if no Chromium is found).
-3. Screenshots land in `qa-shots/` (gitignored).
+2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:visual`
+   (need `playwright-core`; set `CHROME_PATH` if no Chromium is found).
+3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
+   (all gitignored); the curated set lives in `docs/screenshots/`.
+4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

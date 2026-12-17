@@ -22,7 +22,8 @@ contracts, commits and docs.
 3. **Contracts are frozen.** Keep exported class names, constructor
    signatures and public members used by `main.ts`. Add members freely.
 4. **No new dependencies, no external assets, no network at runtime.**
-   Everything procedural.
+   Everything procedural, except the Blender-built hero car
+   (`public/models/car.glb`, source in `tools/blender/`).
 5. **Typecheck before handoff:** `npm run check` must pass.
 6. **Do not git commit.** The orchestrator commits.
 7. **Write your handoff** (`docs/handoffs/<agent>.md`): what you built, key

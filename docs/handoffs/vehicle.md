@@ -1,7 +1,9 @@
 # Handoff — vehicle
 
-Status: done (source complete; `npm run check` and `npm run build` green).
-Owned files: `src/vehicle/car.ts`, `src/vehicle/traffic.ts`, `docs/handoffs/vehicle.md`.
+Status: source complete. Latest verification is in **Wave 3** below
+(`npx tsc --noEmit` green; no browser/build run in that wave).
+Owned files: `src/vehicle/car.ts`, `src/vehicle/traffic.ts`,
+`src/camera/chase.ts`, `docs/handoffs/vehicle.md`.
 
 At the time of implementation `src/world/terrain.ts` and `src/world/roads.ts`
 were still stubs, so both systems were verified with a synthetic harness
@@ -339,3 +341,280 @@ the two owned vehicle files and this doc changed.
 - Headlight spotlights: `0xfff1d6`, 42 m night intensity, 85 m range, 0.46 rad
   cone, 0.75 penumbra, 1.35 decay, target `(±0.34, -0.9, 22)`. `setNight`
   scales intensity `2 + 46 * n` (2 in daylight).
+
+## Wave 3 — chase camera + GLB traffic overhaul
+
+Status: source complete; `npx tsc --noEmit` is green (full project and owned
+files) as of this wave. No commits, no build/preview/browser QA in this wave.
+The GLB asset (`public/models/car.glb`) is currently absent from the tree, so
+the real model path is verified by contract with a synthetic `CarModel`; the
+procedural fallback is the live path today.
+
+### `ChaseCamera` (`src/camera/chase.ts`) — rewritten
+
+- Kept `new ChaseCamera(camera, car, world)`, public `mode` (0 chase, 1 far,
+  2 hood), `toggle()`, `snap()`, `update(dt)`.
+- Added `setBaseFov(fov)`, `setShakeScale(scale)`, `shake(strength)`.
+- Smooth heading: `camYaw` chases the car yaw at `YAW_FOLLOW 6.5`/s with
+  ±π wrap; boom is placed behind `camYaw` so it trails slightly in corners.
+- Follow: critically damped springs (`SPRING_ZETA 1.05`, `CHASE_OMEGA 10`,
+  `FAR_OMEGA 7.5`) on camera position and look target, substepped at 90 Hz
+  max, with car horizontal velocity as feed-forward (no steady-state lag).
+  Hood mode is a rigid mount (no spring).
+- Boom rigs (base + speed fraction `sp = clamp(kph/250, 0, 1.2)`):
+  - chase: back `6.9 + 1.5·sp` m, height `2.5 + 0.25·sp` m, look reach
+    `6.8 + 8·sp` m, terrain margin `0.95` m.
+  - far: back `12.4 + 2.2·sp` m, height `4.7 + 0.4·sp` m, look reach
+    `9.5 + 8·sp` m, terrain margin `1.15` m.
+  - look target adds `clamp(vF,0,75)·0.08` along heading, lateral velocity
+    `vSide·0.12`, and steering look `-steer·(2.4 + sp·1.2)` (clamped ±4.5 m).
+- Hood: camera `1.0` m forward, `0.72` m above car origin (≈1.21 m above
+  ground), look `24` m ahead, `0.55` m up, slope term from `world.normalAt`
+  (`slope·24`), lateral shift `-steer·3.6 + vSide·0.06` (clamp ±4 m),
+  floor clearance `HOOD_CLEAR 0.35` m. Placed directly each frame.
+- Terrain clearance: `clearBoom()` samples 4 points along the boom from the
+  car eye (`py + 1.3`) and lifts the camera y so the line of sight clears
+  terrain by the mode margin. After the spring, a final `clearBoom(..., 0.55)`
+  lifts the camera and cancels downward spring velocity if it was raised,
+  which also prevents jitter from repeated corrections.
+- FOV: base from settings clamped `50..85` (initial value read from camera);
+  per-mode speed kick at 250 km/h (chase `+15°`, far `+11°`, hood `+18°`,
+  `sp` up to 1.2) plus `+2.5°` boost kick in chase/far; eased at `4.2`/s
+  toward target, output clamped `40..108`. `setBaseFov` shifts current FOV
+  by the base delta and applies the projection matrix immediately.
+- Lean: `latAccel = clamp(yawRate · forwardSpeed, ±18)`; roll target
+  `-latAccel · 0.0017` (hood `0.0022`), clamped ±0.05 rad, smoothed `6`/s.
+- Shake: deterministic (time-based sines, no `Math.random`). `shake(s)`
+  clamps 0..1.5, sets `impact = min(1.5, max(impact, s) + 0.2·s)`, decays
+  `exp(-6.5·dt)` (zeroed below 0.001). Camera-space offset amplitude
+  `kick·0.13 m + sp²·0.0045 m`; roll `kick·0.045 + sp²·0.006` rad, where
+  `kick = impact · shakeScale` and `rumble = sp² · shakeScale`. With
+  `shakeScale = 0` (settings `cameraShake = 0`) shake is fully disabled.
+- `snap()` places the rig immediately (incl. hood clearance), zeroes
+  impact/lean, seeds spring velocities with car velocity, snaps FOV to the
+  target. `toggle()` calls `snap()`.
+- Guards: non-finite/non-positive `dt` ignored, `dt` clamped to 0.05 s,
+  non-finite telemetry returns without moving, non-finite state re-snaps.
+  Hot path is allocation-free (reused scratch vectors only).
+
+### `TrafficSystem` (`src/vehicle/traffic.ts`) — rewritten
+
+- Kept `new TrafficSystem(scene, world, roads)`, `update(dt, playerPos)`,
+  `queryNear(x, z, radius, out)`, `dispose()`; `readonly group`.
+- `TRAFFIC_COUNT = 10` (was 12), same closed-loop preference, loop weights
+  (town 1.6 / highway 1.1 / mountain 1.0), ~90 m player-anchored phase and
+  open-spline bounce.
+- Visuals: each car starts with a procedural fallback (box body/cabin, 4
+  wheels, emissive headlights, per-car brake material) in a `fallback` group.
+  `tryInit` fires `upgradeVisuals()` asynchronously: `loadCarModel()` gives an
+  independent GLB instance, `paintForIndex(index)` assigns the shared
+  `CAR_PAINTS` palette, `setHeadlights(0.3)`, `setBrakes(brakeLit?1:0)`,
+  `setReverse(false)`, `setBoost(false)`, `setDamage(0)`. On attach the model
+  `root` is parented to the car group and the fallback is hidden. If loading
+  fails, every car keeps its fallback (no throw/log); fallback body colors use
+  the same `CAR_PAINTS` order so the swap keeps its color.
+- Brake/tail lights: fallback emissive `0.35` idle → `2.8` braking; GLB
+  `setBrakes(1/0)` only when the boolean state changes (cached in
+  `brakeLit`). Headlights stay on at `HEADLIGHT_LEVEL 0.3`. Wheel spin:
+  `speed / wheelRadius · dt`; fallback `0.33` m (fallback mesh `0.30`),
+  GLB radius inferred from `model.wheels[0].position.y` when in
+  `0.15..0.8` m.
+- AI speed control was reworked to actually stop instead of creeping
+  through obstacles:
+  - No `2 m/s` floor; speed may reach `0`.
+  - Player radar `PLAYER_RANGE = 42` m; for a player ahead within
+    `PLAYER_LATERAL 4.6` m, target speed is
+    `vAllow = sqrt(2 · PLANNING_DECEL · max(0, ahead - PLAYER_STOP_GAP))`
+    with `PLANNING_DECEL 8` (< `BRAKE 10`), `PLAYER_STOP_GAP 3.2` m.
+  - Hard no-penetration guard: if the player is genuinely in front
+    (`ahead > 0.6`) and within `PLAYER_HARD_LATERAL 2.2` m, forward travel
+    this step is capped at `max(0, ahead - PLAYER_HARD_GAP)` with
+    `PLAYER_HARD_GAP 3.0` m; speed is reduced to match the capped
+    displacement. The narrower lateral window avoids freezing traffic during
+    a close overtake (the player car's own collider resolves any contact).
+  - Same-direction traffic ahead (`|lateral| < 2.3`, `LOOK_AHEAD 25` m):
+    with `gap = ahead - TRAFFIC_FOLLOW_GAP` (`4.8` m), target speed is
+    `other.speed + min(1.2·gap, sqrt(2·PLANNING_DECEL·gap))`; if `gap <= 0`
+    target is `0`. Hard guard clamps travel to `ahead - TRAFFIC_HARD_GAP`
+    (`4.0` m) when `|lateral| < 1.7` m.
+    Adjacent-lane cars slow via the old `clamp((ahead - 4)/16, 0.12, 1)`.
+  - Lateral bias: player ahead `< 18` m → `±0.14·width` away; same-dir
+    `< 12` m → `±0.05·width`; oncoming `< 18` m → `±0.07·width`. Bias is
+    limited to `0.17·width` and never shifts below `2.5 m/s` (no strafing in
+    place).
+  - Yield after contact: within `CONTACT_RADIUS 2.75` m of the player the
+    car sets `bump = BUMP_TIME 1.1` s; while `bump > 0` target is capped at
+    `BUMP_SPEED 3.5` m/s and the brake lamps are lit. Keeps its lane, then
+    resumes cruise once clear.
+  - Collision response: collider `kind: 'traffic'` (was `'rock'`), radius
+    `1.35`, height `1.45`, `y` at ground, one reusable object per car
+    updated in `placeCar()`. `queryNear` appends colliders without clearing
+    `out`, dedupes with `out.includes(c)`, ignores non-finite queries, and is
+    a no-op after dispose.
+- Scene placement: arc-length interpolation over `RoadSpline.samples`
+  (binary search, closed wrap incl. last→first, open bounce), lane offset
+  `dir · width · 0.22 + bias`, y from `world.heightAt` (+0.02 visual),
+  finite self-heal for `s/speed/lane/x/z`, yaw from tangent, pitch from
+  height samples ±1.4 m (`atan2(hBehind-hAhead, 2.8)·0.7`, clamp ±0.25,
+  YXZ). All per-frame work is allocation-free.
+- Disposal: `dispose()` is idempotent. Removes the group, frees each car's
+  per-car brake material and GLB **materials only** (shared template
+  geometry is never disposed through a traffic instance), then frees the
+  owned fallback template geometries/materials once. A model that resolves
+  after dispose (or fails to attach) has its materials freed and is returned.
+  `update()` / `queryNear()` are no-ops after dispose.
+
+### `Car` (`src/vehicle/car.ts`) — verification + small fixes
+
+Verified the existing GLB/crash integration:
+- GLB body is re-parented from `model.root` into `bodyPivot` at
+  `bodyOffsetY = -(RIDE_HEIGHT - STATIC_SAG)`; wheel spin groups are
+  re-parented into `wheelSpins`/`wheelPivots`, with pivot x/z taken from the
+  GLB wheel centre and `visualWheelRadius` from its height.
+- GLB nodes are marked `userData.hdShared = true`; `dispose()` skips their
+  shared geometry while freeing per-instance materials and all fallback /
+  skid / particle resources.
+- `setPaint` / `setBrakes` / `setReverse` / `setHeadlights` / `setBoost` /
+  `setDamage` are driven from `updateVisuals`, `setNight`, `applyDamageVisual`
+  and `reset`; brake/reverse/boost calls are edge-cached.
+- `onCrash(intensity, kind)`, `telemetry.damage` (0..1, reset to 0), and
+  `reset(position, yaw)` (position clamp, grounding, zeroed dynamics, boost
+  refill, damage reset, particle/skid continuity reset, model material reset)
+  were exercised in the harness.
+
+Fixes in this wave:
+- `disposeModelInstanceMaterials()` added; async `loadModel()` now frees
+  per-instance GLB materials if the car was disposed before the load resolved.
+- Empty-box guard: `box.max.y || 1.2` replaced with `Number.isFinite(box.max.y)`.
+- `reset()` now clears `boostLocked` along with `boost = 1`.
+
+### Orchestrator wiring still needed in `src/main.ts`
+
+`main.ts` was intentionally not edited. To activate the new controls:
+- after `ChaseCamera` construction / settings load:
+  `chase.setBaseFov(settings.fov)` and `chase.setShakeScale(settings.cameraShake)`;
+  re-apply both when settings change.
+- `car.onCrash = (intensity) => chase.shake(intensity)` (optionally scale by
+  kind, e.g. lower for traffic/pole).
+- `chase.snap()` is already called on reset; keep `chase.toggle()` on camera
+  key.
+
+### Public API (additive; no signatures removed)
+
+`ChaseCamera`:
+- `constructor(camera: THREE.PerspectiveCamera, car: Car, world: WorldSampler)`
+- `mode: 0 | 1 | 2` (public field), `toggle(): void`, `snap(): void`,
+  `update(dt: number): void`
+- added `setBaseFov(fov: number): void`,
+  `setShakeScale(scale: number): void`, `shake(strength: number): void`
+
+`TrafficSystem`:
+- `readonly group: THREE.Group`
+- `constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery)`
+- `update(dt: number, playerPos: THREE.Vector3): void`
+- `queryNear(x, z, radius, out): Collider[]` (ColliderWorld-compatible)
+- `dispose(): void` (idempotent; not called by `main.ts` today)
+
+`Car` (unchanged signatures):
+- `constructor(scene, world, roads, colliders)`, `update(dt, controls)`,
+  `reset(position, yaw)`, `dispose()`, `readonly group`,
+  `readonly telemetry`
+- `onCrash: ((intensity: number, kind: ImpactKind) => void) | null`
+- `getSteerAngle(): number`, `getYawRate(): number`, `setNight(n): void`
+- `telemetry.damage?: number` (0..1 wear)
+
+### Key constants added in Wave 3
+
+| File | Constant | Value |
+|---|---|---|
+| `chase.ts` | `MIN_BASE_FOV` / `MAX_BASE_FOV` | `50` / `85` deg |
+| | `SPEED_REF` / `FOV_RATE` | `250` km/h / `4.2` s⁻¹ |
+| | chase back / height / look / kick / ω | `6.9` m / `2.5` m / `6.8` m / `+15°` / `10` |
+| | far back / height / look / kick / ω | `12.4` m / `4.7` m / `9.5` m / `+11°` / `7.5` |
+| | speed adders (chase; far) | back `+1.5; +2.2`, height `+0.25; +0.4`, look `+8; +8` at 250 km/h |
+| | `HOOD_FORWARD` / `HOOD_UP` / `HOOD_LOOK_REACH` / `HOOD_LOOK_UP` | `1.0` m / `0.72` m / `24` m / `0.55` m |
+| | `HOOD_FOV_KICK` / `CHASE_FOV_KICK` / `FAR_FOV_KICK` | `18°` / `15°` / `11°` |
+| | `LOOK_OMEGA` / `SPRING_ZETA` / `SPRING_SUBSTEP` | `15` / `1.05` / `1/90` s |
+| | `YAW_FOLLOW` / `LEAN_RATE` / `LEAN_ACCEL` / `LEAN_HOOD` / `LEAN_MAX` | `6.5` /s / `6` /s / `0.0017` / `0.0022` / `0.05` rad |
+| | `SHAKE_DECAY` / `SHAKE_IMPACT_AMP` / `SHAKE_RUMBLE_AMP` | `6.5` / `0.13` m / `0.0045` m |
+| | `SHAKE_ROLL_IMPACT` / `SHAKE_ROLL_RUMBLE` | `0.045` / `0.006` rad |
+| | clear margins (chase / far / hood) | `0.95` / `1.15` / `0.35` m |
+| `traffic.ts` | `TRAFFIC_COUNT` | `10` |
+| | `PLAYER_RANGE` / `LOOK_AHEAD` | `42` m / `25` m |
+| | `PLAYER_STOP_GAP` / `PLAYER_HARD_GAP` | `3.2` m / `3.0` m |
+| | `PLAYER_LATERAL` / `PLAYER_HARD_LATERAL` | `4.6` m / `2.2` m |
+| | `TRAFFIC_FOLLOW_GAP` / `TRAFFIC_HARD_GAP` / `TRAFFIC_HARD_LATERAL` | `4.8` m / `4.0` m / `1.7` m |
+| | `PLANNING_DECEL` / `ACCEL` / `BRAKE` | `8` / `4.5` / `10` m/s² |
+| | `TRAFFIC_COLLIDER_RADIUS` / `HEIGHT` / kind | `1.35` m / `1.45` m / `'traffic'` |
+| | `CONTACT_RADIUS` / `BUMP_TIME` / `BUMP_SPEED` | `2.75` m / `1.1` s / `3.5` m/s |
+| | `WHEEL_RADIUS` / `FALLBACK_WHEEL_RADIUS` | `0.33` m / `0.30` m |
+| | `HEADLIGHT_LEVEL` | `0.3` |
+
+### Verification (synthetic Node harness, 60 fps; no browser QA)
+
+`npx tsc --noEmit`: green for the whole project (owned files included). The
+earlier baseline errors in `src/main.ts` (`PropSystem`) and
+`src/world/terrain.ts` (`bedCarve`) were fixed by their owners while this
+wave ran; re-run after any further merges.
+
+Harness results (all pass):
+- Traffic init: 10 cars, first collider `kind = 'traffic'`; failed GLB fetch
+  leaves all cars with `model = null` and visible fallback.
+- 20 s drive (boost, handbrake, steering; 3 camera modes toggled; base FOV
+  and shake changed): no NaN in car, traffic or camera; camera never below
+  terrain −0.3 m; max car speed 232.7 km/h; traffic circle gap stayed clear.
+- Rear-end yield (player held in contact behind car): target slowed to
+  `3.50 m/s` with brake lamps lit, min centre separation `2.66 m`; after
+  player dropped 400 m back, target resumed to `21.12 m/s`.
+- Stationary player directly ahead: traffic stopped at `0.00 m/s`, min centre
+  separation `3.03 m` (previously drove through).
+- Close overtake (player alongside at 3.0 m lateral): traffic kept moving at
+  `23.46 m/s` (the narrowed hard-guard window does not freeze overtakes).
+- Open spline connector: all 10 cars bounced and stayed finite.
+- Player accelerating into a stopped traffic car: 14 `'traffic'` crash
+  events, damage > 0, min collider gap `-0.000 m`, post-impact normal
+  velocity `-0.00`, speed `60.8 → 0.0 km/h`; no bounce.
+- Camera: chase is `7.37 m` behind car along heading; FOV `62 → 74.3` at
+  169 km/h; max per-frame camera step `0.782 m`, consecutive step-diff
+  `0.002 m`; far mode horizontal distance `13.42 m`; hood mode `1.00 m`
+  forward, `y` above ground; `setBaseFov(85)` gives ≥85° and NaN-safe;
+  `setBaseFov(50)`, `setShakeScale`, `shake` finite; terrain/LOS clearance
+  over 15 s per mode: minClear chase `2.84 m`, far `5.23 m`, hood `1.00 m`;
+  zero/NaN/huge dt guards leave camera finite.
+- Car reset: grounded, finite, `speedKph = 0`, `damage = 0`, `gear = 1`,
+  `boost = 1`, forward matches requested yaw.
+- Synthetic `CarModel` attach: body parent is `bodyPivot`, wheels parent to
+  `wheelSpins`, fallback hidden, `visualWheelRadius = 0.33`; GLB brake lights
+  switch on braking, night sets headlights, boost sets boost glow; dispose
+  frees GLB materials (5 in test) without disposing shared geometry (0);
+  traffic attach picks `paintForIndex(1)` (`0x0f2a4a`), wheels spin with
+  travel, dispose is idempotent and frees GLB materials without touching
+  shared geometry; update/query after dispose are no-ops.
+
+### Wave 3 known risks / follow-ups
+
+- `public/models/car.glb` is absent right now. Real GLB dimensions, wheel
+  radius, lamp placement and the hood camera height (`1.0` m forward,
+  `0.72` m above origin) need one visual pass once the asset lands. Traffic
+  gives up on GLB visuals after the first load failure (fallback stays).
+- Camera tuning was validated numerically, not visually: check chase lag,
+  lean sign/amount, hood framing and shake feel in-browser, and wire
+  `setBaseFov` / `setShakeScale` / `onCrash` in `main.ts`.
+- Traffic remains kinematic: one 1.35 m circle per car (4 m visual body), so
+  oblique overlaps remain possible; traffic↔traffic and traffic↔props are
+  AI-only. Yield is proximity-based, not impulse-based.
+- GLB traffic visuals add per-car cloned materials and up to 10 draw-call
+  groups; `loadCarModel()` clones are sequential (one await per car). Watch
+  load hitch once the GLB exists.
+- `queryNear` still scans all 10 cars per query (negligible at this count).
+- `chase.ts` uses 4 `heightAt` samples in chase/far plus 1 `normalAt` in
+  hood per frame; cheap on the current world.
+
+### Orchestrator integration note (2026-12-17)
+
+The gaps above are closed: `public/models/car.glb` now ships (1.23 MB, 17
+materials), traffic upgrades to it with per-index paint, and `main.ts` wires
+`setBaseFov`, `setShakeScale`, `chase.shake` and `car.onCrash`. Visual pass
+confirmed chase lag/size, far and hood framing, lean and crash shake in-browser.
+The only remaining traffic limitation is the intentional kinematic model
+(one circle collider per car, no traffic↔traffic/prop collisions).

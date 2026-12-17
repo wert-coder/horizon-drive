@@ -255,3 +255,161 @@ untouched in this wave. `npm run check` and `npm run build` pass.
   the foreground stays drivable after the sun drops.
 - `main.ts` `nightAmount` uses `1 - smoothstep(elevation, -0.18, 0.02)` so
   headlights ramp in through dusk instead of snapping on at sunset.
+
+## Wave 3 — world-dressing rebuild (props restored, sky contract verified)
+
+The previous `src/world/props.ts` was truncated at `// __PART3__` (helpers and
+canvas textures only, no `PropSystem` export), which broke `main.ts`. This wave
+restored the full system on top of the existing helper/texture layer and
+verified the `sky.ts` contract. Only `src/world/props.ts`, `src/world/sky.ts`
+and this handoff were touched.
+
+### Files changed
+
+- `src/world/props.ts` — completed `PropSystem` (~3.2k lines total), removed
+  the unused `makeConcreteTexture`, `valueNoise2` and unused constants.
+- `src/world/sky.ts` — verified all exports/behaviour; `dispose()` now also
+  clears `scene.fog`/`scene.background` when they are the sky's own objects
+  and disposes `sunLight` (shadow map) + `hemi`. No API or frame-path changes.
+- No commits, builds or browser runs in this wave; verification is
+  `npx tsc --noEmit` only.
+
+### API (current)
+
+```ts
+// sky.ts
+export interface EnvironmentState { night; golden; timeOfDay; sunElevation; focus }
+export const environmentState: EnvironmentState
+export type WorldTick = (dt, focus, env) => void
+export function registerWorldTick(tick): () => void
+export class SkySystem {
+  timeOfDay: number; sunLight: THREE.DirectionalLight;
+  setTime(hours); setDayLength(seconds); update(dt, playerPos); dispose();
+}
+
+// props.ts
+export class PropSystem implements ColliderWorld {
+  readonly group: THREE.Group; readonly stats: {...};
+  constructor(scene, world, roads);
+  queryNear(x, z, radius, out): Collider[];
+  dispose();
+}
+```
+
+`SkySystem.update`/`setTime` publish `environmentState` (including the smooth
+0..1 `night` factor and shared `focus`) before invoking every registered
+`worldTick`; `dt = 0` paused frames still tick so a `setTime` jump updates
+windows/lights immediately.
+
+### Construction order (deterministic, mulberry32 streams)
+
+`buildTown` (landmarks → buildings → streetlights → landmark meshes → shop
+signs) → `buildGuardrails` → `buildPowerLines` → `buildGantries` →
+`buildBillboards` → `buildTurbines` → `buildRadioMast` → `buildTrees` →
+`buildShrubs` → `buildRocks` → `buildRoadsidePosts` → `buildPoolLights`.
+
+Fixed infrastructure registers `buildingSpots` before nature runs, so trees,
+shrubs and rocks stay out of buildings, landmarks, power poles, billboards,
+turbines and the mast. Trees also reject roads (`width/2 + 8.5 m` and the
+`TOWN_CLEARANCE` corridor around the town spline) and steep slopes.
+
+### What was built
+
+- **Town** on the `town` spline (~2.4 km loop): 40–72 buildings placed on
+  three candidate slots per target, fronts 7–14 m behind the road edge,
+  grounded at the lowest footprint corner (slopes > 4 m skipped) and kept off
+  every other spline (connector junctions). Six facade palettes are
+  merged into **one mesh per palette** (UV-preserving shells, 4 outward wall
+  quads) plus a single merged vertex-coloured roof mesh — 7 draw calls for the
+  whole town stock. Emissive window maps fade from 0 → 1.35 at night.
+- **Landmarks** (alternating sides along the town spline): plaza with tiled
+  disc and border conformed vertex-by-vertex to `world.heightAt`, fountain with
+  basin grounded at the lowest rim height, water disc and four individually
+  grounded benches; town hall with steps, portico columns, clock tower, four
+  clock faces, pyramidal roof, flag pole and flag; church with gable roof,
+  spire, cross, buttresses and glowing night windows; gas station with shop,
+  canopy, columns, pumps, price board + support post, canopy downlights and
+  colliders; water tower with tapering legs, cross-braces fitted to the leg
+  taper, ladder, textured tank and cap.
+- **Shop signs** — merged quads from `makeShopAtlas` on every second building
+  (height ≥ 4.6 m), emissive 0 → 2.2 at night.
+- **Streetlights** — instanced poles + instanced emissive heads alternating
+  sides every ~31 m (`TOWN_LIGHT_SPACING`) at `halfW + 3.55 m`, plus four
+  around the plaza. All head positions feed the light pool.
+- **Nature** — 3 instanced tree variants (tall pine, short pine, broadleaf;
+  target 3400, max 36k attempts) with elevation-based density and tint; 1
+  instanced shrub mesh (target 900); 3 instanced distorted-rock variants
+  (target 540, occasional 1.6–3 m boulders). All cast/receive shadows except
+  shrubs.
+- **Roadside** — instanced white delineator posts + instanced emissive amber
+  reflectors every 32 m on both sides of every spline (reflectors double as
+  night accents). Guardrails, posts and streetlights skip a 10–12 m radius
+  around open connector endpoints so junction mouths stay open.
+- **Infrastructure** — instanced guardrail posts + rails every 6 m on both
+  sides of `highway` and `mountain` (lateral `halfW + 2.3 m`); one merged mesh
+  for power poles, crossarms, insulators and sagging 3-conductor spans along
+  `connector-origin`; three highway sign gantries (merged frame + atlas quads);
+  two unique billboard panels with planted frames; up to three wind turbines
+  (merged tower + rotating 3-blade rotor, tick-driven); one lattice radio mast
+  with two red beacons.
+- **Night lighting** — every emissive material is tracked as
+  `{ material, day, night }` and interpolated from `environmentState.night`:
+  sign atlas (0.04→0.55), shop signs (0→2.2), clock (0.12→0.85), church
+  windows (0.25→0.9), gas canopy (0.1→2.6), streetlight heads (0.1→3.2),
+  delineator reflectors (0.35→2.8), billboards (0→0.4). Six pooled
+  `PointLight`s (`POOL_LIGHT_COUNT = 6`, intensity 24, distance 26 m) are
+  assigned each tick to the nearest streetlight heads around the focus;
+  all are off when `night < 0.02`.
+- **Colliders** — 24 m spatial hash (records mirrored into every overlapped
+  cell, per-query stamp dedupe, reused `ColliderRec` objects). Buildings use a
+  chain of 1–4 circles (`0.62 × short side`, radius ≥ 1.5) along the long
+  axis (max 4) so wide facades cannot be driven through at their ends; the
+  full half-diagonal is reserved in `buildingSpots` so nature stays clear of
+  corners. Guardrails add overlapping r = 1.4 m circles every 6 m. Trees,
+  rocks, posts, streetlights, power poles, gantry legs, billboards, turbine
+  towers, mast, gas shop/columns/pumps, fountain and landmarks all register.
+
+### Rendering / disposal
+
+- Nature, posts, reflectors, guardrails, streetlight poles/heads are
+  `InstancedMesh`; static structures are merged with `mergeColored` (vertex
+  colours, UVs dropped) / `mergeIndexed` (facades, UVs kept) / `mergePlain`
+  (sign/clock/window quads). Approx. 45–55 draw calls total, independent of
+  building/tree count.
+- `PropSystem.dispose()` unregisters its sky tick, detaches the group,
+  disposes every geometry and material (including the unused facade palette
+  materials) and texture maps (`map`, `emissiveMap`, `normalMap`,
+  `roughnessMap`, `metalnessMap`), and clears the hash/arrays.
+- `SkySystem.dispose()` clears the tick-independent scene hooks and disposes
+  dome, shader, stars, Milky Way, sun shadow + hemi.
+
+### Verification
+
+- `npx tsc --noEmit` passes clean (strict, includes `main.ts` wiring against
+  `PropSystem(scene, terrain, roads)`).
+- Not runtime-tested in this wave (per task constraint: no build/preview/QA).
+  Visual tuning (pooled-light intensity, facade emissive strength, building
+  count vs. slope rejections, turbine/radio-mast placement) still needs a
+  browser pass.
+
+### Known risks / next checks
+
+- Whole-world instanced meshes (trees/rocks/guardrails) never cull; all
+  instances enter the main and shadow passes. Chunking into 4×4 regions is
+  the first perf lever if the frame budget is tight.
+- Building count can land below the target if many slots fail slope/overlap
+  checks (three candidate slots per target, no infinite retry).
+- Guardrails now collide; if the car feels pinched on narrow mountain
+  switchbacks, lower the rail collider radius (1.4 m) before removing it.
+- `makeSignAtlas` still contains `welcome`, `speed90`, `speed60` rects that no
+  builder currently places; wiring them onto roadside posts is a cheap
+  follow-up.
+- Pooled streetlights only light the six nearest heads to the focus; walking
+  far from the town spline leaves only emissive heads (no dynamic light).
+
+### Orchestrator integration note (2026-12-17)
+
+Browser pass complete: town, forests, guardrails, gantries, billboards,
+turbines and night lights all render cleanly at 1440×900 in day/dusk/night
+shots, with 0 console issues. Instanced nature is still unchunked (known
+perf lever); sign rects `welcome`/`speed90`/`speed60` remain unplaced.

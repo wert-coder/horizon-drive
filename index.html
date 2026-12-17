@@ -2,27 +2,62 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#05070c" />
-    <meta name="description" content="Horizon Drive — an open-world 3D driving experience in your browser." />
+    <meta name="color-scheme" content="dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Horizon Drive" />
+    <meta
+      name="description"
+      content="Horizon Drive — an open-world driving experience. Endless procedural roads, golden-hour light, drift, boost and timed sprints."
+    />
     <title>HORIZON DRIVE</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2305070c'/%3E%3Ccircle cx='32' cy='34' r='16' fill='%23ff6a3d'/%3E%3Crect x='8' y='42' width='48' height='4' rx='2' fill='%234dd8ff'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2305070c'/%3E%3Ccircle cx='32' cy='34' r='15' fill='%23ff6a3d'/%3E%3Cpath d='M8 46h48' stroke='%234dd8ff' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M20 24h24' stroke='%23f5f7fc' stroke-width='2' stroke-linecap='round' opacity='.7'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <canvas id="game"></canvas>
+    <canvas id="game" aria-label="Horizon Drive game view"></canvas>
     <div id="hud" class="hud" aria-hidden="true"></div>
     <div id="menu" class="menu"></div>
-    <div id="boot">
+
+    <div id="boot" role="status" aria-label="Loading Horizon Drive">
+      <div class="boot-bg" aria-hidden="true"></div>
       <div class="boot-inner">
-        <div class="boot-mark">HORIZON DRIVE</div>
-        <div class="boot-bar"><span></span></div>
-        <div class="boot-note">BUILDING WORLD…</div>
+        <div class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 120 120" focusable="false">
+            <defs>
+              <linearGradient id="bootSun" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ffc08a" />
+                <stop offset=".55" stop-color="#ff8a5c" />
+                <stop offset="1" stop-color="#ff5a2e" />
+              </linearGradient>
+              <linearGradient id="bootHorizon" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stop-color="#4dd8ff" stop-opacity="0" />
+                <stop offset=".5" stop-color="#4dd8ff" stop-opacity=".85" />
+                <stop offset="1" stop-color="#4dd8ff" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(245,247,252,.12)" stroke-width="1" />
+            <circle cx="60" cy="60" r="40" fill="none" stroke="rgba(245,247,252,.055)" stroke-width="1" />
+            <circle cx="60" cy="57" r="16" fill="url(#bootSun)" />
+            <path d="M14 74h92" stroke="url(#bootHorizon)" stroke-width="1.6" />
+            <path d="M36 86h48" stroke="url(#bootSun)" stroke-width="2.4" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="boot-word" aria-hidden="true">
+          <span>HORIZON</span><b>DRIVE</b>
+        </div>
+        <div class="boot-bar" aria-hidden="true"><span></span></div>
+        <div class="boot-note">PREPARING THE HORIZON</div>
       </div>
+      <div class="boot-foot" aria-hidden="true">V0.2 &middot; PROCEDURAL WORLD</div>
     </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

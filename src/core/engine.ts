@@ -46,7 +46,71 @@ export class Engine {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
+    this.scene.environment = this.buildEnvironment();
+    this.scene.environmentIntensity = 0.85;
+
     addEventListener('resize', () => this.resize());
+  }
+
+  /**
+   * Procedural studio-sky IBL: gradient dome plus warm sun, cool sky fill
+   * and a low rim panel. Without this, metallic paint and chrome read black.
+   */
+  private buildEnvironment(): THREE.Texture {
+    const env = new THREE.Scene();
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(60, 32, 16),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: {},
+        vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          varying vec3 vDir;
+          void main(){
+            float h = normalize(vDir).y;
+            vec3 zenith = vec3(0.20, 0.38, 0.72);
+            vec3 horizon = vec3(0.86, 0.90, 0.95);
+            vec3 ground = vec3(0.12, 0.11, 0.09);
+            vec3 col = mix(horizon, zenith, pow(smoothstep(0.0, 0.9, max(h, 0.0)), 0.7));
+            col = mix(ground, col, smoothstep(-0.18, 0.04, h));
+            gl_FragColor = vec4(col, 1.0);
+          }`,
+      }),
+    );
+    env.add(dome);
+
+    const panel = (color: number, w: number, h: number, pos: [number, number, number]) => {
+      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
+      mat.color.multiplyScalar(1);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      mesh.lookAt(0, 0, 0);
+      env.add(mesh);
+      return mat;
+    };
+    // Sun: hot warm disc for crisp clearcoat highlights.
+    const sun = panel(0xffffff, 9, 9, [26, 34, 22]);
+    sun.color.setRGB(14, 11.5, 8.5);
+    // Cool sky fill overhead-front.
+    const fill = panel(0xffffff, 34, 22, [-30, 26, 18]);
+    fill.color.setRGB(0.75, 0.92, 1.35);
+    // Warm low rim behind the car.
+    const rim = panel(0xffffff, 30, 9, [6, 9, -46]);
+    rim.color.setRGB(2.4, 1.75, 1.15);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const target = pmrem.fromScene(env, 0.035);
+    pmrem.dispose();
+    dome.geometry.dispose();
+    (dome.material as THREE.Material).dispose();
+    for (const m of [sun, fill, rim]) m.dispose();
+    return target.texture;
+  }
+
+  /** Scale image-based lighting for night / dusk (1 = bright day). */
+  setEnvironmentIntensity(value: number): void {
+    this.scene.environmentIntensity = Math.max(0, value);
   }
 
   onFrame(cb: (dt: number) => void): void {

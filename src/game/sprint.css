@@ -1,25 +1,34 @@
 /* Horizon Drive — Horizon Sprint overlay.
    Imported from src/game/sprint.ts so Vite bundles it with the app.
-   Every class is `sp-` prefixed and scoped to the overlay root that main.ts
-   appends to the body (#sprint: fixed, full-screen, above the HUD and below
-   the menus). The layer is purely informational, so it never takes input. */
+   Every class is `sp-` prefixed and scoped to #sprint (fixed, full-screen,
+   z-index 15: above the HUD, below the menus). The layer is purely
+   informational and never takes input. Shares the interface design language:
+   dark glass, sunset orange + cool cyan, mono micro-labels. */
 
 .sp-root {
   --sp-accent: #ff6a3d;
+  --sp-accent-soft: #ff9a6b;
   --sp-accent-2: #4dd8ff;
-  --sp-text: #f4f7ff;
-  --sp-muted: rgba(244, 247, 255, 0.58);
-  --sp-faint: rgba(244, 247, 255, 0.34);
-  --sp-font: 'SF Pro Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --sp-cyan-soft: #9eeaff;
+  --sp-text: #f5f7fc;
+  --sp-muted: rgba(245, 247, 252, 0.58);
+  --sp-faint: rgba(245, 247, 252, 0.34);
+  --sp-line: rgba(245, 247, 252, 0.1);
+  --sp-font: 'SF Pro Display', 'Helvetica Neue', 'Segoe UI', system-ui,
+    -apple-system, sans-serif;
+  --sp-mono: 'SF Mono', 'JetBrains Mono', 'Roboto Mono', ui-monospace,
+    'Cascadia Mono', monospace;
+  --sp-ease-out: cubic-bezier(0.16, 0.84, 0.32, 1);
 
   position: fixed;
   inset: 0;
-  z-index: 15; /* HUD is 10, menus are 20 */
+  z-index: 15;
   overflow: hidden;
   pointer-events: none;
   font-family: var(--sp-font);
   color: var(--sp-text);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -31,21 +40,21 @@
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   Running HUD — top-center glass panel
+   Running HUD — top-centre glass panel
    ══════════════════════════════════════════════════════════════════════════ */
 
 .sp-run {
   position: absolute;
-  top: clamp(14px, 2.2vh, 26px);
+  top: calc(clamp(14px, 2.2vh, 26px) + env(safe-area-inset-top, 0px));
   left: 50%;
-  width: min(340px, calc(100vw - 32px));
-  transform: translate(-50%, -14px) scale(0.97);
+  width: min(348px, calc(100vw - 32px));
+  transform: translate(-50%, -16px) scale(0.96);
   opacity: 0;
   visibility: hidden;
   transition:
     opacity 0.28s ease,
-    transform 0.42s cubic-bezier(0.2, 0.75, 0.2, 1),
-    visibility 0s linear 0.42s;
+    transform 0.46s var(--sp-ease-out),
+    visibility 0s linear 0.46s;
 }
 
 .sp-root.sp-running .sp-run {
@@ -54,42 +63,54 @@
   transform: translate(-50%, 0) scale(1);
   transition:
     opacity 0.28s ease,
-    transform 0.42s cubic-bezier(0.2, 0.75, 0.2, 1),
+    transform 0.46s var(--sp-ease-out),
     visibility 0s linear 0s;
 }
 
 .sp-panel {
   position: relative;
-  padding: 12px 20px 13px;
+  padding: 12px 18px 12px;
   border-radius: 16px;
   text-align: center;
   background:
-    radial-gradient(120% 90% at 50% 0%, rgba(255, 106, 61, 0.13), transparent 58%),
-    linear-gradient(165deg, rgba(14, 20, 32, 0.84), rgba(6, 9, 16, 0.88));
-  border: 1px solid rgba(244, 247, 255, 0.1);
+    radial-gradient(125% 95% at 50% 0%, rgba(255, 106, 61, 0.16), transparent 60%),
+    radial-gradient(110% 80% at 50% 100%, rgba(77, 216, 255, 0.07), transparent 62%),
+    linear-gradient(166deg, rgba(15, 22, 36, 0.88), rgba(6, 9, 16, 0.9));
+  border: 1px solid rgba(245, 247, 252, 0.11);
   box-shadow:
-    0 22px 54px rgba(0, 0, 0, 0.46),
+    0 24px 58px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 0 0 1px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(18px) saturate(1.2);
-  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    0 0 0 1px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(20px) saturate(1.2);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
 }
 
 .sp-panel::before {
   content: '';
   position: absolute;
-  left: 15%;
-  right: 15%;
+  left: 14%;
+  right: 14%;
   top: -1px;
   height: 1px;
   background: linear-gradient(
     90deg,
     transparent,
-    var(--sp-accent) 35%,
-    rgba(77, 216, 255, 0.7) 70%,
+    var(--sp-accent) 32%,
+    rgba(77, 216, 255, 0.72) 70%,
     transparent
   );
   box-shadow: 0 0 14px rgba(255, 106, 61, 0.5);
+}
+
+.sp-panel::after {
+  content: '';
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: 0;
+  height: 1px;
+  opacity: 0.5;
+  background: linear-gradient(90deg, transparent, rgba(77, 216, 255, 0.32), transparent);
 }
 
 .sp-head {
@@ -103,10 +124,11 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 8.5px;
-  font-weight: 800;
-  letter-spacing: 0.28em;
-  color: var(--sp-accent-2);
+  font-family: var(--sp-mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.26em;
+  color: var(--sp-cyan-soft);
   text-shadow: 0 0 14px rgba(77, 216, 255, 0.38);
   white-space: nowrap;
 }
@@ -123,38 +145,40 @@
 }
 
 .sp-gate {
-  padding: 3px 8px 2px;
+  padding: 3px 9px 2px;
   border-radius: 999px;
-  border: 1px solid rgba(244, 247, 255, 0.1);
-  background: rgba(244, 247, 255, 0.06);
-  font-size: 8.5px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-  color: rgba(244, 247, 255, 0.82);
+  border: 1px solid rgba(245, 247, 252, 0.12);
+  background: rgba(245, 247, 252, 0.06);
+  font-family: var(--sp-mono);
+  font-size: 7.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: rgba(245, 247, 252, 0.86);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .sp-time {
   margin-top: 3px;
-  font-size: clamp(38px, 4.5vw, 52px);
+  font-size: clamp(38px, 4.4vw, 52px);
   font-weight: 800;
   line-height: 1.02;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
-  color: #f8faff;
+  color: #fbfcff;
   text-shadow:
-    0 0 26px rgba(77, 216, 255, 0.26),
-    0 2px 18px rgba(0, 0, 0, 0.5);
+    0 0 28px rgba(77, 216, 255, 0.24),
+    0 2px 20px rgba(0, 0, 0, 0.52);
   white-space: nowrap;
 }
 
 .sp-best {
   margin-top: 1px;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.26em;
+  font-family: var(--sp-mono);
+  font-size: 7.5px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
   color: var(--sp-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -167,9 +191,10 @@
   gap: 8px;
   margin-top: 10px;
   padding-top: 9px;
-  border-top: 1px solid rgba(244, 247, 255, 0.08);
-  font-size: 9px;
-  font-weight: 700;
+  border-top: 1px solid rgba(245, 247, 252, 0.08);
+  font-family: var(--sp-mono);
+  font-size: 7.5px;
+  font-weight: 500;
   letter-spacing: 0.2em;
   color: var(--sp-muted);
   white-space: nowrap;
@@ -179,14 +204,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 23px;
+  height: 23px;
   flex: none;
   border-radius: 50%;
-  border: 1px solid rgba(255, 106, 61, 0.48);
-  background: rgba(255, 106, 61, 0.14);
+  border: 1px solid rgba(255, 106, 61, 0.5);
+  background: radial-gradient(circle at 50% 40%, rgba(255, 138, 92, 0.24), rgba(255, 106, 61, 0.1));
   color: var(--sp-accent);
-  box-shadow: 0 0 14px rgba(255, 106, 61, 0.26);
+  box-shadow:
+    0 0 16px rgba(255, 106, 61, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
   will-change: transform;
 }
 
@@ -199,9 +226,10 @@
 .sp-dist {
   min-width: 5.6ch;
   text-align: left;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
+  font-family: var(--sp-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--sp-text);
   font-variant-numeric: tabular-nums;
 }
@@ -213,15 +241,15 @@
 .sp-finish {
   position: absolute;
   left: 50%;
-  top: 44%;
-  width: min(480px, calc(100vw - 36px));
-  transform: translate(-50%, -47%) scale(0.97);
+  top: 46%;
+  width: min(500px, calc(100vw - 36px));
+  transform: translate(-50%, -46%) scale(0.96);
   opacity: 0;
   visibility: hidden;
   transition:
     opacity 0.3s ease,
-    transform 0.46s cubic-bezier(0.2, 0.75, 0.2, 1),
-    visibility 0s linear 0.46s;
+    transform 0.5s var(--sp-ease-out),
+    visibility 0s linear 0.5s;
 }
 
 .sp-root.sp-finished .sp-finish {
@@ -230,7 +258,7 @@
   transform: translate(-50%, -50%) scale(1);
   transition:
     opacity 0.3s ease,
-    transform 0.46s cubic-bezier(0.2, 0.75, 0.2, 1),
+    transform 0.5s var(--sp-ease-out),
     visibility 0s linear 0s;
 }
 
@@ -240,48 +268,62 @@
   flex-direction: column;
   align-items: center;
   overflow: hidden;
-  padding: 26px 32px 22px;
-  border-radius: 20px;
+  padding: 28px 34px 24px;
+  border-radius: 22px;
   text-align: center;
   background:
-    radial-gradient(90% 80% at 50% 0%, rgba(255, 106, 61, 0.16), transparent 62%),
-    radial-gradient(80% 70% at 50% 100%, rgba(77, 216, 255, 0.08), transparent 65%),
-    linear-gradient(165deg, rgba(15, 22, 35, 0.86), rgba(6, 9, 16, 0.9));
-  border: 1px solid rgba(244, 247, 255, 0.1);
+    radial-gradient(92% 82% at 50% 0%, rgba(255, 106, 61, 0.18), transparent 62%),
+    radial-gradient(82% 72% at 50% 100%, rgba(77, 216, 255, 0.09), transparent 66%),
+    linear-gradient(166deg, rgba(16, 23, 37, 0.9), rgba(6, 9, 16, 0.93));
+  border: 1px solid rgba(245, 247, 252, 0.11);
   box-shadow:
-    0 36px 96px rgba(0, 0, 0, 0.58),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 0 0 1px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(22px) saturate(1.2);
-  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+    0 38px 100px rgba(0, 0, 0, 0.6),
+    0 0 0 100vmax rgba(3, 5, 10, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(24px) saturate(1.2);
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
 }
 
 .sp-card::before {
   content: '';
   position: absolute;
-  left: 14%;
-  right: 14%;
+  left: 13%;
+  right: 13%;
   top: -1px;
   height: 1px;
   background: linear-gradient(
     90deg,
     transparent,
     var(--sp-accent) 32%,
-    rgba(77, 216, 255, 0.6) 68%,
+    rgba(77, 216, 255, 0.62) 68%,
     transparent
   );
   box-shadow: 0 0 16px rgba(255, 106, 61, 0.5);
 }
 
+.sp-card::after {
+  content: '';
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  top: 0;
+  height: 60%;
+  pointer-events: none;
+  background: radial-gradient(60% 100% at 50% 0%, rgba(255, 255, 255, 0.05), transparent 70%);
+}
+
 .sp-card-kicker {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.36em;
-  color: var(--sp-accent-2);
+  font-family: var(--sp-mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  color: var(--sp-cyan-soft);
   text-shadow: 0 0 16px rgba(77, 216, 255, 0.35);
   white-space: nowrap;
 }
@@ -299,21 +341,26 @@
 }
 
 .sp-card-title {
+  position: relative;
+  z-index: 1;
   margin: 14px 0 0;
-  font-size: clamp(24px, 3.3vw, 38px);
+  font-size: clamp(24px, 3.4vw, 38px);
   font-weight: 850;
   line-height: 1.04;
-  letter-spacing: 0.035em;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
   white-space: nowrap;
-  color: #f6f8ff;
+  color: #f8faff;
   text-shadow:
-    0 0 36px rgba(255, 106, 61, 0.22),
+    0 0 38px rgba(255, 106, 61, 0.22),
     0 2px 20px rgba(0, 0, 0, 0.45);
 }
 
 .sp-card-time {
-  margin: 13px 0 0;
-  font-size: clamp(44px, 7vw, 72px);
+  position: relative;
+  z-index: 1;
+  margin: 12px 0 0;
+  font-size: clamp(46px, 7vw, 74px);
   font-weight: 800;
   line-height: 1;
   letter-spacing: 0.005em;
@@ -321,33 +368,40 @@
   font-feature-settings: 'tnum' 1;
   color: #ffffff;
   text-shadow:
-    0 0 34px rgba(255, 106, 61, 0.3),
-    0 0 64px rgba(77, 216, 255, 0.14);
+    0 0 34px rgba(255, 106, 61, 0.32),
+    0 0 68px rgba(77, 216, 255, 0.16);
   white-space: nowrap;
 }
 
 .sp-card-best-row {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
   gap: 7px 12px;
-  margin-top: 12px;
+  margin-top: 13px;
+  padding-top: 13px;
+  width: 100%;
+  border-top: 1px solid rgba(245, 247, 252, 0.08);
   font-variant-numeric: tabular-nums;
 }
 
 .sp-card-best-label {
-  font-size: 9px;
-  font-weight: 700;
+  font-family: var(--sp-mono);
+  font-size: 7.5px;
+  font-weight: 600;
   letter-spacing: 0.26em;
   color: var(--sp-faint);
 }
 
 .sp-card-best {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: rgba(244, 247, 255, 0.9);
+  font-family: var(--sp-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgba(245, 247, 252, 0.9);
 }
 
 .sp-newbest {
@@ -355,14 +409,15 @@
   align-items: center;
   padding: 5px 11px 4px;
   border-radius: 999px;
-  background: linear-gradient(100deg, #ff7a48, #ff6a3d 55%, #ff9350);
-  color: #1b0b05;
-  font-size: 8.5px;
-  font-weight: 850;
-  letter-spacing: 0.22em;
+  background: linear-gradient(100deg, #ff9a63, #ff6a3d 55%, #ff9350);
+  color: #1a0a04;
+  font-family: var(--sp-mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
   box-shadow:
     0 6px 18px rgba(255, 106, 61, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
   animation: sp-newbest-glow 1.9s ease-in-out infinite;
 }
 
@@ -371,14 +426,18 @@
 }
 
 .sp-card-hint {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  margin-top: 20px;
-  padding-top: 14px;
-  border-top: 1px solid rgba(244, 247, 255, 0.08);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: rgba(244, 247, 255, 0.55);
+  margin-top: 18px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(245, 247, 252, 0.08);
+  font-family: var(--sp-mono);
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(245, 247, 252, 0.5);
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -417,26 +476,26 @@
 
 @media (max-width: 900px) {
   .sp-run {
-    width: min(304px, calc(100vw - 24px));
-    top: clamp(10px, 2vh, 20px);
+    width: min(310px, calc(100vw - 24px));
+    top: calc(clamp(10px, 2vh, 20px) + env(safe-area-inset-top, 0px));
   }
 
   .sp-panel {
-    padding: 10px 16px 11px;
+    padding: 10px 15px 10px;
     border-radius: 14px;
   }
 
   .sp-time {
-    font-size: clamp(32px, 6.4vw, 44px);
+    font-size: clamp(32px, 6.2vw, 44px);
   }
 
   .sp-finish {
-    width: min(420px, calc(100vw - 28px));
+    width: min(430px, calc(100vw - 28px));
   }
 
   .sp-card {
     padding: 22px 22px 18px;
-    border-radius: 17px;
+    border-radius: 18px;
   }
 
   .sp-card-time {
@@ -444,11 +503,59 @@
   }
 }
 
-@media (max-height: 640px) {
+@media (max-width: 1279px) and (min-width: 721px) {
+  /* Center gap is too narrow for the banner beside the top-left cluster. */
   .sp-run {
-    top: 10px;
+    top: calc(96px + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* Mid-width windows still show the two-row controls hint; drop the banner
+   below it instead of covering the legend during the first seconds of a run. */
+@media (min-width: 861px) and (max-width: 1249px) and (min-height: 641px) {
+  .sp-run {
+    top: calc(176px + env(safe-area-inset-top, 0px));
+  }
+}
+
+@media (max-width: 720px) {
+  /* Drop the banner beneath the HUD's top row so the clock / drift panel
+     never sit behind it on phones. */
+  .sp-run {
+    top: calc(84px + env(safe-area-inset-top, 0px));
+    width: min(280px, calc(100vw - 20px));
   }
 
+  .sp-time {
+    font-size: clamp(30px, 8vw, 40px);
+  }
+}
+
+@media (max-width: 520px) {
+  .sp-tag {
+    font-size: 7px;
+    letter-spacing: 0.2em;
+  }
+
+  .sp-gate {
+    font-size: 7px;
+  }
+
+  .sp-card {
+    padding: 20px 16px 16px;
+  }
+
+  .sp-card-title {
+    font-size: clamp(22px, 7.4vw, 30px);
+  }
+
+  .sp-card-hint {
+    font-size: 7px;
+    letter-spacing: 0.06em;
+  }
+}
+
+@media (max-height: 640px) {
   .sp-finish {
     top: 50%;
   }
@@ -469,6 +576,15 @@
   .sp-card-hint {
     margin-top: 12px;
     padding-top: 10px;
+  }
+}
+
+/* Short landscape / desktop windows can put the banner back on the top edge;
+   narrower screens keep the lowered offsets from the width rules above. */
+@media (max-height: 640px) and (min-width: 1280px) {
+  .sp-run {
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    width: min(300px, calc(100vw - 24px));
   }
 }
 

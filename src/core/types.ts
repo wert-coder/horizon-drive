@@ -45,7 +45,7 @@ export interface RoadQuery {
   closest(x: number, z: number, maxDistance?: number): RoadHit | null;
 }
 
-export type ColliderKind = 'tree' | 'rock' | 'building' | 'pole';
+export type ColliderKind = 'tree' | 'rock' | 'building' | 'pole' | 'traffic';
 
 export interface Collider {
   x: number;
@@ -72,7 +72,17 @@ export interface CarControls {
   boost: boolean;
 }
 
+export type ImpactKind =
+  | 'tree'
+  | 'rock'
+  | 'building'
+  | 'pole'
+  | 'traffic'
+  | 'boundary';
+
 export interface CarTelemetry {
+  /** 0..1 cosmetic/mechanical wear accumulated from crashes. */
+  damage?: number;
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
   forward: THREE.Vector3;
@@ -112,6 +122,10 @@ export interface GameSettings {
   steerSensitivity: number;
   /** Real minutes for one in-game day. 0 freezes time. */
   dayCycleMinutes: number;
+  /** Base chase camera field of view in degrees. 50..85. */
+  fov: number;
+  /** Camera shake multiplier. 0..1. */
+  cameraShake: number;
 }
 
 export interface MenuCallbacks {

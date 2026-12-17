@@ -26,6 +26,8 @@ const DEFAULT_SETTINGS: Readonly<GameSettings> = {
   muted: false,
   steerSensitivity: 1,
   dayCycleMinutes: 24,
+  fov: 62,
+  cameraShake: 0.6,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -110,6 +112,8 @@ function sanitizeSettings(input: unknown): GameSettings {
   const volume = finite(record.volume);
   const steer = finite(record.steerSensitivity);
   const dayCycle = finite(record.dayCycleMinutes);
+  const fov = finite(record.fov);
+  const shake = finite(record.cameraShake);
 
   return {
     quality,
@@ -119,6 +123,9 @@ function sanitizeSettings(input: unknown): GameSettings {
       steer === null ? DEFAULT_SETTINGS.steerSensitivity : clamp(steer, 0.5, 1.5),
     dayCycleMinutes:
       dayCycle === null ? DEFAULT_SETTINGS.dayCycleMinutes : clamp(dayCycle, 0, 120),
+    fov: fov === null ? DEFAULT_SETTINGS.fov : clamp(fov, 50, 85),
+    cameraShake:
+      shake === null ? DEFAULT_SETTINGS.cameraShake : clamp(shake, 0, 1),
   };
 }
 

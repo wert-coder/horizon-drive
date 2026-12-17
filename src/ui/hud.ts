@@ -2,30 +2,50 @@ import './ui.css';
 import type { HudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
 
 /**
- * In-game HUD: canvas speedometer, circular minimap, clock, drift score and
- * toast queue. Everything is procedural — no external assets or fonts.
+ * Horizon Drive — in-game HUD.
  *
- * The minimap road network is rasterised once into an offscreen canvas in
- * world space, then cropped around the player each frame (north-up).
+ * AAA-style telemetry layer drawn with a mix of DOM glass panels and two
+ * lightweight canvases:
+ *  - bottom-right: circular speedometer cluster (speed sweep, RPM bar,
+ *    cyan boost arc, gear badge, chassis damage strip)
+ *  - bottom-left: circular north-up minimap (roads rasterised once into an
+ *    offscreen world-space canvas, cropped around the player each frame)
+ *  - top-left: brand, location/time pill (clock + period + surface + FPS) and
+ *    fading controls hint
+ *  - top-right: drift score panel that lights up while drifting
+ *  - bottom-centre: toast queue
+ *  - full-screen crash flash + subtle HUD kick via `crash(intensity)`
+ *
+ * Everything is procedural — no external assets, fonts or network calls.
  */
 
 const ACCENT = '#ff6a3d';
 const ACCENT_2 = '#4dd8ff';
+const ACCENT_WARM = '#ff8a5c';
+const TEXT = '#f5f7fc';
 const TAU = Math.PI * 2;
-const GAUGE_START = (150 * Math.PI) / 180;
-const GAUGE_SWEEP = (240 * Math.PI) / 180;
+
+/** 270° sweep from bottom-left to bottom-right, leaving the base for the gear. */
+const GAUGE_START = (135 * Math.PI) / 180;
+const GAUGE_SWEEP = (270 * Math.PI) / 180;
 const GAUGE_MAX_KPH = 240;
+const REDLINE_FRACTION = 0.86;
+const TICK_COUNT = 48;
+const LABEL_EVERY = 8;
+
 const GAUGE_INTERVAL_MS = 33;
 const MAP_INTERVAL_MS = 40;
-const TEXT_INTERVAL_MS = 200;
+const TEXT_INTERVAL_MS = 180;
 const MAP_VIEW_METERS = 700;
 const MAP_WORLD_RES = 2048;
-const HINT_MS = 10_000;
-const TOAST_HOLD_MS = 1320;
-const TOAST_OUT_MS = 280;
+const HINT_MS = 12_000;
+const DRIFT_LINGER_MS = 1500;
+const TOAST_HOLD_MS = 1500;
+const TOAST_OUT_MS = 300;
+const CRASH_FX_MS = 680;
 
 const FONT_STACK =
-  '"SF Pro Display", "Segoe UI", system-ui, -apple-system, sans-serif';
+  '"SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 interface GaugeMetrics {
   w: number;
@@ -40,12 +60,29 @@ function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 function formatClock(timeOfDay: number): string {
-  const safe = Number.isFinite(timeOfDay) ? timeOfDay : 0;
+  const safe = finiteOr(timeOfDay, 0);
   const wrapped = ((safe % 24) + 24) % 24;
   const hours = Math.floor(wrapped);
   const minutes = Math.floor((wrapped - hours) * 60);
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+/** Short cinematic label for the time of day, used beside the clock. */
+function periodLabel(timeOfDay: number): string {
+  const wrapped = ((finiteOr(timeOfDay, 0) % 24) + 24) % 24;
+  if (wrapped < 5) return 'NIGHT';
+  if (wrapped < 7.5) return 'DAWN';
+  if (wrapped < 11) return 'MORNING';
+  if (wrapped < 15) return 'MIDDAY';
+  if (wrapped < 18) return 'AFTERNOON';
+  if (wrapped < 20.5) return 'GOLDEN HOUR';
+  if (wrapped < 22.5) return 'DUSK';
+  return 'NIGHT';
 }
 
 function roundRect(
@@ -56,7 +93,7 @@ function roundRect(
   h: number,
   r: number,
 ): void {
-  const radius = Math.min(r, w / 2, h / 2);
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.moveTo(x + radius, y);
   ctx.arcTo(x + w, y, x + w, y + h, radius);
@@ -65,6 +102,16 @@ function roundRect(
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
 }
+
+const MARK_SVG = `
+  <svg viewBox="0 0 28 28" focusable="false">
+    <circle cx="14" cy="14" r="11.5" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.32"/>
+    <circle cx="14" cy="14" r="8" fill="none" stroke="currentColor" stroke-width="0.9" opacity="0.14"/>
+    <path d="M5 16.5h18" stroke="currentColor" stroke-width="1.3" opacity="0.55"/>
+    <path d="M9 19.5h10" stroke="${ACCENT}" stroke-width="1.7" stroke-linecap="round"/>
+    <circle cx="14" cy="13.5" r="3.1" fill="${ACCENT}"/>
+  </svg>
+`;
 
 export class HUD {
   private visible = false;
@@ -89,21 +136,34 @@ export class HUD {
   private toastOutTimer = 0;
 
   private lastClock = '';
+  private lastPeriod = '';
   private lastFps = '';
   private lastSurface = '';
   private lastDistance = '';
   private lastDriftScore = '';
+  private lastDamagePct = -1;
+  private lastSlipPct = -1;
   private drifting = false;
+  private boosting = false;
+  private driftHideAt = 0;
+  private crashTimer = 0;
 
   // DOM
   private readonly hintEl: HTMLElement;
   private readonly clockEl: HTMLElement;
+  private readonly periodEl: HTMLElement;
   private readonly fpsEl: HTMLElement;
   private readonly surfaceEl: HTMLElement;
+  private readonly surfaceLabelEl: HTMLElement;
   private readonly distanceEl: HTMLElement;
   private readonly driftEl: HTMLElement;
   private readonly driftScoreEl: HTMLElement;
+  private readonly driftBarEl: HTMLElement;
+  private readonly damageEl: HTMLElement;
+  private readonly damageValueEl: HTMLElement;
+  private readonly damageBarEl: HTMLElement;
   private readonly toastHost: HTMLElement;
+  private readonly flashEl: HTMLElement;
   private readonly gaugeCanvas: HTMLCanvasElement;
   private readonly mapCanvas: HTMLCanvasElement;
 
@@ -111,19 +171,20 @@ export class HUD {
   private gaugeCtx: CanvasRenderingContext2D | null = null;
   private gaugeStatic: HTMLCanvasElement | null = null;
   private gaugeDpr = 1;
-  private gauge: GaugeMetrics = { w: 260, h: 260, cx: 130, cy: 116, r: 96, s: 1 };
+  private gauge: GaugeMetrics = { w: 300, h: 300, cx: 150, cy: 150, r: 102, s: 1 };
+  private speedGradient: CanvasGradient | null = null;
   private rpmGradient: CanvasGradient | null = null;
   private boostGradient: CanvasGradient | null = null;
   private fontSpeed = '';
   private fontUnit = '';
   private fontGear = '';
-  private fontBoost = '';
+  private fontMicro = '';
 
   // Minimap state
   private mapCtx: CanvasRenderingContext2D | null = null;
   private mapDpr = 1;
-  private mapW = 220;
-  private mapH = 220;
+  private mapW = 210;
+  private mapH = 210;
   private mapImage: HTMLCanvasElement | null = null;
   private mapChrome: HTMLCanvasElement | null = null;
   private mapScale = 0;
@@ -136,37 +197,48 @@ export class HUD {
     private world: WorldSampler,
   ) {
     this.root.classList.add('hd-root');
+    this.root.setAttribute('aria-hidden', 'true');
     this.root.innerHTML = `
-      <div class="hd-corner hd-tl">
-        <div class="hd-brand">
-          <span class="hd-brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 26 26" focusable="false">
-              <circle cx="13" cy="13" r="9" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.45"/>
-              <path d="M5.5 10.5h15" stroke="currentColor" stroke-width="1.4" opacity="0.6"/>
-              <path d="M7.5 16h11" stroke="#ff6a3d" stroke-width="1.8" stroke-linecap="round"/>
-              <circle cx="13" cy="13" r="2.4" fill="#ff6a3d"/>
-            </svg>
-          </span>
-          <span class="hd-brand-text"><span>HORIZON</span><b>DRIVE</b></span>
-        </div>
-        <div class="hd-hint">
-          <div class="hd-hint-row"><kbd>WASD</kbd><span>DRIVE</span><kbd>SPACE</kbd><span>DRIFT</span></div>
-          <div class="hd-hint-row"><kbd>SHIFT</kbd><span>BOOST</span><kbd>C</kbd><span>CAMERA</span><kbd>M</kbd><span>MUTE</span></div>
-          <div class="hd-hint-row"><kbd>R</kbd><span>RESET</span><kbd>T</kbd><span>SPRINT</span><kbd>ESC</kbd><span>PAUSE</span></div>
-        </div>
-      </div>
+      <div class="hd-vignette" aria-hidden="true"></div>
 
-      <div class="hd-corner hd-tr">
-        <div class="hd-clockbox">
-          <div class="hd-clock-label">LOCAL TIME</div>
-          <div class="hd-clock">00:00</div>
-          <div class="hd-clock-meta">
-            <span class="hd-fps">60 FPS</span>
-            <span class="hd-sep"></span>
-            <span class="hd-surface" data-surface="asphalt">ASPHALT</span>
-          </div>
+      <header class="hd-corner hd-tl">
+        <div class="hd-brand">
+          <span class="hd-brand-mark" aria-hidden="true">${MARK_SVG}</span>
+          <span class="hd-brand-text"><b>HORIZON</b><span>DRIVE</span></span>
         </div>
-      </div>
+
+        <div class="hd-status">
+          <span class="hd-clock-wrap">
+            <svg class="hd-status-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.25"/>
+              <path d="M8 4.6V8l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="hd-clock">00:00</span>
+            <span class="hd-period">DAY</span>
+          </span>
+          <span class="hd-status-divider" aria-hidden="true"></span>
+          <span class="hd-surface" data-surface="asphalt">
+            <i class="hd-surface-dot" aria-hidden="true"></i>
+            <span class="hd-surface-label">ASPHALT</span>
+          </span>
+          <span class="hd-status-divider hd-status-divider-fps" aria-hidden="true"></span>
+          <span class="hd-fps">60 FPS</span>
+        </div>
+
+        <div class="hd-hint">
+          <div class="hd-hint-row"><kbd>WASD</kbd><span>DRIVE</span><kbd>SPACE</kbd><span>DRIFT</span><kbd>SHIFT</kbd><span>BOOST</span></div>
+          <div class="hd-hint-row"><kbd>C</kbd><span>CAMERA</span><kbd>T</kbd><span>SPRINT</span><kbd>R</kbd><span>RESET</span><kbd>ESC</kbd><span>PAUSE</span></div>
+        </div>
+      </header>
+
+      <aside class="hd-drift" aria-hidden="true">
+        <div class="hd-drift-head">
+          <span class="hd-drift-tag">DRIFT</span>
+          <span class="hd-drift-unit">SCORE</span>
+        </div>
+        <div class="hd-drift-score">0</div>
+        <div class="hd-drift-bar"><i></i></div>
+      </aside>
 
       <div class="hd-corner hd-bl">
         <div class="hd-map">
@@ -179,27 +251,37 @@ export class HUD {
       </div>
 
       <div class="hd-corner hd-br">
+        <div class="hd-damage" aria-hidden="true">
+          <div class="hd-damage-top">
+            <span class="hd-damage-label">CHASSIS</span>
+            <span class="hd-damage-value">0%</span>
+          </div>
+          <div class="hd-damage-track"><i></i></div>
+        </div>
         <div class="hd-speedo">
-          <canvas class="hd-speedo-canvas" width="520" height="520"></canvas>
+          <canvas class="hd-speedo-canvas" width="600" height="600"></canvas>
         </div>
       </div>
 
-      <div class="hd-drift" aria-hidden="true">
-        <span class="hd-drift-tag">DRIFT</span>
-        <span class="hd-drift-score">0</span>
-      </div>
-
       <div class="hd-toasts" role="status" aria-live="polite"></div>
+      <div class="hd-flash" aria-hidden="true"></div>
     `;
 
     this.hintEl = this.must('.hd-hint');
     this.clockEl = this.must('.hd-clock');
+    this.periodEl = this.must('.hd-period');
     this.fpsEl = this.must('.hd-fps');
     this.surfaceEl = this.must('.hd-surface');
+    this.surfaceLabelEl = this.must('.hd-surface-label');
     this.distanceEl = this.must('.hd-distance-value');
     this.driftEl = this.must('.hd-drift');
     this.driftScoreEl = this.must('.hd-drift-score');
+    this.driftBarEl = this.must('.hd-drift-bar i');
+    this.damageEl = this.must('.hd-damage');
+    this.damageValueEl = this.must('.hd-damage-value');
+    this.damageBarEl = this.must('.hd-damage-track i');
     this.toastHost = this.must('.hd-toasts');
+    this.flashEl = this.must('.hd-flash');
     this.gaugeCanvas = this.must<HTMLCanvasElement>('.hd-speedo-canvas');
     this.mapCanvas = this.must<HTMLCanvasElement>('.hd-map-canvas');
 
@@ -216,6 +298,9 @@ export class HUD {
   }
 
   setVisible(visible: boolean): void {
+    // `#hud` ships aria-hidden in index.html; only expose the live layer while
+    // it is actually on screen so the toast live region can be announced.
+    this.root.setAttribute('aria-hidden', visible ? 'false' : 'true');
     if (this.visible === visible) {
       this.root.classList.toggle('visible', visible);
       return;
@@ -236,25 +321,40 @@ export class HUD {
       this.pumpToasts();
     } else {
       this.clearToasts();
+      this.resetCrashFx();
+      this.drifting = false;
+      this.boosting = false;
+      this.root.classList.remove('hd-boosting');
+      this.driftHideAt = 0;
+      this.driftEl.classList.remove('hd-active', 'hd-hot');
     }
   }
 
   update(data: HudData): void {
-    if (!this.visible) return;
+    if (!this.visible || !data || !data.telemetry) return;
     const now = performance.now();
     const dt = this.lastUpdate === 0 ? 1 / 60 : Math.min(0.1, (now - this.lastUpdate) / 1000);
     this.lastUpdate = now;
 
     const telemetry = data.telemetry;
-    const speedKph = Number.isFinite(telemetry.speedKph) ? Math.abs(telemetry.speedKph) : 0;
+    const speedKph = Math.abs(finiteOr(telemetry.speedKph, 0));
     const targetKph = Math.min(GAUGE_MAX_KPH, speedKph);
-    const targetRpm = clamp01(Number.isFinite(telemetry.rpm) ? telemetry.rpm : 0);
+    const targetRpm = clamp01(finiteOr(telemetry.rpm, 0));
+    const boost = clamp01(finiteOr(telemetry.boost, 0));
+    const boosting = telemetry.boosting === true;
+    const driftingNow = telemetry.drifting === true;
+
+    if (boosting !== this.boosting) {
+      this.boosting = boosting;
+      this.root.classList.toggle('hd-boosting', boosting);
+    }
+
     if (this.reducedMotion) {
       this.needleKph = targetKph;
       this.shownRpm = targetRpm;
     } else {
-      this.needleKph += (targetKph - this.needleKph) * Math.min(1, dt * 7.5);
-      this.shownRpm += (targetRpm - this.shownRpm) * Math.min(1, dt * 9);
+      this.needleKph += (targetKph - this.needleKph) * Math.min(1, dt * 8);
+      this.shownRpm += (targetRpm - this.shownRpm) * Math.min(1, dt * 10);
     }
 
     if (now - this.lastResizeCheck >= 1000) {
@@ -268,10 +368,31 @@ export class HUD {
       this.hintEl.classList.add('hd-faded');
     }
 
-    if (telemetry.drifting !== this.drifting) {
-      this.drifting = telemetry.drifting;
-      this.driftEl.classList.toggle('hd-active', this.drifting);
+    // Drift panel: lights up while drifting, lingers briefly so the score
+    // reads after the slide finishes.
+    if (driftingNow) {
+      this.driftHideAt = 0;
+      if (!this.drifting) {
+        this.drifting = true;
+        this.driftEl.classList.add('hd-active');
+      }
+    } else if (this.drifting && this.driftHideAt === 0) {
+      this.driftHideAt = now + DRIFT_LINGER_MS;
     }
+    if (this.driftHideAt !== 0 && now >= this.driftHideAt) {
+      this.driftHideAt = 0;
+      this.drifting = false;
+      this.driftEl.classList.remove('hd-active', 'hd-hot');
+    }
+
+    const slipPct = Math.round(clamp01(finiteOr(telemetry.slip, 0)) * 100);
+    if (slipPct !== this.lastSlipPct) {
+      this.lastSlipPct = slipPct;
+      this.driftBarEl.style.transform = `scaleX(${(slipPct / 100).toFixed(2)})`;
+    }
+    // Kept outside the change guard so re-entering a drift at the same slip
+    // value still restores the "hot" glow removed when the panel hid.
+    this.driftEl.classList.toggle('hd-hot', slipPct >= 60);
 
     if (now - this.lastTextUpdate >= TEXT_INTERVAL_MS) {
       this.lastTextUpdate = now;
@@ -280,16 +401,16 @@ export class HUD {
 
     if (now - this.lastGaugeDraw >= GAUGE_INTERVAL_MS) {
       this.lastGaugeDraw = now;
-      this.drawGauge(speedKph, telemetry.gear, telemetry.boost, telemetry.boosting);
+      this.drawGauge(speedKph, telemetry.gear, boost, boosting);
     }
 
     if (now - this.lastMapDraw >= MAP_INTERVAL_MS) {
       this.lastMapDraw = now;
-      const px = Number.isFinite(telemetry.position.x) ? telemetry.position.x : 0;
-      const pz = Number.isFinite(telemetry.position.z) ? telemetry.position.z : 0;
-      const fx = Number.isFinite(telemetry.forward.x) ? telemetry.forward.x : 0;
-      const fz = Number.isFinite(telemetry.forward.z) ? telemetry.forward.z : 1;
-      this.drawMinimap(px, pz, fx, fz, telemetry.drifting);
+      const px = finiteOr(telemetry.position?.x, 0);
+      const pz = finiteOr(telemetry.position?.z, 0);
+      const fx = finiteOr(telemetry.forward?.x, 0);
+      const fz = finiteOr(telemetry.forward?.z, 1);
+      this.drawMinimap(px, pz, fx, fz, this.drifting);
     }
   }
 
@@ -300,6 +421,45 @@ export class HUD {
     this.pumpToasts();
   }
 
+  /**
+   * Impact feedback. `intensity` is 0..1 and scales the screen-edge flash and
+   * the HUD kick. Safe to call every frame-ish; repeated calls restart the FX.
+   */
+  crash(intensity: number): void {
+    if (!this.visible) return;
+    const amount = clamp01(finiteOr(intensity, 0.5));
+    if (amount < 0.02) return;
+
+    window.clearTimeout(this.crashTimer);
+
+    this.flashEl.style.setProperty('--hd-crash', amount.toFixed(3));
+    this.flashEl.classList.remove('hd-impact');
+    // Restart the CSS animations.
+    void this.flashEl.offsetWidth;
+    this.flashEl.classList.add('hd-impact');
+
+    this.damageEl.classList.remove('hd-hit');
+    void this.damageEl.offsetWidth;
+    this.damageEl.classList.add('hd-hit');
+
+    if (!this.reducedMotion) {
+      this.root.style.setProperty('--hd-shake', (0.35 + amount * 0.65).toFixed(3));
+      this.root.classList.remove('hd-shake');
+      void this.root.offsetWidth;
+      this.root.classList.add('hd-shake');
+    }
+
+    this.crashTimer = window.setTimeout(() => this.resetCrashFx(), CRASH_FX_MS);
+  }
+
+  private resetCrashFx(): void {
+    window.clearTimeout(this.crashTimer);
+    this.crashTimer = 0;
+    this.flashEl.classList.remove('hd-impact');
+    this.root.classList.remove('hd-shake');
+    this.damageEl.classList.remove('hd-hit');
+  }
+
   private updateTexts(data: HudData): void {
     const clock = formatClock(data.timeOfDay);
     if (clock !== this.lastClock) {
@@ -307,41 +467,61 @@ export class HUD {
       this.clockEl.textContent = clock;
     }
 
-    const fps = `${Math.max(1, Math.round(Number.isFinite(data.fps) ? data.fps : 60))} FPS`;
+    const period = periodLabel(data.timeOfDay);
+    if (period !== this.lastPeriod) {
+      this.lastPeriod = period;
+      this.periodEl.textContent = period;
+    }
+
+    const fps = `${Math.max(1, Math.round(finiteOr(data.fps, 60)))} FPS`;
     if (fps !== this.lastFps) {
       this.lastFps = fps;
       this.fpsEl.textContent = fps;
     }
 
-    const surface = data.telemetry.surface;
+    const surfaceRaw = data.telemetry.surface;
+    const surface = typeof surfaceRaw === 'string' && surfaceRaw.length > 0 ? surfaceRaw : 'asphalt';
     if (surface !== this.lastSurface) {
       this.lastSurface = surface;
-      this.surfaceEl.textContent = surface.toUpperCase();
       this.surfaceEl.dataset.surface = surface;
+      this.surfaceLabelEl.textContent = surface.toUpperCase();
     }
 
-    const distance = (Number.isFinite(data.distanceKm) ? data.distanceKm : 0).toFixed(1);
+    const distance = finiteOr(data.distanceKm, 0).toFixed(1);
     if (distance !== this.lastDistance) {
       this.lastDistance = distance;
       this.distanceEl.innerHTML = `${distance} <i>KM</i>`;
     }
 
     if (this.drifting) {
-      const rawScore = Number.isFinite(data.driftScore) ? data.driftScore : 0;
+      const rawScore = finiteOr(data.driftScore, 0);
       const score = Math.max(0, Math.round(rawScore)).toLocaleString('en-US');
       if (score !== this.lastDriftScore) {
         this.lastDriftScore = score;
         this.driftScoreEl.textContent = score;
       }
     }
+
+    // Vehicle damage strip (telemetry.damage is optional).
+    const rawDamage = data.telemetry.damage;
+    const damage = typeof rawDamage === 'number' ? clamp01(finiteOr(rawDamage, 0)) : 0;
+    const pct = Math.round(damage * 100);
+    if (pct !== this.lastDamagePct) {
+      this.lastDamagePct = pct;
+      this.damageValueEl.textContent = `${pct}%`;
+      this.damageBarEl.style.width = `${pct}%`;
+      this.damageEl.classList.toggle('hd-critical', pct >= 65);
+      this.damageEl.classList.toggle('hd-damaged', pct > 2);
+    }
+    this.damageEl.classList.toggle('hd-visible', damage > 0.02);
   }
 
   // ── Speedometer ────────────────────────────────────────────────────────
 
   private ensureGauge(): void {
     const canvas = this.gaugeCanvas;
-    const cssW = canvas.clientWidth || 260;
-    const cssH = canvas.clientHeight || 260;
+    const cssW = canvas.clientWidth || 300;
+    const cssH = canvas.clientHeight || 300;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     const bw = Math.max(1, Math.round(cssW * dpr));
     const bh = Math.max(1, Math.round(cssH * dpr));
@@ -352,19 +532,19 @@ export class HUD {
     this.gaugeCtx = canvas.getContext('2d');
     this.gaugeDpr = dpr;
     const size = Math.min(cssW, cssH);
-    const s = size / 260;
+    const s = size / 300;
     this.gauge = {
       w: cssW,
       h: cssH,
       cx: cssW / 2,
-      cy: cssH * 0.445,
-      r: size * 0.369,
+      cy: cssH / 2,
+      r: size * 0.34,
       s,
     };
-    this.fontSpeed = `800 ${42 * s}px ${FONT_STACK}`;
-    this.fontUnit = `600 ${8.5 * s}px ${FONT_STACK}`;
-    this.fontGear = `800 ${12.5 * s}px ${FONT_STACK}`;
-    this.fontBoost = `600 ${7.5 * s}px ${FONT_STACK}`;
+    this.fontSpeed = `800 ${58 * s}px ${FONT_STACK}`;
+    this.fontUnit = `700 ${8.5 * s}px ${FONT_STACK}`;
+    this.fontGear = `800 ${13 * s}px ${FONT_STACK}`;
+    this.fontMicro = `700 ${7.2 * s}px ${FONT_STACK}`;
     this.buildGaugeStatic();
   }
 
@@ -381,46 +561,58 @@ export class HUD {
     c.setTransform(this.gaugeDpr, 0, 0, this.gaugeDpr, 0, 0);
     c.clearRect(0, 0, w, h);
 
-    // Decorative outer ring.
+    // Outer hairline rings.
     c.beginPath();
-    c.arc(cx, cy, r + 13 * s, 0, TAU);
-    c.strokeStyle = 'rgba(244, 247, 255, 0.045)';
+    c.arc(cx, cy, r + 17 * s, 0, TAU);
+    c.strokeStyle = 'rgba(245, 247, 252, 0.055)';
     c.lineWidth = 1;
     c.stroke();
 
-    // Base arc.
+    c.beginPath();
+    c.arc(cx, cy, r - 40 * s, 0, TAU);
+    c.strokeStyle = 'rgba(245, 247, 252, 0.035)';
+    c.lineWidth = 1;
+    c.stroke();
+
+    // Speed track.
     c.beginPath();
     c.arc(cx, cy, r, GAUGE_START, GAUGE_START + GAUGE_SWEEP);
-    c.strokeStyle = 'rgba(244, 247, 255, 0.09)';
-    c.lineWidth = 2.2 * s;
+    c.strokeStyle = 'rgba(245, 247, 252, 0.085)';
+    c.lineWidth = 3.6 * s;
     c.lineCap = 'round';
     c.stroke();
 
     // Redline arc.
     c.beginPath();
-    c.arc(cx, cy, r, GAUGE_START + GAUGE_SWEEP * 0.86, GAUGE_START + GAUGE_SWEEP);
-    c.strokeStyle = 'rgba(255, 106, 61, 0.42)';
-    c.lineWidth = 3.4 * s;
+    c.arc(
+      cx,
+      cy,
+      r,
+      GAUGE_START + GAUGE_SWEEP * REDLINE_FRACTION,
+      GAUGE_START + GAUGE_SWEEP,
+    );
+    c.strokeStyle = 'rgba(255, 92, 48, 0.5)';
+    c.lineWidth = 4.2 * s;
     c.stroke();
 
     // Tick marks.
     c.lineCap = 'round';
-    for (let i = 0; i <= 48; i += 1) {
-      const angle = GAUGE_START + (i / 48) * GAUGE_SWEEP;
+    for (let i = 0; i <= TICK_COUNT; i += 1) {
+      const angle = GAUGE_START + (i / TICK_COUNT) * GAUGE_SWEEP;
       const major = i % 4 === 0;
       const half = i % 2 === 0;
-      const outer = r - 4 * s;
-      const inner = outer - (major ? 11 * s : half ? 7 * s : 4 * s);
+      const outer = r - 5 * s;
+      const inner = outer - (major ? 12 * s : half ? 8 * s : 5 * s);
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
       c.beginPath();
       c.moveTo(cx + cos * outer, cy + sin * outer);
       c.lineTo(cx + cos * inner, cy + sin * inner);
       c.strokeStyle = major
-        ? 'rgba(244, 247, 255, 0.62)'
+        ? 'rgba(245, 247, 252, 0.56)'
         : half
-          ? 'rgba(244, 247, 255, 0.26)'
-          : 'rgba(244, 247, 255, 0.13)';
+          ? 'rgba(245, 247, 252, 0.24)'
+          : 'rgba(245, 247, 252, 0.12)';
       c.lineWidth = major ? 1.6 * s : 1 * s;
       c.stroke();
     }
@@ -428,29 +620,45 @@ export class HUD {
     // Scale labels every 40 km/h.
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.font = `600 ${8 * s}px ${FONT_STACK}`;
-    for (let i = 0; i <= 48; i += 8) {
-      const angle = GAUGE_START + (i / 48) * GAUGE_SWEEP;
-      const radius = r - 23 * s;
-      const value = Math.round((i / 48) * GAUGE_MAX_KPH);
-      c.fillStyle = value >= 200 ? 'rgba(255, 138, 92, 0.85)' : 'rgba(244, 247, 255, 0.38)';
+    c.font = `600 ${9 * s}px ${FONT_STACK}`;
+    for (let i = 0; i <= TICK_COUNT; i += LABEL_EVERY) {
+      const angle = GAUGE_START + (i / TICK_COUNT) * GAUGE_SWEEP;
+      const radius = r - 27 * s;
+      const value = Math.round((i / TICK_COUNT) * GAUGE_MAX_KPH);
+      c.fillStyle =
+        value >= 200 ? 'rgba(255, 138, 92, 0.9)' : 'rgba(245, 247, 252, 0.42)';
       c.fillText(String(value), cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius);
     }
 
+    // Boost track (outer ring).
+    c.beginPath();
+    c.arc(cx, cy, r + 9 * s, GAUGE_START, GAUGE_START + GAUGE_SWEEP);
+    c.strokeStyle = 'rgba(245, 247, 252, 0.06)';
+    c.lineWidth = 2.4 * s;
+    c.lineCap = 'round';
+    c.stroke();
+
     this.gaugeStatic = canvas;
 
-    // Gradients are tied to the context; rebuild whenever the canvas resizes.
-    const rpm = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
+    // Gradients are tied to the live context; rebuild whenever the canvas resizes.
+    const speed = ctx.createLinearGradient(cx - r, cy + r, cx + r, cy - r);
+    speed.addColorStop(0, '#ffd0a6');
+    speed.addColorStop(0.45, ACCENT_WARM);
+    speed.addColorStop(0.82, ACCENT);
+    speed.addColorStop(1, '#ff3d2e');
+    this.speedGradient = speed;
+
+    const rpm = ctx.createLinearGradient(cx - 46 * s, cy, cx + 46 * s, cy);
     rpm.addColorStop(0, ACCENT_2);
-    rpm.addColorStop(0.55, '#9fe8ff');
-    rpm.addColorStop(0.82, ACCENT);
+    rpm.addColorStop(0.5, '#9fe8ff');
+    rpm.addColorStop(0.8, ACCENT);
     rpm.addColorStop(1, '#ff3d2e');
     this.rpmGradient = rpm;
 
     const boost = ctx.createLinearGradient(cx - 56 * s, cy, cx + 56 * s, cy);
     boost.addColorStop(0, ACCENT_2);
-    boost.addColorStop(0.55, '#8fe6ff');
-    boost.addColorStop(1, ACCENT);
+    boost.addColorStop(0.6, '#8fe6ff');
+    boost.addColorStop(1, '#ffb46e');
     this.boostGradient = boost;
   }
 
@@ -464,124 +672,146 @@ export class HUD {
     if (!ctx) return;
     const { cx, cy, r, s } = this.gauge;
     const dpr = this.gaugeDpr;
+    const frac = clamp01(this.needleKph / GAUGE_MAX_KPH);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.gaugeCanvas.width, this.gaugeCanvas.height);
     if (this.gaugeStatic) ctx.drawImage(this.gaugeStatic, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // RPM arc.
-    const rpmClamped = clamp01(this.shownRpm);
-    if (rpmClamped > 0.002 && this.rpmGradient) {
+    // Ticks brighten as the needle sweeps past them.
+    ctx.lineCap = 'round';
+    const litTicks = Math.floor(frac * TICK_COUNT);
+    for (let i = 0; i <= litTicks; i += 1) {
+      const angle = GAUGE_START + (i / TICK_COUNT) * GAUGE_SWEEP;
+      const major = i % 4 === 0;
+      const half = i % 2 === 0;
+      const outer = r - 5 * s;
+      const inner = outer - (major ? 12 * s : half ? 8 * s : 5 * s);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
       ctx.beginPath();
-      ctx.arc(cx, cy, r + 7 * s, GAUGE_START, GAUGE_START + GAUGE_SWEEP * rpmClamped);
-      ctx.strokeStyle = this.rpmGradient;
-      ctx.lineWidth = 3.2 * s;
-      ctx.lineCap = 'round';
+      ctx.moveTo(cx + cos * outer, cy + sin * outer);
+      ctx.lineTo(cx + cos * inner, cy + sin * inner);
+      ctx.strokeStyle = major
+        ? 'rgba(255, 206, 170, 0.82)'
+        : half
+          ? 'rgba(255, 196, 156, 0.42)'
+          : 'rgba(255, 190, 150, 0.24)';
+      ctx.lineWidth = major ? 1.6 * s : 1 * s;
       ctx.stroke();
-      if (rpmClamped > 0.86) {
-        ctx.save();
-        ctx.shadowColor = ACCENT;
-        ctx.shadowBlur = 12 * s;
-        ctx.stroke();
-        ctx.restore();
-      }
     }
 
-    // Boost bar.
-    const barW = 112 * s;
-    const barH = 4 * s;
-    const barX = cx - barW / 2;
-    const barY = cy + 118 * s;
-    roundRect(ctx, barX, barY, barW, barH, barH / 2);
-    ctx.fillStyle = 'rgba(244, 247, 255, 0.09)';
-    ctx.fill();
-    const boostClamped = clamp01(Number.isFinite(boost) ? boost : 0);
-    if (boostClamped > 0.004 && this.boostGradient) {
+    // Speed sweep.
+    if (frac > 0.002 && this.speedGradient) {
       ctx.save();
-      if (boosting) {
-        ctx.shadowColor = ACCENT;
-        ctx.shadowBlur = 10 * s;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, GAUGE_START, GAUGE_START + GAUGE_SWEEP * frac);
+      ctx.strokeStyle = this.speedGradient;
+      ctx.lineWidth = 3.6 * s;
+      ctx.lineCap = 'round';
+      if (frac > 0.8) {
+        ctx.shadowColor = 'rgba(255, 92, 48, 0.85)';
+        ctx.shadowBlur = 14 * s;
       }
-      roundRect(ctx, barX, barY, Math.max(barH, barW * boostClamped), barH, barH / 2);
-      ctx.fillStyle = this.boostGradient;
+      ctx.stroke();
+      ctx.restore();
+
+      const tipAngle = GAUGE_START + GAUGE_SWEEP * frac;
+      ctx.save();
+      ctx.shadowColor = ACCENT;
+      ctx.shadowBlur = 12 * s;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(tipAngle) * r, cy + Math.sin(tipAngle) * r, 3.2 * s, 0, TAU);
+      ctx.fillStyle = '#fff5ec';
       ctx.fill();
       ctx.restore();
     }
-    ctx.font = this.fontBoost;
+
+    // Boost arc (outer).
+    const b = clamp01(boost);
+    if (b > 0.004 && this.boostGradient) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 9 * s, GAUGE_START, GAUGE_START + GAUGE_SWEEP * b);
+      ctx.strokeStyle = this.boostGradient;
+      ctx.lineWidth = 2.4 * s;
+      ctx.lineCap = 'round';
+      if (boosting) {
+        ctx.shadowColor = ACCENT_2;
+        ctx.shadowBlur = 12 * s;
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // RPM bar inside the top of the dial.
+    const rpmClamped = clamp01(this.shownRpm);
+    const barW = 92 * s;
+    const barH = 3.2 * s;
+    const barX = cx - barW / 2;
+    const barY = cy - 54 * s;
+    roundRect(ctx, barX, barY, barW, barH, barH / 2);
+    ctx.fillStyle = 'rgba(245, 247, 252, 0.1)';
+    ctx.fill();
+    if (rpmClamped > 0.004 && this.rpmGradient) {
+      ctx.save();
+      if (rpmClamped > 0.86) {
+        ctx.shadowColor = ACCENT;
+        ctx.shadowBlur = 10 * s;
+      }
+      roundRect(ctx, barX, barY, Math.max(barH, barW * rpmClamped), barH, barH / 2);
+      ctx.fillStyle = this.rpmGradient;
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = boosting ? 'rgba(255, 138, 92, 0.9)' : 'rgba(244, 247, 255, 0.38)';
-    ctx.fillText('BOOST', cx, cy + 111 * s);
-
-    // Needle.
-    const needleAngle = GAUGE_START + GAUGE_SWEEP * clamp01(this.needleKph / GAUGE_MAX_KPH);
-    const needleLen = r - 18 * s;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(needleAngle);
-    ctx.beginPath();
-    ctx.moveTo(-7 * s, 0);
-    ctx.lineTo(needleLen, 0);
-    ctx.lineTo(-7 * s, 2.8 * s);
-    ctx.lineTo(-7 * s, -2.8 * s);
-    ctx.closePath();
-    ctx.fillStyle = ACCENT;
-    ctx.shadowColor = 'rgba(255, 106, 61, 0.85)';
-    ctx.shadowBlur = 12 * s;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.beginPath();
-    ctx.moveTo(2 * s, 0);
-    ctx.lineTo(needleLen - 6 * s, 0);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
-    ctx.lineWidth = 1 * s;
-    ctx.stroke();
-    ctx.restore();
-
-    // Hub.
-    ctx.beginPath();
-    ctx.arc(cx, cy, 8 * s, 0, TAU);
-    ctx.fillStyle = '#080c14';
-    ctx.fill();
-    ctx.strokeStyle = ACCENT;
-    ctx.lineWidth = 2 * s;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy, 2.8 * s, 0, TAU);
-    ctx.fillStyle = ACCENT;
-    ctx.fill();
+    ctx.textBaseline = 'middle';
+    ctx.font = this.fontMicro;
+    ctx.fillStyle = 'rgba(245, 247, 252, 0.36)';
+    ctx.fillText('R P M', cx, cy - 63 * s);
 
     // Digital speed.
-    ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.font = this.fontSpeed;
-    ctx.fillStyle = '#f4f7ff';
-    ctx.shadowColor = 'rgba(255, 106, 61, 0.32)';
-    ctx.shadowBlur = 16 * s;
-    ctx.fillText(String(Math.round(Math.abs(speedKph))), cx, cy + 58 * s);
+    ctx.fillStyle = '#f8faff';
+    ctx.shadowColor = 'rgba(255, 106, 61, 0.34)';
+    ctx.shadowBlur = 18 * s;
+    ctx.fillText(String(Math.round(speedKph)), cx, cy + 6 * s);
     ctx.shadowBlur = 0;
+
     ctx.font = this.fontUnit;
-    ctx.fillStyle = 'rgba(244, 247, 255, 0.42)';
-    ctx.fillText('KM/H', cx, cy + 73 * s);
+    ctx.fillStyle = 'rgba(245, 247, 252, 0.5)';
+    ctx.fillText('K M / H', cx, cy + 23 * s);
 
     // Gear badge.
     const safeGear = Number.isFinite(gear) ? Math.floor(gear) : 0;
     const gearLabel = safeGear < 0 ? 'R' : safeGear === 0 ? 'N' : String(Math.min(6, safeGear));
-    const gw = 42 * s;
-    const gh = 20 * s;
+    const gw = 46 * s;
+    const gh = 22 * s;
     const gx = cx - gw / 2;
-    const gy = cy + 82 * s;
-    roundRect(ctx, gx, gy, gw, gh, 5 * s);
-    ctx.fillStyle = 'rgba(8, 12, 20, 0.6)';
+    const gy = cy + 38 * s;
+    roundRect(ctx, gx, gy, gw, gh, 6 * s);
+    ctx.fillStyle = 'rgba(7, 11, 19, 0.72)';
     ctx.fill();
-    ctx.strokeStyle = gear < 0 ? 'rgba(255, 106, 61, 0.7)' : 'rgba(244, 247, 255, 0.16)';
+    ctx.strokeStyle =
+      safeGear < 0 ? 'rgba(255, 106, 61, 0.75)' : 'rgba(245, 247, 252, 0.16)';
     ctx.lineWidth = 1 * s;
     ctx.stroke();
     ctx.font = this.fontGear;
-    ctx.fillStyle = gear < 0 ? ACCENT : '#f4f7ff';
+    ctx.fillStyle = safeGear < 0 ? ACCENT : '#f8faff';
     ctx.textBaseline = 'middle';
-    ctx.fillText(gearLabel, cx, gy + gh / 2 + 0.5 * s);
+    ctx.fillText(gearLabel, cx, gy + gh / 2 + 0.8 * s);
+
+    // Boost readout under the gear.
+    ctx.font = this.fontMicro;
+    const boostPct = Math.round(clamp01(boost) * 100);
+    ctx.fillStyle = boosting
+      ? 'rgba(77, 216, 255, 0.95)'
+      : boost > 0.02
+        ? 'rgba(245, 247, 252, 0.46)'
+        : 'rgba(245, 247, 252, 0.24)';
+    ctx.fillText(`BOOST ${boostPct}%`, cx, cy + 74 * s);
     ctx.textBaseline = 'alphabetic';
   }
 
@@ -589,8 +819,8 @@ export class HUD {
 
   private ensureMap(): void {
     const canvas = this.mapCanvas;
-    const cssW = canvas.clientWidth || 220;
-    const cssH = canvas.clientHeight || 220;
+    const cssW = canvas.clientWidth || 210;
+    const cssH = canvas.clientHeight || 210;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     const bw = Math.max(1, Math.round(cssW * dpr));
     const bh = Math.max(1, Math.round(cssH * dpr));
@@ -608,7 +838,11 @@ export class HUD {
 
   private rebuildMapImage(): void {
     const size = Math.max(1, this.world.size || 4000);
-    if (this.mapImage && this.mapWorldSize === size && this.mapSplineCount === this.roads.splines.length) {
+    if (
+      this.mapImage &&
+      this.mapWorldSize === size &&
+      this.mapSplineCount === this.roads.splines.length
+    ) {
       return;
     }
     const res = MAP_WORLD_RES;
@@ -624,9 +858,9 @@ export class HUD {
     this.mapSplineCount = this.roads.splines.length;
 
     const bg = ctx.createRadialGradient(res / 2, res / 2, 0, res / 2, res / 2, res * 0.72);
-    bg.addColorStop(0, '#0b1220');
-    bg.addColorStop(0.65, '#080d17');
-    bg.addColorStop(1, '#05080f');
+    bg.addColorStop(0, '#0a1420');
+    bg.addColorStop(0.62, '#070d16');
+    bg.addColorStop(1, '#04080e');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, res, res);
 
@@ -636,7 +870,9 @@ export class HUD {
     for (let m = -half; m <= half; m += 100) {
       const p = (m + half) * scale;
       const major = Math.round(m) % 500 === 0;
-      ctx.strokeStyle = major ? 'rgba(120, 190, 220, 0.075)' : 'rgba(140, 190, 220, 0.03)';
+      ctx.strokeStyle = major
+        ? 'rgba(120, 190, 220, 0.085)'
+        : 'rgba(140, 190, 220, 0.03)';
       ctx.beginPath();
       ctx.moveTo(p, 0);
       ctx.lineTo(p, res);
@@ -676,20 +912,20 @@ export class HUD {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    ctx.lineWidth = widthPx + 4;
-    ctx.strokeStyle = 'rgba(77, 216, 255, 0.10)';
+    ctx.lineWidth = widthPx + 5;
+    ctx.strokeStyle = 'rgba(77, 216, 255, 0.1)';
     ctx.stroke();
 
-    ctx.lineWidth = widthPx + 1.6;
-    ctx.strokeStyle = 'rgba(3, 6, 12, 0.85)';
+    ctx.lineWidth = widthPx + 1.8;
+    ctx.strokeStyle = 'rgba(2, 5, 10, 0.9)';
     ctx.stroke();
 
     ctx.lineWidth = widthPx;
-    ctx.strokeStyle = 'rgba(196, 218, 240, 0.66)';
+    ctx.strokeStyle = 'rgba(206, 226, 246, 0.72)';
     ctx.stroke();
 
-    ctx.lineWidth = Math.max(0.9, widthPx * 0.13);
-    ctx.strokeStyle = 'rgba(255, 106, 61, 0.55)';
+    ctx.lineWidth = Math.max(0.9, widthPx * 0.14);
+    ctx.strokeStyle = 'rgba(255, 122, 72, 0.62)';
     ctx.setLineDash([7, 9]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -710,9 +946,10 @@ export class HUD {
     ctx.clearRect(0, 0, w, h);
 
     // Inner vignette so the map reads as a lens.
-    const vignette = ctx.createRadialGradient(cx, cy, radius * 0.55, cx, cy, radius);
+    const vignette = ctx.createRadialGradient(cx, cy, radius * 0.48, cx, cy, radius);
     vignette.addColorStop(0, 'rgba(4, 7, 12, 0)');
-    vignette.addColorStop(1, 'rgba(4, 7, 12, 0.62)');
+    vignette.addColorStop(0.78, 'rgba(4, 7, 12, 0.25)');
+    vignette.addColorStop(1, 'rgba(4, 7, 12, 0.78)');
     ctx.fillStyle = vignette;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, TAU);
@@ -721,12 +958,13 @@ export class HUD {
     // Rim.
     ctx.beginPath();
     ctx.arc(cx, cy, radius - 1.5, 0, TAU);
-    ctx.strokeStyle = 'rgba(244, 247, 255, 0.18)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(245, 247, 252, 0.2)';
+    ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(cx, cy, radius - 7, 0, TAU);
-    ctx.strokeStyle = 'rgba(244, 247, 255, 0.05)';
+    ctx.arc(cx, cy, radius - 8, 0, TAU);
+    ctx.strokeStyle = 'rgba(245, 247, 252, 0.055)';
+    ctx.lineWidth = 1;
     ctx.stroke();
 
     // Tick ring.
@@ -738,7 +976,7 @@ export class HUD {
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
       ctx.lineTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
-      ctx.strokeStyle = major ? 'rgba(244, 247, 255, 0.34)' : 'rgba(244, 247, 255, 0.11)';
+      ctx.strokeStyle = major ? 'rgba(245, 247, 252, 0.36)' : 'rgba(245, 247, 252, 0.11)';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -747,7 +985,7 @@ export class HUD {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 9px ${FONT_STACK}`;
-    ctx.fillStyle = 'rgba(244, 247, 255, 0.85)';
+    ctx.fillStyle = 'rgba(245, 247, 252, 0.88)';
     ctx.fillText('N', cx, 15);
     ctx.beginPath();
     ctx.moveTo(cx, 21);
@@ -759,9 +997,9 @@ export class HUD {
 
     // Scale bar.
     const barW = Math.round(w * 0.28);
-    const barY = h - 20;
+    const barY = h - 19;
     const barX = cx - barW / 2;
-    ctx.strokeStyle = 'rgba(244, 247, 255, 0.5)';
+    ctx.strokeStyle = 'rgba(245, 247, 252, 0.5)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(barX, barY);
@@ -773,7 +1011,7 @@ export class HUD {
     ctx.stroke();
     const metres = Math.round((MAP_VIEW_METERS * barW) / w / 10) * 10;
     ctx.font = `600 7.5px ${FONT_STACK}`;
-    ctx.fillStyle = 'rgba(244, 247, 255, 0.55)';
+    ctx.fillStyle = 'rgba(245, 247, 252, 0.55)';
     ctx.fillText(`${metres} M`, cx, barY - 8);
 
     this.mapChrome = canvas;
@@ -799,7 +1037,7 @@ export class HUD {
     ctx.beginPath();
     ctx.arc(cx, cy, radius - 2, 0, TAU);
     ctx.clip();
-    ctx.fillStyle = '#070b12';
+    ctx.fillStyle = '#070c14';
     ctx.fillRect(0, 0, w, h);
 
     const crop = MAP_VIEW_METERS * this.mapScale;
@@ -813,14 +1051,24 @@ export class HUD {
     const heading = Math.atan2(fx, -fz);
     ctx.save();
     ctx.translate(cx, cy);
+    ctx.rotate(heading);
+
+    // Heading cone.
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 30, -Math.PI / 2 - 0.36, -Math.PI / 2 + 0.36);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(77, 216, 255, 0.075)';
+    ctx.fill();
+
     if (drifting) {
       ctx.beginPath();
-      ctx.arc(0, 0, 15, 0, TAU);
-      ctx.strokeStyle = 'rgba(255, 106, 61, 0.45)';
-      ctx.lineWidth = 1;
+      ctx.arc(0, 0, 14, 0, TAU);
+      ctx.strokeStyle = 'rgba(255, 106, 61, 0.5)';
+      ctx.lineWidth = 1.2;
       ctx.stroke();
     }
-    ctx.rotate(heading);
+
     ctx.shadowColor = 'rgba(77, 216, 255, 0.9)';
     ctx.shadowBlur = 10;
     ctx.beginPath();
@@ -829,7 +1077,7 @@ export class HUD {
     ctx.lineTo(0, 3);
     ctx.lineTo(-6, 6);
     ctx.closePath();
-    ctx.fillStyle = '#f4f7ff';
+    ctx.fillStyle = '#f8faff';
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.strokeStyle = ACCENT_2;

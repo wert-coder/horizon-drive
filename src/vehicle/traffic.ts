@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import type { Collider, RoadSpline, RoadQuery, WorldSampler } from '../core/types';
+import { CAR_PAINTS, loadCarModel, paintForIndex } from './car-model';
+import type { CarModel } from './car-model';
 
-const TRAFFIC_COUNT = 12;
+const TRAFFIC_COUNT = 10;
 const LANE_FRACTION = 0.22;
 const LOOK_AHEAD = 25;
-const PLAYER_RANGE = 26;
+const PLAYER_RANGE = 42;
 const ACCEL = 4.5;
 const BRAKE = 10;
-const WHEEL_RADIUS = 0.3;
+/** Deceleration the AI plans with (< BRAKE so it always stops in time). */
+const PLANNING_DECEL = 8;
+const WHEEL_RADIUS = 0.33;
+const FALLBACK_WHEEL_RADIUS = 0.3;
+const HEADLIGHT_LEVEL = 0.3;
 
 /* Dynamic collider presented to the player car. */
 const TRAFFIC_COLLIDER_RADIUS = 1.35;
@@ -16,16 +22,33 @@ const CONTACT_RADIUS = 2.75;
 const BUMP_TIME = 1.1;
 const BUMP_SPEED = 3.5;
 
+/* Following gaps (center-to-center, meters). */
+const PLAYER_STOP_GAP = 3.2;
+const PLAYER_HARD_GAP = 3.0;
+const PLAYER_LATERAL = 4.6;
+const PLAYER_HARD_LATERAL = 2.2;
+const TRAFFIC_FOLLOW_GAP = 4.8;
+const TRAFFIC_HARD_GAP = 4.0;
+const TRAFFIC_HARD_LATERAL = 1.7;
+
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const finite = (v: number, fallback = 0): number =>
+  Number.isFinite(v) ? v : fallback;
 
 type RoadKind = 'highway' | 'mountain' | 'town';
 
 interface TrafficCar {
+  index: number;
   group: THREE.Group;
-  brakeMat: THREE.MeshStandardMaterial;
-  wheels: THREE.Mesh[];
+  /** Low-poly placeholder, hidden once the GLB coupe attaches. */
+  fallback: THREE.Group;
+  fallbackBrakeMat: THREE.MeshStandardMaterial;
+  fallbackWheels: THREE.Mesh[];
+  /** Real GLB coupe visuals (null until loaded or when loading failed). */
+  model: CarModel | null;
+  brakeLit: boolean;
   spline: RoadSpline;
   kind: RoadKind;
   s: number;
@@ -36,6 +59,8 @@ interface TrafficCar {
   speed: number;
   cruise: number;
   wheelSpin: number;
+  /** Wheel radius for spin rate (updated from the GLB wheel centre height). */
+  wheelRadius: number;
   fx: number;
   fz: number;
   rx: number;
@@ -44,10 +69,30 @@ interface TrafficCar {
   bump: number;
 }
 
+/** Free per-instance GLB materials only — template geometry is shared. */
+function disposeModelMaterials(model: CarModel): void {
+  model.root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      for (let i = 0; i < mat.length; i++) mat[i].dispose();
+    } else if (mat) {
+      mat.dispose();
+    }
+  });
+  model.root.removeFromParent();
+}
+
 /**
  * Spline-following AI traffic. Cars are distributed across the closed road
- * loops, keep to a lane, slow for the player / other cars ahead, and bias
- * sideways when the player is close. All per-frame work is allocation-free.
+ * loops, keep to a lane, slow for the player / other cars ahead, bias
+ * sideways when the player is close and yield after contact.
+ *
+ * Visuals: each car starts with a low-poly fallback and is upgraded in place
+ * to the shared GLB coupe (`car-model.ts`, per-car paint + light materials).
+ * If the GLB cannot load, the fallback simply stays. All per-frame work is
+ * allocation-free.
  */
 export class TrafficSystem {
   readonly group = new THREE.Group();
@@ -58,11 +103,14 @@ export class TrafficSystem {
 
   private readonly cars: TrafficCar[] = [];
   private initialized = false;
+  private modelsRequested = false;
+  private disposed = false;
   private randState = 0x9e3779b9;
 
   private readonly point = new THREE.Vector3();
   private readonly tangent = new THREE.Vector3();
 
+  /* Fallback template resources (owned; disposed once). */
   private readonly bodyGeo: THREE.BoxGeometry;
   private readonly cabinGeo: THREE.BoxGeometry;
   private readonly wheelGeo: THREE.CylinderGeometry;
@@ -80,7 +128,7 @@ export class TrafficSystem {
 
     this.bodyGeo = new THREE.BoxGeometry(1.8, 0.5, 4);
     this.cabinGeo = new THREE.BoxGeometry(1.5, 0.42, 1.8);
-    this.wheelGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.2, 10);
+    this.wheelGeo = new THREE.CylinderGeometry(FALLBACK_WHEEL_RADIUS, FALLBACK_WHEEL_RADIUS, 0.2, 10);
     this.wheelGeo.rotateZ(Math.PI / 2);
     this.lightGeo = new THREE.BoxGeometry(0.35, 0.1, 0.06);
     this.tailGeo = new THREE.BoxGeometry(0.42, 0.1, 0.06);
@@ -100,16 +148,13 @@ export class TrafficSystem {
       emissiveIntensity: 1.6,
       roughness: 0.2,
     });
-    const palette = [
-      0xe6e7ea, 0x1c1f26, 0x2f5f8e, 0x8d2428, 0x4d6d40,
-      0xcbb04a, 0x7b8088, 0x9c5c2c, 0x37506b, 0xb8b9bd,
-    ];
-    this.bodyMats = palette.map(
+    /* Same palette as the hero car so a fallback -> GLB swap keeps its color. */
+    this.bodyMats = CAR_PAINTS.map(
       (color) =>
         new THREE.MeshStandardMaterial({
           color,
           metalness: 0.55,
-          roughness: 0.4,
+          roughness: 0.38,
         }),
     );
 
@@ -117,17 +162,20 @@ export class TrafficSystem {
   }
 
   update(dt: number, playerPos: THREE.Vector3): void {
+    if (this.disposed) return;
     if (!this.initialized) this.tryInit(playerPos);
     if (this.cars.length === 0) return;
 
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
     if (step <= 0) return;
-    const px = Number.isFinite(playerPos.x) ? playerPos.x : 0;
-    const pz = Number.isFinite(playerPos.z) ? playerPos.z : 0;
+    const px = playerPos && Number.isFinite(playerPos.x) ? playerPos.x : 0;
+    const pz = playerPos && Number.isFinite(playerPos.z) ? playerPos.z : 0;
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       let target = car.cruise;
+      /** Max meters the car may advance this step (hard no-penetration guard). */
+      let advanceLimit = Infinity;
       let biasTarget = 0;
       const fx = car.fx;
       const fz = car.fz;
@@ -136,39 +184,42 @@ export class TrafficSystem {
       const cx = car.group.position.x;
       const cz = car.group.position.z;
 
-      /* Player avoidance + lateral bias. */
+      /* Player avoidance: plan a stop before the player, bias away, and
+         never drive through them even if they appear right in front. */
       const pdx = px - cx;
       const pdz = pz - cz;
       const pDistSq = pdx * pdx + pdz * pdz;
       if (pDistSq < PLAYER_RANGE * PLAYER_RANGE) {
         const ahead = pdx * fx + pdz * fz;
         const lateral = pdx * rx + pdz * rz;
+        const absLat = Math.abs(lateral);
         if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
           car.bump = BUMP_TIME;
         }
-        if (ahead > -5 && Math.abs(lateral) < 4.6) {
-          if (ahead > 0 && ahead < 24) {
-            const limit = car.cruise * clamp((ahead - 3) / 16, 0.08, 1);
-            if (limit < target) target = limit;
-          }
-          if (ahead > -1) {
-            const side = lateral >= 0 ? -1 : 1;
-            biasTarget = side * car.spline.width * 0.14;
-            if (ahead > 0 && ahead < 12) {
-              target = Math.min(target, Math.max(2.5, ahead * 0.7));
-            }
-          }
+        if (ahead > 0 && ahead < PLAYER_RANGE && absLat < PLAYER_LATERAL) {
+          /* Speed from which BRAKE can still stop within (ahead - stopGap). */
+          const gap = ahead - PLAYER_STOP_GAP;
+          const vAllow = gap > 0 ? Math.sqrt(2 * PLANNING_DECEL * gap) : 0;
+          if (vAllow < target) target = vAllow;
+        }
+        if (ahead > -1 && ahead < 18 && absLat < PLAYER_LATERAL) {
+          biasTarget = (lateral >= 0 ? -1 : 1) * car.spline.width * 0.14;
+        }
+        if (ahead > 0.6 && absLat < PLAYER_HARD_LATERAL) {
+          /* Hard guard for a player genuinely in front of the car. */
+          const limit = ahead > PLAYER_HARD_GAP ? ahead - PLAYER_HARD_GAP : 0;
+          if (limit < advanceLimit) advanceLimit = limit;
         }
       }
 
-      /* Struck/yield reaction: slow and brake, keep the lane so the player
-         can steer around; resumes cruise shortly after contact ends. */
+      /* Struck/yield reaction: slow and brake after contact, keep the lane so
+         the player can steer around, then resume cruise once clear. */
       if (car.bump > 0) {
-        target = Math.min(target, BUMP_SPEED);
+        if (target > BUMP_SPEED) target = BUMP_SPEED;
         car.bump = Math.max(0, car.bump - step);
       }
 
-      /* Traffic ahead in the same lane / oncoming bias. */
+      /* Traffic ahead: follow the same lane, bias around others. */
       for (let j = 0; j < this.cars.length; j++) {
         if (j === i) continue;
         const other = this.cars[j];
@@ -180,9 +231,28 @@ export class TrafficSystem {
         const lateral = odx * rx + odz * rz;
         if (Math.abs(lateral) > 3.1) continue;
         const sameDir = other.fx * fx + other.fz * fz > 0;
+        const absLat = Math.abs(lateral);
         if (sameDir) {
-          const limit = car.cruise * clamp((ahead - 4) / 16, 0.12, 1);
-          if (limit < target) target = limit;
+          if (absLat < 2.3) {
+            const gap = ahead - TRAFFIC_FOLLOW_GAP;
+            if (gap <= 0) {
+              target = 0;
+            } else {
+              /* Match the leader and only close the gap gently. */
+              const follow = Math.min(
+                other.speed + gap * 1.2,
+                other.speed + Math.sqrt(2 * PLANNING_DECEL * gap),
+              );
+              if (follow < target) target = follow;
+            }
+            if (absLat < TRAFFIC_HARD_LATERAL) {
+              const limit = ahead > TRAFFIC_HARD_GAP ? ahead - TRAFFIC_HARD_GAP : 0;
+              if (limit < advanceLimit) advanceLimit = limit;
+            }
+          } else {
+            const limit = car.cruise * clamp((ahead - 4) / 16, 0.12, 1);
+            if (limit < target) target = limit;
+          }
           if (ahead < 12) {
             biasTarget += (lateral >= 0 ? -1 : 1) * car.spline.width * 0.05;
           }
@@ -191,23 +261,36 @@ export class TrafficSystem {
         }
       }
 
+      target = finite(target, 0);
+      if (target < 0) target = 0;
+
+      /* Lateral bias only shifts while rolling (no strafing on the spot). */
+      const laneMove = clamp(car.speed / 2.5, 0, 1);
       const biasLimit = car.spline.width * 0.17;
+      const biasStep = Math.min(1, 2.2 * step) * laneMove;
       car.bias = clamp(
-        car.bias + (biasTarget - car.bias) * Math.min(1, 2.2 * step),
+        car.bias + (biasTarget - car.bias) * biasStep,
         -biasLimit,
         biasLimit,
       );
 
-      target = Math.max(2, target);
+      if (!Number.isFinite(car.speed)) car.speed = 0;
+      car.speed = Math.max(0, car.speed);
       if (target < car.speed) {
         car.speed = Math.max(target, car.speed - BRAKE * step);
       } else {
         car.speed = Math.min(target, car.speed + ACCEL * step);
       }
+      if (!Number.isFinite(car.speed)) car.speed = 0;
 
-      /* Advance along the spline. */
+      /* Advance along the spline, honoring the hard gap guard. */
+      let advance = car.speed * step;
+      if (advance > advanceLimit) {
+        advance = advanceLimit > 0 ? advanceLimit : 0;
+        car.speed = advance / step;
+      }
       const spline = car.spline;
-      car.s += car.speed * car.dir * step;
+      car.s += advance * car.dir;
       if (spline.closed) {
         if (spline.length > 0) {
           car.s %= spline.length;
@@ -224,15 +307,29 @@ export class TrafficSystem {
       }
 
       const desiredLane = car.laneBase + car.bias;
-      car.lane += (desiredLane - car.lane) * Math.min(1, 4 * step);
+      car.lane += (desiredLane - car.lane) * Math.min(1, 4 * step) * laneMove;
       this.placeCar(car);
 
-      /* Brake lights + wheel spin. */
-      const braking = target < car.speed - 0.15 || car.speed < car.cruise * 0.86;
-      car.brakeMat.emissiveIntensity = braking ? 2.8 : 0.35;
-      car.wheelSpin += (car.speed / WHEEL_RADIUS) * step;
-      for (let w = 0; w < car.wheels.length; w++) {
-        car.wheels[w].rotation.x = car.wheelSpin;
+      /* Brake / tail lamps. */
+      const braking =
+        car.bump > 0 ||
+        target < car.speed - 0.15 ||
+        car.speed < car.cruise * 0.86;
+      if (braking !== car.brakeLit) {
+        car.brakeLit = braking;
+        car.fallbackBrakeMat.emissiveIntensity = braking ? 2.8 : 0.35;
+        if (car.model) car.model.setBrakes(braking ? 1 : 0);
+      }
+
+      /* Wheel spin. */
+      car.wheelSpin =
+        (car.wheelSpin + (car.speed / car.wheelRadius) * step) % (Math.PI * 2);
+      if (car.model) {
+        const wheels = car.model.wheels;
+        for (let w = 0; w < wheels.length; w++) wheels[w].rotation.x = car.wheelSpin;
+      } else {
+        const wheels = car.fallbackWheels;
+        for (let w = 0; w < wheels.length; w++) wheels[w].rotation.x = car.wheelSpin;
       }
     }
   }
@@ -243,14 +340,14 @@ export class TrafficSystem {
 
   /**
    * ColliderWorld-compatible query: appends one reusable collider per live
-   * traffic car whose footprint overlaps the query circle. `kind: 'rock'`
-   * gives a solid, heavy-feeling hit (strong speed loss, no light-prop
-   * deflection) without the harsher building response. Does not clear `out`
+   * traffic car whose footprint overlaps the query circle. `kind: 'traffic'`
+   * selects the car-on-car crash response in `Car`. Does not clear `out`
    * (the orchestrator runs props.queryNear first). Allocation-free.
    */
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
-    if (this.cars.length === 0) return out;
-    const reach = radius + TRAFFIC_COLLIDER_RADIUS;
+    if (this.disposed || this.cars.length === 0) return out;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius)) return out;
+    const reach = Math.max(0, radius) + TRAFFIC_COLLIDER_RADIUS;
     const reachSq = reach * reach;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i].collider;
@@ -264,12 +361,68 @@ export class TrafficSystem {
   }
 
   /* ---------------------------------------------------------------- */
-  /* Spawning                                                         */
+  /* GLB visual upgrade                                                */
+  /* ---------------------------------------------------------------- */
+
+  private async upgradeVisuals(): Promise<void> {
+    if (this.modelsRequested) return;
+    this.modelsRequested = true;
+    const cars = this.cars;
+    for (let i = 0; i < cars.length; i++) {
+      if (this.disposed) return;
+      let model: CarModel;
+      try {
+        model = await loadCarModel();
+      } catch {
+        /* No GLB available: every car keeps its fallback visuals. */
+        return;
+      }
+      if (this.disposed) {
+        disposeModelMaterials(model);
+        return;
+      }
+      try {
+        this.attachModel(cars[i], model);
+      } catch {
+        cars[i].model = null;
+        disposeModelMaterials(model);
+      }
+    }
+  }
+
+  private attachModel(car: TrafficCar, model: CarModel): void {
+    const root = model.root;
+    root.position.set(0, 0, 0);
+    root.rotation.set(0, 0, 0);
+    root.scale.set(1, 1, 1);
+
+    const glbRadius = Math.abs(model.wheels[0]?.position.y ?? 0);
+    if (Number.isFinite(glbRadius) && glbRadius > 0.15 && glbRadius < 0.8) {
+      car.wheelRadius = glbRadius;
+    }
+
+    model.setPaint(paintForIndex(car.index));
+    model.setDamage(0);
+    model.setReverse(false);
+    model.setBoost(false);
+    model.setHeadlights(HEADLIGHT_LEVEL);
+    model.setBrakes(car.brakeLit ? 1 : 0);
+    for (let w = 0; w < model.wheels.length; w++) {
+      model.wheels[w].rotation.x = car.wheelSpin;
+    }
+
+    car.model = model;
+    car.group.add(root);
+    car.fallback.visible = false;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Spawning                                                          */
   /* ---------------------------------------------------------------- */
 
   private tryInit(playerPos: THREE.Vector3): void {
     const all = this.roads.splines;
-    if (all.length === 0) return;
+    if (!all || all.length === 0) return;
     let candidates: RoadSpline[] = [];
     for (let i = 0; i < all.length; i++) {
       if (all[i].samples.length >= 2 && all[i].length > 1) candidates.push(all[i]);
@@ -308,9 +461,10 @@ export class TrafficSystem {
     }
 
     /* Phase each loop so one car starts ~90 m from the player's nearest point. */
-    const px = Number.isFinite(playerPos.x) ? playerPos.x : 0;
-    const pz = Number.isFinite(playerPos.z) ? playerPos.z : 0;
+    const px = playerPos && Number.isFinite(playerPos.x) ? playerPos.x : 0;
+    const pz = playerPos && Number.isFinite(playerPos.z) ? playerPos.z : 0;
 
+    let carIndex = 0;
     for (let j = 0; j < candidates.length; j++) {
       const spline = candidates[j];
       const count = assignments[j].length;
@@ -329,12 +483,14 @@ export class TrafficSystem {
           s = clamp(s, 0, spline.length);
         }
         const laneBase = dir * spline.width * LANE_FRACTION;
-        const car = this.makeCar(spline, kind, dir, s, laneBase, cruise);
+        const car = this.makeCar(carIndex, spline, kind, dir, s, laneBase, cruise);
         this.cars.push(car);
+        carIndex++;
       }
     }
 
     this.initialized = true;
+    void this.upgradeVisuals();
   }
 
   private nearestDistance(spline: RoadSpline, x: number, z: number): number {
@@ -355,6 +511,7 @@ export class TrafficSystem {
   }
 
   private makeCar(
+    index: number,
     spline: RoadSpline,
     kind: RoadKind,
     dir: 1 | -1,
@@ -363,18 +520,20 @@ export class TrafficSystem {
     cruise: number,
   ): TrafficCar {
     const group = new THREE.Group();
-    const body = new THREE.Mesh(
-      this.bodyGeo,
-      this.bodyMats[Math.floor(this.rand() * this.bodyMats.length)],
-    );
+    const fallback = new THREE.Group();
+    group.add(fallback);
+
+    const bodyMat =
+      this.bodyMats[((index % this.bodyMats.length) + this.bodyMats.length) % this.bodyMats.length];
+    const body = new THREE.Mesh(this.bodyGeo, bodyMat);
     body.position.y = 0.55;
     body.castShadow = true;
-    group.add(body);
+    fallback.add(body);
 
     const cabin = new THREE.Mesh(this.cabinGeo, this.glassMat);
     cabin.position.set(0, 0.93, -0.24);
     cabin.castShadow = true;
-    group.add(cabin);
+    fallback.add(cabin);
 
     const wheels: THREE.Mesh[] = [];
     const wx = 0.76;
@@ -382,17 +541,17 @@ export class TrafficSystem {
     for (const x of [-wx, wx]) {
       for (const z of [wz, -wz]) {
         const wheel = new THREE.Mesh(this.wheelGeo, this.wheelMat);
-        wheel.position.set(x, WHEEL_RADIUS, z);
-        group.add(wheel);
+        wheel.position.set(x, FALLBACK_WHEEL_RADIUS, z);
+        wheel.castShadow = true;
+        fallback.add(wheel);
         wheels.push(wheel);
       }
     }
 
-    const headMat = this.headMat;
     for (const x of [-0.56, 0.56]) {
-      const lamp = new THREE.Mesh(this.lightGeo, headMat);
+      const lamp = new THREE.Mesh(this.lightGeo, this.headMat);
       lamp.position.set(x, 0.62, 2.03);
-      group.add(lamp);
+      fallback.add(lamp);
     }
 
     const brakeMat = new THREE.MeshStandardMaterial({
@@ -404,15 +563,19 @@ export class TrafficSystem {
     for (const x of [-0.56, 0.56]) {
       const lamp = new THREE.Mesh(this.tailGeo, brakeMat);
       lamp.position.set(x, 0.62, -2.03);
-      group.add(lamp);
+      fallback.add(lamp);
     }
 
     this.group.add(group);
 
     const car: TrafficCar = {
+      index,
       group,
-      brakeMat,
-      wheels,
+      fallback,
+      fallbackBrakeMat: brakeMat,
+      fallbackWheels: wheels,
+      model: null,
+      brakeLit: false,
       spline,
       kind,
       s,
@@ -423,6 +586,7 @@ export class TrafficSystem {
       speed: cruise,
       cruise,
       wheelSpin: 0,
+      wheelRadius: WHEEL_RADIUS,
       fx: 0,
       fz: 1,
       rx: 1,
@@ -433,7 +597,7 @@ export class TrafficSystem {
         z: 0,
         radius: TRAFFIC_COLLIDER_RADIUS,
         height: TRAFFIC_COLLIDER_HEIGHT,
-        kind: 'rock',
+        kind: 'traffic',
       },
       bump: 0,
     };
@@ -451,21 +615,28 @@ export class TrafficSystem {
     const fx = this.tangent.x * car.dir;
     const fz = this.tangent.z * car.dir;
     const len = Math.hypot(fx, fz);
-    if (len > 1e-5) {
+    if (len > 1e-5 && Number.isFinite(len)) {
       car.fx = fx / len;
       car.fz = fz / len;
+    }
+    if (!Number.isFinite(car.fx) || !Number.isFinite(car.fz)) {
+      car.fx = 0;
+      car.fz = 1;
     }
     car.rx = car.fz;
     car.rz = -car.fx;
 
-    const x = this.point.x + car.rx * car.lane;
-    const z = this.point.z + car.rz * car.lane;
-    const y = this.world.heightAt(x, z);
+    let x = this.point.x + car.rx * car.lane;
+    let z = this.point.z + car.rz * car.lane;
+    if (!Number.isFinite(x)) x = finite(this.point.x);
+    if (!Number.isFinite(z)) z = finite(this.point.z);
+    const rawY = this.world.heightAt(x, z);
+    const y = Number.isFinite(rawY) ? rawY : 0;
     car.group.position.set(x, y + 0.02, z);
     const col = car.collider;
-    col.x = Number.isFinite(x) ? x : 0;
-    col.y = Number.isFinite(y) ? y : 0;
-    col.z = Number.isFinite(z) ? z : 0;
+    col.x = x;
+    col.y = y;
+    col.z = z;
     if (!Number.isFinite(car.bump)) car.bump = 0;
 
     const yaw = Math.atan2(car.fx, car.fz);
@@ -477,7 +648,13 @@ export class TrafficSystem {
       x - car.fx * 1.4,
       z - car.fz * 1.4,
     );
-    const pitch = clamp(Math.atan2(hBehind - hAhead, 2.8) * 0.7, -0.25, 0.25);
+    const pitch = clamp(
+      Number.isFinite(hAhead) && Number.isFinite(hBehind)
+        ? Math.atan2(hBehind - hAhead, 2.8) * 0.7
+        : 0,
+      -0.25,
+      0.25,
+    );
     car.group.rotation.set(pitch, yaw, 0, 'YXZ');
   }
 
@@ -530,7 +707,7 @@ export class TrafficSystem {
       i = lo;
     }
 
-    let p0 = samples[i];
+    const p0 = samples[i];
     let p1: (typeof samples)[number];
     let span: number;
     if (i === n - 1) {
@@ -553,6 +730,9 @@ export class TrafficSystem {
     outPoint.copy(p0.point).lerp(p1.point, t);
     outTangent.copy(p0.tangent).lerp(p1.tangent, t);
     if (outTangent.lengthSq() < 1e-8) outTangent.copy(p0.tangent);
+    if (outTangent.lengthSq() < 1e-8 || !Number.isFinite(outTangent.x) || !Number.isFinite(outTangent.z)) {
+      outTangent.set(0, 0, 1);
+    }
     outTangent.normalize();
   }
 
@@ -582,14 +762,27 @@ export class TrafficSystem {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.scene.remove(this.group);
-    this.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        const mat = obj.material;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else mat.dispose();
-      }
-    });
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.model) disposeModelMaterials(car.model);
+      car.fallbackBrakeMat.dispose();
+      car.model = null;
+    }
+    this.cars.length = 0;
+
+    /* Fallback template resources are owned here (shared across cars). */
+    this.bodyGeo.dispose();
+    this.cabinGeo.dispose();
+    this.wheelGeo.dispose();
+    this.lightGeo.dispose();
+    this.tailGeo.dispose();
+    this.glassMat.dispose();
+    this.wheelMat.dispose();
+    this.headMat.dispose();
+    for (let i = 0; i < this.bodyMats.length; i++) this.bodyMats[i].dispose();
   }
 }

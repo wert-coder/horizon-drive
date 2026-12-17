@@ -97,3 +97,22 @@ task changes state. Keep IDs stable.
 - [ ] Radio stations / procedural synthwave
 - [ ] Mobile touch controls
 - [ ] Ghost replay of best run
+
+## Wave 3 — AAA overhaul
+
+- [x] W3-01 Hero car modelled in Blender (lofted coupe, arches, glass, forged
+      wheels, brakes, carbon aero) exported to `public/models/car.glb`
+- [x] W3-02 GLB loader/material contract, per-instance paint, crash damage
+- [x] W3-03 Procedural PMREM studio-sky IBL + paint/glass tuning
+- [x] W3-04 Crash impacts stop the car, damage + camera/HUD/audio feedback
+- [x] W3-05 Chase/far/hood camera rebuild: springs, lean, FOV kick, shake API
+- [x] W3-06 Traffic upgrade to GLB coupes with per-car paint + lights
+- [x] W3-07 Audio overhaul: crash/gate/finish/UI ticks, pause bus, mix
+- [x] W3-08 UI overhaul: HUD, title/pause/settings, focus trap, responsive CSS
+- [x] W3-09 World dressing rebuild: town, nature, guardrails, power lines,
+      billboards, turbines, night lights, colliders
+- [x] W3-10 Road/terrain overhaul: bed carve, exact ribbon heights, junction
+      warp, procedural asphalt/lane textures, curbs, 9% max grade
+- [x] W3-11 Integration: title orbit, env intensity, FOV/shake wiring, QA hooks
+- [x] W3-12 QA harnesses: `qa:aaa` acceptance + `qa:visual` hero screenshots
+- [x] W3-13 Full QA sweep, fresh screenshots, docs, commit

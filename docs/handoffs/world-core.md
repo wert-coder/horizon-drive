@@ -314,3 +314,103 @@ far backdrop logic and the road-poke fix are unchanged.
 - **Harness note:** in Node, the terrain now calls
   `ctx.createImageData` / `ctx.putImageData`; any headless harness must stub
   them (browser Canvas2D has both natively).
+
+## Wave 3 — AAA road/terrain overhaul (current)
+
+Status: source complete; `npx tsc --noEmit` clean; the custom headless harness
+passes every check. No commits, and no `npm run build` / `preview` / `qa` was
+run (task rules). Only `src/world/roads.ts`, `src/world/terrain.ts` and this
+note belong to this work; the rest of the tree has other agents' uncommitted
+changes.
+
+### Roads (`src/world/roads.ts`)
+
+- `RoadHeightSample` now has `bedCarve`; `roadHeightNear()` returns the drive
+  surface (asphalt top) plus the depth the rendered terrain mesh must be sunk
+  beneath it. `heightAt`, `surfaceAt`, traffic and the car all read the same
+  surface.
+- Added exact drawn-triangle queries (`ribbonHeightAt` / `ribbonSurfaceAt`) so
+  the drive height follows the visible asphalt triangles, including connector
+  junction tilts and the ribbon diagonal split. `ribbonHeightAt` is used by
+  `roadHeightNear`; `ribbonSurfaceAt` also lets junction code compare against
+  the loop's actual drawn surface.
+- Junction geometry now warps the whole connector cross-section to the loop's
+  local height field near each end, then clamps connector asphalt edges below
+  the loop's drawn triangles anywhere the two ribbons overlap. The uphill
+  connector shoulder is no longer buried by the loop verge; connector asphalt
+  is guaranteed at least 5 mm under loop asphalt in the overlap.
+- `adoptLoop` only adopts a loop surface when the query is inside the loop's
+  actual paved half-width. Previously a point just outside the loop edge could
+  report the loop's `distance`/`halfWidth`, misclassifying a connector
+  centerline as dirt.
+- Vertical stack: asphalt top +0.06, shoulder inner +0.04, shoulder outer
+  +0.03, rendered ground = drive surface − `BED_CARVE` (0.24). Connector
+  asphalt/shoulder sit 1 cm lower. `SHOULDER_OUTER_LIFT` was raised from 0.015
+  to 0.03 so the coarse 10.4 m terrain mesh (which can overshoot the analytic
+  verge by ~2.4 cm) cannot bury the gravel edge.
+- `FLAT_VERGE = 17`, `BLEND_SHOULDER = 10`; connector junction blend
+  `JUNCTION_BLEND_IN = 24`, `OUT = 90`, `MATCH_OUT = 90`. The flat verge
+  exceeds the 14.7 m terrain-cell diagonal plus the 2.2 m shoulder.
+- Grade limiting runs on the sampled centerline: cyclic forward/backward
+  limiter for closed loops, pinned-endpoint limiter for connectors, with the
+  junction shelf locked so the limiter cannot drag it down. Sampled grades:
+  highway 5.5%, mountain 9.0%, town 7.5%, connectors 6.8 / 8.0 / 4.0 / 8.0%.
+- Road visuals: per-style/per-width procedural asphalt `CanvasTexture`
+  (1024×1024, aggregate + tire wear, markings baked from physical lane
+  offsets), arc-length V, anisotropy 16, shared gravel/concrete textures,
+  cached materials by style+width. Highway gets four lanes with dashed white
+  dividers and solid edges; town/rural get two lanes with dashed white center;
+  mountain gets double yellow. Shoulders are three-column ribbons with a
+  0.45 m skirt; the town loop has a 0.28 m concrete curb with dropped-curb gaps
+  around connector mouths. `dispose()` releases geometries, materials,
+  textures and the spatial grid and is idempotent.
+
+### Terrain (`src/world/terrain.ts`)
+
+- The western massif now sits inside the mountain loop
+  (`MASSIF_X/Z = -580/-330`, radii 230×270) so the road wraps its base instead
+  of climbing the crags; the secondary ridge moved west
+  (`RIDGE_X/Z = -1450/-900`). Mountain-loop natural range is now about
+  −16…25 m, keeping the 9% road profile to ~4.6 m fill / 10.2 m cut.
+- The rendered ground mesh is carved by `bedCarve` under road ribbons;
+  `heightAt` remains the drive surface. Dirt/dust tint uses edge-relative
+  `roadDist = near.distance - near.halfWidth`, so it follows every road width.
+- Snow, rock strata, far-ring seam and vertex-color logic were rechecked; the
+  far ring still shares the playfield boundary vertices.
+
+### Verification (custom harness, temp workspace only)
+
+- 7 splines with ids/widths 14/10/9/10/10/10/10, closed flags, finite samples;
+  spawn `connector-origin` at 0.036 m, `heightAt(0,0) = 4.698`,
+  `surfaceAt(0,0) = asphalt`.
+- 15 road meshes, 66,714 triangles, 4 asphalt textures (1024², anisotropy 16),
+  gravel 256², concrete 128×256; town curb top normals all upward.
+- Terrain: 148,225 ground vertices, y ∈ [−25.6, 257.0], 17,934 snow-tinted
+  vertices, far seam max |dy| 0.0001 m.
+- Asphalt vs rendered terrain: 0 samples below, min clearance +0.052 m.
+- Shoulder top vs rendered terrain: 0 samples buried below −2 cm, min −0.009 m.
+- Drive height vs drawn asphalt mesh: max 0.013 m.
+- Connector asphalt vs loop asphalt (custom probe): 0 pokes, min +0.005 m.
+- Build: terrain ≈ 600 ms, roads ≈ 500 ms, `setRoads` ≈ 442 ms.
+  Runtime: `heightAt` ≈ 2.69 µs, `closest` ≈ 1.99 µs, `surfaceAt` ≈ 10.24 µs.
+- `roads.dispose()` and `terrain.dispose()` are idempotent and detach groups.
+
+### Notes / next steps
+
+- The harness's `meshTopAt` originally had a barycentric vertex swap that
+  overstated the drive/asphalt mismatch; it was corrected to use explicit
+  triangle barycentrics before the final numbers above.
+- Near a junction, `surfaceAt` can legitimately report `asphalt` just outside
+  one road's edge where another road's pavement overlaps. The probe's
+  "edge+0.5 should be dirt" expectation only holds away from junctions.
+- `loopAsphaltSurface` assumes loop ribbons are built before connectors (true
+  for the current spline order: three loops, then four connectors). If that
+  order changes, prebuild loop ribbons or fall back to centerline heights.
+- Connector grades max out at 8.0% (mountain 9.0%); still drivable, but worth a
+  browser drive-through. A visual pass for lane-line scale, asphalt brightness,
+  curb gaps and junction seams is still recommended.
+- If road build time matters, the main new cost is repeated
+  `nearestOnSpline`/`ribbonSurfaceAt` calls during connector ribbon building;
+  cache per-column loop queries or only run the exact clamp in the junction
+  zones.
+

@@ -30,6 +30,8 @@ const defaultSettings: GameSettings = {
   muted: false,
   steerSensitivity: 1,
   dayCycleMinutes: 24,
+  fov: 62,
+  cameraShake: 0.6,
 };
 const settings: GameSettings = { ...defaultSettings, ...(save.loadSettings() ?? {}) };
 
@@ -55,6 +57,11 @@ const chase = new ChaseCamera(camera, car, terrain);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, terrain);
 const audio = new EngineAudio();
+car.onCrash = (intensity, kind) => {
+  chase.shake(intensity);
+  hud.crash(intensity);
+  audio.crash(intensity, kind);
+};
 
 const sprintRoot = document.createElement('div');
 sprintRoot.id = 'sprint';
@@ -80,6 +87,7 @@ let mode: Mode = 'title';
 let stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
 let autosaveTimer = 20;
 let fps = 60;
+let titleOrbit = 0;
 
 const spawn = findSpawn();
 
@@ -105,6 +113,8 @@ function applySettings(updated: GameSettings): void {
   engine.setQuality(settings.quality);
   audio.setSettings(settings.volume, settings.muted);
   input.steerSensitivity = settings.steerSensitivity;
+  chase.setBaseFov(settings.fov);
+  chase.setShakeScale(settings.cameraShake);
   sky.setDayLength(settings.dayCycleMinutes * 60);
 }
 
@@ -117,6 +127,8 @@ function beginDrive(): void {
   audio.setPaused(false);
   input.steerSensitivity = settings.steerSensitivity;
   engine.setQuality(settings.quality);
+  chase.setBaseFov(settings.fov);
+  chase.setShakeScale(settings.cameraShake);
   sky.setDayLength(settings.dayCycleMinutes * 60);
   chase.snap();
   autosaveTimer = 20;
@@ -240,6 +252,7 @@ input.onSprint = () => {
 input.onMute = () => {
   settings.muted = !settings.muted;
   audio.setSettings(settings.volume, settings.muted);
+  menus.setSettings(settings);
   save.saveSettings(settings);
   hud.toast(settings.muted ? 'MUTED' : 'SOUND ON');
 };
@@ -254,7 +267,9 @@ sky.setDayLength(settings.dayCycleMinutes * 60);
 engine.onFrame((dt) => {
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
-  car.setNight(nightAmount(sky.timeOfDay));
+  const night = nightAmount(sky.timeOfDay);
+  car.setNight(night);
+  engine.setEnvironmentIntensity(0.9 - 0.62 * night);
 
   if (mode === 'playing') {
     car.update(dt, input.controls);
@@ -287,6 +302,15 @@ engine.onFrame((dt) => {
       saveGame(true);
     }
   } else {
+    if (mode === 'title') {
+      titleOrbit += dt * 0.16;
+      const t = car.telemetry.position;
+      const yaw = Math.atan2(car.telemetry.forward.x, car.telemetry.forward.z) + Math.PI +
+        Math.sin(titleOrbit) * 0.24;
+      const dist = 7.6 + Math.sin(titleOrbit * 0.7) * 0.5;
+      camera.position.set(t.x + Math.sin(yaw) * dist, t.y + 2.45, t.z + Math.cos(yaw) * dist);
+      camera.lookAt(t.x, t.y + 0.72, t.z);
+    }
     sky.update(mode === 'paused' ? 0 : dt, camera.position);
     if (mode === 'paused') {
       hud.update({
@@ -322,6 +346,9 @@ window.__HD__ = {
     fps: Math.round(fps),
     pos: car.telemetry.position.toArray().map((n) => +n.toFixed(2)),
     speedKph: +car.telemetry.speedKph.toFixed(1),
+    heading: +Math.atan2(car.telemetry.forward.x, car.telemetry.forward.z).toFixed(3),
+    damage: +(car.telemetry.damage ?? 0).toFixed(3),
+    carModel: car.usesGlb,
     gear: car.telemetry.gear,
     rpm: +car.telemetry.rpm.toFixed(2),
     surface: car.telemetry.surface,
