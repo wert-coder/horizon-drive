@@ -88,9 +88,9 @@ await shot('03-accelerating');
 await page.keyboard.down('KeyA');
 await sleep(900);
 await page.keyboard.up('KeyA');
-await page.keyboard.down('Space');
+await page.keyboard.down('KeyX');
 await sleep(800);
-await page.keyboard.up('Space');
+await page.keyboard.up('KeyX');
 await shot('04-drift');
 console.log('drift', JSON.stringify(await state()));
 

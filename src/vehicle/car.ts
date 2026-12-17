@@ -40,8 +40,8 @@ const STEER_RETURN = 12;
 
 /* Lateral grip. 17.5 m/s^2 ~ 1.78 g of cornering force on asphalt: arcade-
  * sharp turn-in without the car snapping into a spin. */
-const LAT_ACCEL_MAX = 17.5;
-const LAT_RATE = 8.0;
+const LAT_ACCEL_MAX = 19.0;
+const LAT_RATE = 11.0;
 const MAX_YAW_RATE = 3.0;
 
 /* Handbrake: rear grip drops and yaw authority rises for a catchable slide. */
@@ -60,8 +60,8 @@ const TORQUE_PEAK = 0.22;
 const BRAKE_ACCEL = 10.0;
 const REVERSE_ACCEL = 5.2;
 const DRAG = 0.00045;
-const ROLLING = 0.24;
-const ENGINE_BRAKE = 0.5;
+const ROLLING = 0.3;
+const ENGINE_BRAKE = 1.2;
 const OFFROAD_DRAG = 0.9;
 const BOOST_ACCEL = 5.0;
 const BOOST_TRACTION = 1.6;
@@ -279,6 +279,15 @@ export class Car {
   private steerAngle = 0;
   private accumulator = 0;
   private time = 0;
+  /* Fixed-step render interpolation: physics runs at 120 Hz, so without this
+   * the car advances in 8.33 ms quanta. On 50 / 144 Hz displays that shows up
+   * as frame-to-frame judder ("shake") even when the simulation is smooth. */
+  private readonly prevPos = new THREE.Vector3();
+  private prevYaw = 0;
+  private readonly renderPos = new THREE.Vector3();
+  private renderYaw = 0;
+  private lastAlpha = 0;
+  private lastLerpX = 0;
 
   private boost = 1;
   private boosting = false;
@@ -399,7 +408,9 @@ export class Car {
 
     this.telemetry = {
       damage: 0,
-      position: this.pos,
+      // Must be a distinct vector: syncTelemetry writes the interpolated
+      // render position here, and physics keeps integrating `this.pos`.
+      position: new THREE.Vector3(),
       quaternion: new THREE.Quaternion(),
       forward: new THREE.Vector3(0, 0, 1),
       velocity: new THREE.Vector3(),
@@ -716,11 +727,24 @@ export class Car {
 
     let iterations = 0;
     while (this.accumulator >= FIXED_STEP && iterations < MAX_SUBSTEPS) {
+      this.prevPos.copy(this.pos);
+      this.prevYaw = this.yaw;
       this.physicsStep(FIXED_STEP, controls);
       this.accumulator -= FIXED_STEP;
       iterations++;
     }
-    if (iterations === MAX_SUBSTEPS) this.accumulator = 0;
+    const exhausted = iterations === MAX_SUBSTEPS;
+    if (exhausted) this.accumulator = 0;
+
+    /* Render at the interpolated point between the last two physics states.
+     * The leftover accumulator is exactly how far the next step has "aged". */
+    const alpha = exhausted ? 1 : clamp(this.accumulator / FIXED_STEP, 0, 1);
+    this.lastAlpha = alpha;
+    this.lastLerpX = this.prevPos.x + (this.pos.x - this.prevPos.x) * alpha;
+    this.renderPos.lerpVectors(this.prevPos, this.pos, alpha);
+    this.renderYaw = wrapAngle(
+      this.prevYaw + wrapAngle(this.yaw - this.prevYaw) * alpha,
+    );
 
     this.updateVisuals(step, controls);
     this.updateEffects(step, controls);
@@ -740,6 +764,10 @@ export class Car {
     this.groundY = avgGround;
     this.prevGround = avgGround;
     this.groundInit = true;
+    this.prevPos.copy(this.pos);
+    this.prevYaw = this.yaw;
+    this.renderPos.copy(this.pos);
+    this.renderYaw = this.yaw;
 
     this.vel.set(0, 0, 0);
     this.vy = 0;
@@ -821,6 +849,7 @@ export class Car {
     brake: 0,
     handbrake: false,
     boost: false,
+    horn: false,
   };
   private boostLocked = false;
 
@@ -999,6 +1028,14 @@ export class Car {
       if (throttle < 0.05 && brake < 0.05 && speedAbs > 0.2) {
         aLong -= Math.sign(vF) * ENGINE_BRAKE;
       }
+      if (throttle < 0.05 && brake < 0.05 && !handbrake && speedAbs < 1.5) {
+        /* Hold at rest: without this, slope gravity creeps the car downhill
+         * "on its own" after the player lifts off. Friction decays vF to zero
+         * and cancels the residual slope pull once nearly stopped. */
+        const slopePull = GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
+        aLong -= clamp(vF * 5, -5, 5);
+        if (speedAbs < 0.6) aLong -= slopePull;
+      }
       aLong -= (1 - grip) * OFFROAD_DRAG * clamp(speedAbs / 12, 0, 1);
     }
     aLong -= DRAG * vF * Math.abs(vF);
@@ -1025,7 +1062,7 @@ export class Car {
       Math.abs(controls.steer) > 0.2;
     let yawLimit = baseLatLimit / Math.max(Math.abs(vF), 2.5);
     if (handbrake) yawLimit *= HANDBRAKE_YAW_MULT;
-    else if (liftOff) yawLimit *= 1.05;
+    else if (liftOff) yawLimit *= 0.92;
     yawLimit = Math.min(yawLimit, MAX_YAW_RATE);
 
     let targetYaw = (vF / WHEELBASE) * Math.tan(this.steerAngle);
@@ -1058,7 +1095,8 @@ export class Car {
       latRate *= HANDBRAKE_LAT_RATE;
       latLimit *= HANDBRAKE_LAT_LIMIT;
     } else if (liftOff) {
-      latRate *= 0.94;
+      /* Lift-off should tuck the car back in line, not loosen the rear. */
+      latRate *= 1.3;
     }
     if (grounded && speedAbs > 0.12) {
       const dv = clamp(vL * latRate * h, -latLimit * h, latLimit * h);
@@ -1297,9 +1335,9 @@ export class Car {
   private syncTelemetry(): void {
     const t = this.telemetry;
     t.damage = this.damage;
-    t.position.copy(this.pos);
+    t.position.copy(this.renderPos);
     t.quaternion.copy(this.group.quaternion);
-    t.forward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    t.forward.set(Math.sin(this.renderYaw), 0, Math.cos(this.renderYaw));
     t.velocity.set(this.vel.x, this.vy, this.vel.z);
     t.speedKph = Math.hypot(this.vel.x, this.vel.z) * 3.6;
     t.rpm = this.rpm;
@@ -1317,14 +1355,14 @@ export class Car {
   /* ---------------------------------------------------------------- */
 
   private updateVisuals(dt: number, controls: CarControls): void {
-    const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
+    const avgGround = this.sampleWheels(this.renderPos.x, this.renderPos.z, this.renderYaw);
     this.groundY = avgGround;
 
-    this.group.position.copy(this.pos);
-    this.group.rotation.set(0, this.yaw, 0);
+    this.group.position.copy(this.renderPos);
+    this.group.rotation.set(0, this.renderYaw, 0);
 
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
+    const fx = Math.sin(this.renderYaw);
+    const fz = Math.cos(this.renderYaw);
     const vF = this.vel.x * fx + this.vel.z * fz;
     const speed = Math.hypot(this.vel.x, this.vel.z);
 
@@ -1336,7 +1374,7 @@ export class Car {
     for (let i = 0; i < 4; i++) {
       const pivot = this.wheelPivots[i];
       pivot.position.y = clamp(
-        this.wheelGroundY[i] + radius - this.pos.y,
+        this.wheelGroundY[i] + radius - this.renderPos.y,
         -0.38,
         0.06,
       );

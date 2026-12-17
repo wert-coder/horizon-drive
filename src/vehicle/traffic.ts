@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import type { Collider, RoadSpline, RoadQuery, WorldSampler } from '../core/types';
-import { CAR_PAINTS, loadCarModel, paintForIndex } from './car-model';
-import type { CarModel } from './car-model';
+import { CAR_PAINTS, loadTrafficKit } from './car-model';
+import type { TrafficKit } from './car-model';
 
-const TRAFFIC_COUNT = 10;
-const LANE_FRACTION = 0.22;
+const TRAFFIC_COUNT = 44;
 const LOOK_AHEAD = 25;
 const PLAYER_RANGE = 42;
+/** Traffic farther than this from the player is hidden (beyond readable range). */
+const VISIBLE_RANGE = 1050;
+/** Beyond this distance NPC cars use the low-detail wheel LOD. */
+const LOD_RANGE = 72;
 const ACCEL = 4.5;
 const BRAKE = 10;
 /** Deceleration the AI plans with (< BRAKE so it always stops in time). */
@@ -25,11 +28,8 @@ const BUMP_SPEED = 3.5;
 /* Following gaps (center-to-center, meters). */
 const PLAYER_STOP_GAP = 3.2;
 const PLAYER_HARD_GAP = 3.0;
-const PLAYER_LATERAL = 4.6;
-const PLAYER_HARD_LATERAL = 2.2;
 const TRAFFIC_FOLLOW_GAP = 4.8;
 const TRAFFIC_HARD_GAP = 4.0;
-const TRAFFIC_HARD_LATERAL = 1.7;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -39,6 +39,40 @@ const finite = (v: number, fallback = 0): number =>
 
 type RoadKind = 'highway' | 'mountain' | 'town';
 
+/** Merged GLB visuals attached to a traffic car (shared kit geometries). */
+interface TrafficVisual {
+  root: THREE.Group;
+  wheels: THREE.Mesh[];
+  /** Toggle close-detail shadows / full wheels for far traffic. */
+  setDetailed(detailed: boolean): void;
+  setBrakes(level: number): void;
+  dispose(): void;
+}
+
+/** Lanes per direction and lane geometry, matching the road paint layout. */
+function lanesPerDir(spline: RoadSpline, kind: RoadKind): number {
+  if (kind !== 'highway') return 1;
+  return Math.max(2, Math.round(spline.width / 7));
+}
+
+function laneWidthOf(spline: RoadSpline, kind: RoadKind): number {
+  if (kind === 'highway') return (spline.width - 1) / (lanesPerDir(spline, kind) * 2);
+  const edge = kind === 'town' ? 0.35 : 0.4;
+  return (spline.width - 2 * edge) * 0.5;
+}
+
+/** Right-hand lane centre offset from the centreline (positive = right). */
+function laneOffsetOf(spline: RoadSpline, kind: RoadKind, slot: number): number {
+  const half = spline.width * 0.5;
+  if (kind === 'highway') {
+    const perDir = lanesPerDir(spline, kind);
+    const laneW = laneWidthOf(spline, kind);
+    const idx = perDir + (((slot % perDir) + perDir) % perDir);
+    return -half + 0.5 + (idx + 0.5) * laneW;
+  }
+  return (spline.width - (kind === 'town' ? 0.7 : 0.8)) * 0.25;
+}
+
 interface TrafficCar {
   index: number;
   group: THREE.Group;
@@ -46,13 +80,18 @@ interface TrafficCar {
   fallback: THREE.Group;
   fallbackBrakeMat: THREE.MeshStandardMaterial;
   fallbackWheels: THREE.Mesh[];
-  /** Real GLB coupe visuals (null until loaded or when loading failed). */
-  model: CarModel | null;
+  /** Merged GLB coupe visuals (null until loaded or when loading failed). */
+  visual: TrafficVisual | null;
+  /** Current LOD state (true = close-up kit with full wheels + shadows). */
+  detailed: boolean;
   brakeLit: boolean;
   spline: RoadSpline;
   kind: RoadKind;
   s: number;
   dir: 1 | -1;
+  /** Positive lane centre distance for the current direction (+dir). */
+  laneOffset: number;
+  laneWidth: number;
   laneBase: number;
   lane: number;
   bias: number;
@@ -67,21 +106,6 @@ interface TrafficCar {
   rz: number;
   collider: Collider;
   bump: number;
-}
-
-/** Free per-instance GLB materials only — template geometry is shared. */
-function disposeModelMaterials(model: CarModel): void {
-  model.root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const mat = mesh.material;
-    if (Array.isArray(mat)) {
-      for (let i = 0; i < mat.length; i++) mat[i].dispose();
-    } else if (mat) {
-      mat.dispose();
-    }
-  });
-  model.root.removeFromParent();
 }
 
 /**
@@ -120,6 +144,10 @@ export class TrafficSystem {
   private readonly wheelMat: THREE.MeshStandardMaterial;
   private readonly headMat: THREE.MeshStandardMaterial;
   private readonly bodyMats: THREE.MeshStandardMaterial[];
+  /* Merged traffic materials (shared across all NPCs). */
+  private readonly trafficStaticMat: THREE.MeshStandardMaterial;
+  private readonly trafficHeadMat: THREE.MeshStandardMaterial;
+  private readonly trafficPaintMats: THREE.MeshPhysicalMaterial[];
 
   constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery) {
     this.scene = scene;
@@ -157,6 +185,30 @@ export class TrafficSystem {
           roughness: 0.38,
         }),
     );
+    this.trafficStaticMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.35,
+      roughness: 0.42,
+      envMapIntensity: 1.05,
+    });
+    this.trafficHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xfff4dc,
+      emissive: 0xffe9b8,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+      metalness: 0,
+    });
+    this.trafficPaintMats = CAR_PAINTS.map(
+      (color) =>
+        new THREE.MeshPhysicalMaterial({
+          color,
+          metalness: 0.55,
+          roughness: 0.3,
+          clearcoat: 0.82,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 1.15,
+        }),
+    );
 
     scene.add(this.group);
   }
@@ -183,12 +235,29 @@ export class TrafficSystem {
       const rz = car.rz;
       const cx = car.group.position.x;
       const cz = car.group.position.z;
+      const laneW = car.laneWidth;
+      const playerFollowLat = Math.min(3.0, Math.max(2.2, laneW * 0.72));
+      const playerHardLat = Math.min(2.5, Math.max(1.9, laneW * 0.62));
+      const followLat = Math.max(1.8, laneW * 0.58);
+      const biasLimit = Math.min(1.7, laneW * 0.45);
 
       /* Player avoidance: plan a stop before the player, bias away, and
          never drive through them even if they appear right in front. */
       const pdx = px - cx;
       const pdz = pz - cz;
       const pDistSq = pdx * pdx + pdz * pdz;
+      if (pDistSq > VISIBLE_RANGE * VISIBLE_RANGE) {
+        car.group.visible = false;
+        continue;
+      }
+      car.group.visible = true;
+      if (car.visual) {
+        const detailed = pDistSq < LOD_RANGE * LOD_RANGE;
+        if (detailed !== car.detailed) {
+          car.detailed = detailed;
+          car.visual.setDetailed(detailed);
+        }
+      }
       if (pDistSq < PLAYER_RANGE * PLAYER_RANGE) {
         const ahead = pdx * fx + pdz * fz;
         const lateral = pdx * rx + pdz * rz;
@@ -196,16 +265,16 @@ export class TrafficSystem {
         if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
           car.bump = BUMP_TIME;
         }
-        if (ahead > 0 && ahead < PLAYER_RANGE && absLat < PLAYER_LATERAL) {
+        if (ahead > 0 && ahead < PLAYER_RANGE && absLat < playerFollowLat) {
           /* Speed from which BRAKE can still stop within (ahead - stopGap). */
           const gap = ahead - PLAYER_STOP_GAP;
           const vAllow = gap > 0 ? Math.sqrt(2 * PLANNING_DECEL * gap) : 0;
           if (vAllow < target) target = vAllow;
         }
-        if (ahead > -1 && ahead < 18 && absLat < PLAYER_LATERAL) {
-          biasTarget = (lateral >= 0 ? -1 : 1) * car.spline.width * 0.14;
+        if (ahead > -1 && ahead < 18 && absLat < playerFollowLat) {
+          biasTarget = (lateral >= 0 ? -1 : 1) * biasLimit;
         }
-        if (ahead > 0.6 && absLat < PLAYER_HARD_LATERAL) {
+        if (ahead > 0.6 && absLat < playerHardLat) {
           /* Hard guard for a player genuinely in front of the car. */
           const limit = ahead > PLAYER_HARD_GAP ? ahead - PLAYER_HARD_GAP : 0;
           if (limit < advanceLimit) advanceLimit = limit;
@@ -229,11 +298,11 @@ export class TrafficSystem {
         const ahead = odx * fx + odz * fz;
         if (ahead <= 0 || ahead > LOOK_AHEAD) continue;
         const lateral = odx * rx + odz * rz;
-        if (Math.abs(lateral) > 3.1) continue;
+        if (Math.abs(lateral) > laneW * 0.94) continue;
         const sameDir = other.fx * fx + other.fz * fz > 0;
         const absLat = Math.abs(lateral);
         if (sameDir) {
-          if (absLat < 2.3) {
+          if (absLat < followLat) {
             const gap = ahead - TRAFFIC_FOLLOW_GAP;
             if (gap <= 0) {
               target = 0;
@@ -245,7 +314,7 @@ export class TrafficSystem {
               );
               if (follow < target) target = follow;
             }
-            if (absLat < TRAFFIC_HARD_LATERAL) {
+            if (absLat < followLat * 0.9) {
               const limit = ahead > TRAFFIC_HARD_GAP ? ahead - TRAFFIC_HARD_GAP : 0;
               if (limit < advanceLimit) advanceLimit = limit;
             }
@@ -254,10 +323,10 @@ export class TrafficSystem {
             if (limit < target) target = limit;
           }
           if (ahead < 12) {
-            biasTarget += (lateral >= 0 ? -1 : 1) * car.spline.width * 0.05;
+            biasTarget += (lateral >= 0 ? -1 : 1) * biasLimit * 0.5;
           }
         } else if (ahead < 18) {
-          biasTarget += (lateral >= 0 ? -1 : 1) * car.spline.width * 0.07;
+          biasTarget += (lateral >= 0 ? -1 : 1) * biasLimit * 0.65;
         }
       }
 
@@ -266,7 +335,6 @@ export class TrafficSystem {
 
       /* Lateral bias only shifts while rolling (no strafing on the spot). */
       const laneMove = clamp(car.speed / 2.5, 0, 1);
-      const biasLimit = car.spline.width * 0.17;
       const biasStep = Math.min(1, 2.2 * step) * laneMove;
       car.bias = clamp(
         car.bias + (biasTarget - car.bias) * biasStep,
@@ -299,11 +367,11 @@ export class TrafficSystem {
       } else if (car.s < 0) {
         car.s = 0;
         car.dir = 1;
-        car.laneBase = spline.width * LANE_FRACTION;
+        car.laneBase = car.laneOffset;
       } else if (car.s > spline.length) {
         car.s = spline.length;
         car.dir = -1;
-        car.laneBase = -spline.width * LANE_FRACTION;
+        car.laneBase = -car.laneOffset;
       }
 
       const desiredLane = car.laneBase + car.bias;
@@ -318,14 +386,14 @@ export class TrafficSystem {
       if (braking !== car.brakeLit) {
         car.brakeLit = braking;
         car.fallbackBrakeMat.emissiveIntensity = braking ? 2.8 : 0.35;
-        if (car.model) car.model.setBrakes(braking ? 1 : 0);
+        if (car.visual) car.visual.setBrakes(braking ? 1 : 0);
       }
 
       /* Wheel spin. */
       car.wheelSpin =
         (car.wheelSpin + (car.speed / car.wheelRadius) * step) % (Math.PI * 2);
-      if (car.model) {
-        const wheels = car.model.wheels;
+      if (car.visual) {
+        const wheels = car.visual.wheels;
         for (let w = 0; w < wheels.length; w++) wheels[w].rotation.x = car.wheelSpin;
       } else {
         const wheels = car.fallbackWheels;
@@ -367,51 +435,89 @@ export class TrafficSystem {
   private async upgradeVisuals(): Promise<void> {
     if (this.modelsRequested) return;
     this.modelsRequested = true;
-    const cars = this.cars;
-    for (let i = 0; i < cars.length; i++) {
-      if (this.disposed) return;
-      let model: CarModel;
+    let kit: TrafficKit;
+    try {
+      kit = await loadTrafficKit();
+    } catch {
+      /* No GLB available: every car keeps its fallback visuals. */
+      return;
+    }
+    if (this.disposed) return;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.visual) continue;
       try {
-        model = await loadCarModel();
+        this.attachVisual(car, kit);
       } catch {
-        /* No GLB available: every car keeps its fallback visuals. */
-        return;
-      }
-      if (this.disposed) {
-        disposeModelMaterials(model);
-        return;
-      }
-      try {
-        this.attachModel(cars[i], model);
-      } catch {
-        cars[i].model = null;
-        disposeModelMaterials(model);
+        /* keep fallback */
       }
     }
   }
 
-  private attachModel(car: TrafficCar, model: CarModel): void {
-    const root = model.root;
-    root.position.set(0, 0, 0);
-    root.rotation.set(0, 0, 0);
-    root.scale.set(1, 1, 1);
+  private attachVisual(car: TrafficCar, kit: TrafficKit): void {
+    const root = new THREE.Group();
+    const detailed = car.detailed;
+    const paint = new THREE.Mesh(
+      kit.paint,
+      this.trafficPaintMats[((car.index % this.trafficPaintMats.length) + this.trafficPaintMats.length) % this.trafficPaintMats.length],
+    );
+    paint.castShadow = detailed;
+    paint.receiveShadow = true;
+    root.add(paint);
 
-    const glbRadius = Math.abs(model.wheels[0]?.position.y ?? 0);
-    if (Number.isFinite(glbRadius) && glbRadius > 0.15 && glbRadius < 0.8) {
-      car.wheelRadius = glbRadius;
+    const body = new THREE.Mesh(kit.bodyStatic, this.trafficStaticMat);
+    body.castShadow = detailed;
+    body.receiveShadow = true;
+    root.add(body);
+
+    const head = new THREE.Mesh(kit.headlights, this.trafficHeadMat);
+    head.castShadow = false;
+    root.add(head);
+
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: 0x2a0606,
+      emissive: 0xff1616,
+      emissiveIntensity: car.brakeLit ? 4.3 : 0.7,
+      roughness: 0.3,
+      metalness: 0,
+    });
+    const tail = new THREE.Mesh(kit.taillights, tailMat);
+    tail.castShadow = false;
+    root.add(tail);
+
+    const wheels: THREE.Mesh[] = [];
+    for (let w = 0; w < kit.wheels.length; w++) {
+      const wheel = new THREE.Mesh(detailed ? kit.wheels[w] : kit.lowWheel, this.trafficStaticMat);
+      wheel.position.copy(kit.wheelCenters[w]);
+      wheel.rotation.x = car.wheelSpin;
+      wheel.castShadow = detailed;
+      wheel.receiveShadow = true;
+      root.add(wheel);
+      wheels.push(wheel);
     }
 
-    model.setPaint(paintForIndex(car.index));
-    model.setDamage(0);
-    model.setReverse(false);
-    model.setBoost(false);
-    model.setHeadlights(HEADLIGHT_LEVEL);
-    model.setBrakes(car.brakeLit ? 1 : 0);
-    for (let w = 0; w < model.wheels.length; w++) {
-      model.wheels[w].rotation.x = car.wheelSpin;
+    if (Number.isFinite(kit.wheelRadius) && kit.wheelRadius > 0.15 && kit.wheelRadius < 0.8) {
+      car.wheelRadius = kit.wheelRadius;
     }
-
-    car.model = model;
+    car.visual = {
+      root,
+      wheels,
+      setDetailed(isDetailed: boolean): void {
+        paint.castShadow = isDetailed;
+        body.castShadow = isDetailed;
+        for (let w = 0; w < wheels.length; w++) {
+          wheels[w].geometry = isDetailed ? kit.wheels[w] : kit.lowWheel;
+          wheels[w].castShadow = isDetailed;
+        }
+      },
+      setBrakes(level: number): void {
+        tailMat.emissiveIntensity = 0.7 + 3.6 * level;
+      },
+      dispose(): void {
+        root.removeFromParent();
+        tailMat.dispose();
+      },
+    };
     car.group.add(root);
     car.fallback.visible = false;
   }
@@ -433,7 +539,10 @@ export class TrafficSystem {
 
     const weight = (s: RoadSpline): number => {
       const kind = this.kindOf(s);
-      return kind === 'town' ? 1.6 : kind === 'highway' ? 1.1 : 1;
+      if (kind === 'town') return 1.5;
+      if (kind === 'highway') return 1.9;
+      if (s.id.toLowerCase().includes('valley')) return 1.35;
+      return 1.05;
     };
     if (candidates.length > TRAFFIC_COUNT) {
       candidates.sort((a, b) => weight(b) - weight(a));
@@ -470,20 +579,25 @@ export class TrafficSystem {
       const count = assignments[j].length;
       const anchor = this.nearestDistance(spline, px, pz);
       const spacing = spline.length / Math.max(1, count);
+      const kind = this.kindOf(spline);
+      const perDir = lanesPerDir(spline, kind);
       for (let ordinal = 0; ordinal < count; ordinal++) {
-        const dir: 1 | -1 = this.rand() < 0.5 ? -1 : 1;
-        const kind = this.kindOf(spline);
+        /* Alternate directions so every loop carries two-way traffic. */
+        const dir: 1 | -1 = ordinal % 2 === 0 ? 1 : -1;
         const cruise = this.cruiseFor(kind);
         const jitter =
-          (this.rand() - 0.5) * (ordinal === 0 ? 12 : spacing * 0.12);
-        let s = anchor + 90 + ordinal * spacing + jitter;
+          (this.rand() - 0.5) * (ordinal === 0 ? 12 : spacing * 0.14);
+        let s = anchor + 80 + ordinal * spacing + jitter;
         if (spline.closed) {
           s = ((s % spline.length) + spline.length) % spline.length;
         } else {
           s = clamp(s, 0, spline.length);
         }
-        const laneBase = dir * spline.width * LANE_FRACTION;
-        const car = this.makeCar(carIndex, spline, kind, dir, s, laneBase, cruise);
+        /* Keep mostly to the inner lanes; an occasional outer-lane car. */
+        const slot = perDir <= 1 ? 0 : ordinal % 2 === 0 ? (ordinal / 2) % Math.min(2, perDir) : perDir - 1;
+        const laneOffset = laneOffsetOf(spline, kind, slot);
+        const laneBase = dir * laneOffset;
+        const car = this.makeCar(carIndex, spline, kind, dir, s, laneBase, cruise, laneOffset);
         this.cars.push(car);
         carIndex++;
       }
@@ -518,6 +632,7 @@ export class TrafficSystem {
     s: number,
     laneBase: number,
     cruise: number,
+    laneOffset: number,
   ): TrafficCar {
     const group = new THREE.Group();
     const fallback = new THREE.Group();
@@ -574,12 +689,15 @@ export class TrafficSystem {
       fallback,
       fallbackBrakeMat: brakeMat,
       fallbackWheels: wheels,
-      model: null,
+      visual: null,
+      detailed: false,
       brakeLit: false,
       spline,
       kind,
       s,
       dir,
+      laneOffset,
+      laneWidth: laneWidthOf(spline, kind),
       laneBase,
       lane: laneBase,
       bias: 0,
@@ -745,7 +863,8 @@ export class TrafficSystem {
       return 'town';
     }
     if (id.includes('mountain') || id.includes('hill')) return 'mountain';
-    if (spline.width >= 10.5 || spline.length > 2600) return 'highway';
+    if (id.includes('valley') || id.includes('forest') || id.includes('rural')) return 'mountain';
+    if (spline.width >= 14 || spline.length > 3200) return 'highway';
     if (spline.width <= 8.2) return 'town';
     return 'mountain';
   }
@@ -761,6 +880,19 @@ export class TrafficSystem {
     return this.randState / 4294967296;
   }
 
+
+  /** QA readback: total cars, how many carry GLB visuals, how many are visible. */
+  getStats(): { cars: number; glb: number; visible: number } {
+    let glb = 0;
+    let visible = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.visual) glb++;
+      if (c.group.visible) visible++;
+    }
+    return { cars: this.cars.length, glb, visible };
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -768,9 +900,9 @@ export class TrafficSystem {
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      if (car.model) disposeModelMaterials(car.model);
+      if (car.visual) car.visual.dispose();
       car.fallbackBrakeMat.dispose();
-      car.model = null;
+      car.visual = null;
     }
     this.cars.length = 0;
 
@@ -784,5 +916,8 @@ export class TrafficSystem {
     this.wheelMat.dispose();
     this.headMat.dispose();
     for (let i = 0; i < this.bodyMats.length; i++) this.bodyMats[i].dispose();
+    this.trafficStaticMat.dispose();
+    this.trafficHeadMat.dispose();
+    for (let i = 0; i < this.trafficPaintMats.length; i++) this.trafficPaintMats[i].dispose();
   }
 }

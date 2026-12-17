@@ -3,6 +3,64 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+
+/**
+ * Radial speed blur + vignette. The blur only grows toward the screen edges,
+ * so the car stays sharp while the world rushes past; strength is driven by
+ * speed and boost (0 at rest). Also applies a soft cinematic vignette.
+ */
+const SpeedBlurShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uStrength: { value: 0 },
+    uCenter: { value: new THREE.Vector2(0.5, 0.56) },
+    uVignette: { value: 0.14 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uStrength;
+    uniform vec2 uCenter;
+    uniform float uVignette;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 dir = vUv - uCenter;
+      float dist = length(dir);
+      float mask = smoothstep(0.07, 0.62, dist);
+      float amt = uStrength * mask;
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+
+      if (amt > 0.00002) {
+        vec3 sum = vec3(0.0);
+        float total = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float t = float(i) / 7.0;
+          float w = 1.0 - t * 0.55;
+          sum += texture2D(tDiffuse, vUv - dir * amt * t).rgb * w;
+          total += w;
+        }
+        col = sum / total;
+
+        /* Gentle chromatic fringe at the edges sells the speed. */
+        float fringe = clamp(amt * 10.0, 0.0, 0.22);
+        vec3 split;
+        split.r = texture2D(tDiffuse, vUv - dir * amt * 1.22).r;
+        split.g = col.g;
+        split.b = texture2D(tDiffuse, vUv - dir * amt * 0.78).b;
+        col = mix(col, split, fringe);
+      }
+
+      float vig = 1.0 - uVignette * smoothstep(0.42, 1.05, dist);
+      gl_FragColor = vec4(col * vig, 1.0);
+    }`,
+};
 
 /**
  * Renderer, camera, post-processing and the main RAF loop.
@@ -15,6 +73,8 @@ export class Engine {
 
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
+  private speedFx: ShaderPass;
+  private speedFxStrength = 0;
   private frameCbs: ((dt: number) => void)[] = [];
   private last = performance.now();
   private quality: 'low' | 'high' = 'high';
@@ -42,6 +102,9 @@ export class Engine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    /* Manual reset so `renderer.info` accumulates every composer pass of the
+       frame (used by perf QA and the adaptive scaler). */
+    this.renderer.info.autoReset = false;
 
     this.camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 7000);
     this.camera.position.set(0, 12, -24);
@@ -55,6 +118,9 @@ export class Engine {
       0.82,
     );
     this.composer.addPass(this.bloom);
+    this.speedFx = new ShaderPass(SpeedBlurShader);
+    this.speedFx.uniforms.uCenter.value.set(0.5, 0.56);
+    this.composer.addPass(this.speedFx);
     this.composer.addPass(new OutputPass());
 
     this.scene.environment = this.buildEnvironment();
@@ -119,6 +185,23 @@ export class Engine {
     return target.texture;
   }
 
+  /**
+   * Speed-driven radial blur + vignette (high quality only). `dt` smooths
+   * the ramp so lifting off or braking eases the effect out.
+   */
+  setSpeedFx(speedKph: number, boosting: boolean, dt: number): void {
+    const sp = Math.max(0, Math.min(1.2, (Number.isFinite(speedKph) ? speedKph : 0) / 260));
+    const ramp = Math.max(0, (sp - 0.22) / 0.78);
+    const target = Math.min(
+      0.05,
+      Math.pow(ramp, 1.25) * 0.048 + (boosting ? 0.014 : 0),
+    );
+    const k = dt > 0 ? 1 - Math.exp(-6 * dt) : 1;
+    this.speedFxStrength += (target - this.speedFxStrength) * k;
+    this.speedFx.uniforms.uStrength.value = this.speedFxStrength;
+    this.speedFx.uniforms.uVignette.value = 0.14 + this.speedFxStrength * 1.1;
+  }
+
   /** Scale image-based lighting for night / dusk (1 = bright day). */
   setEnvironmentIntensity(value: number): void {
     this.scene.environmentIntensity = Math.max(0, value);
@@ -169,11 +252,18 @@ export class Engine {
   }
 
   render(): void {
+    this.renderer.info.reset();
     if (this.quality === 'high') {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  /** Draw calls + triangles submitted by the most recent frame (all passes). */
+  getRenderInfo(): { calls: number; triangles: number } {
+    const r = this.renderer.info.render;
+    return { calls: r.calls, triangles: r.triangles };
   }
 
   setQuality(quality: 'low' | 'high'): void {

@@ -249,14 +249,81 @@ Static Assets, `wrangler.jsonc`, 4 files / 2.9 MB, version
 - Mountain loop reaches 9.0% grade.
 - Traffic is kinematic: one circle collider per car, no traffic↔traffic or
   traffic↔prop collisions.
-- Whole-world instanced nature (trees/rocks) is not chunked, so it always
-  enters the main pass.
+- Nature is chunk-instanced; draw calls ~215–295 with traffic. Speed-blur pass
+  still runs on the low-quality path.
+- Wildlife flee steering is straight-line (can clip trees on long chases).
+- Touch controls verified with synthetic pointer events on emulated phone;
+  physical device pass pending.
+
+## Wave 4 verification — pass (v0.3.0 living world)
+
+Run 2026-12-18 against the local production build (`npm run preview`,
+1440×900 desktop; 844×390 phone emulation with `hasTouch`, `isMobile`).
+Headless Chromium via ANGLE/Metal.
+
+| Check | Result |
+|---|---|
+| Typecheck (`npm run check`) | pass |
+| Production build | pass, ~880 kB JS / ~244 kB gzip, 58 kB CSS |
+| Acceptance (`npm run qa:aaa`) | 18/18 checks, 0 console issues |
+| Mobile (`npm run qa:mobile`) | 11/11 checks, 0 console issues |
+| Smoke (`npm run qa`) | pass, 0 console issues |
+| Sprint (`npm run qa:sprint`) | pass, 10/10 gates, best kept on retry/reload |
+| Visual (`npm run qa:visual`) | 16 screenshots, 0 console issues |
+| FPS (driving, 1440×900 high) | ~44 fps baseline; ~52 fps traffic hidden; ~55 fps without nature; adaptive scale 0.75–0.85 |
+| Draw calls / triangles | ~215–295 calls, ~1.2–1.4 M tris incl. shadow pass |
+
+### Acceptance checks (`qa:aaa`)
+
+| Check | Result |
+|---|---|
+| `car.glb` served | 1,233,244 bytes |
+| Title actions visible | ≥ 3 |
+| GLB model attached | `carModel: true` |
+| W accelerates forward | 6.1 m |
+| A steers left | 1.80 m left |
+| X engages / releases handbrake | true → false |
+| Shift engages boost | true |
+| Space sounds horn / releases | true → false |
+| Two-way traffic fleet active | 44 cars, 44 GLB, 24 visible |
+| Valley loop + wider highway built | 10 routes, highway 20 m |
+| Wildlife populated | 24 deer, 54 birds |
+| Horn startles wildlife | nearest 92.1 m, fleeing 0 → 4 |
+| Crash stops car / deals damage / no rebound | 48 → 0.1 km/h, 4% damage |
+| Sprint starts | running |
+
+### Mobile checks (`qa:mobile`)
+
+| Check | Result |
+|---|---|
+| Touch layer enabled on phone | `is-enabled` |
+| Hidden on title | not live, `touchActive: false` |
+| Live while driving | `is-live`, `touchActive: true`, 9 buttons visible |
+| GAS accelerates | 28.6 km/h after 1.5 s |
+| LEFT steers left | +17.4° heading |
+| DRIFT engages handbrake | true |
+| HORN sounds | `controls.horn: true` |
+| Pause button | `mode: paused`, menu open, controls hidden |
+| Resume | playing, controls live again |
+
+### Visual review (wave 4)
+
+- Deer close-up: bodies/legs/antlers read correctly at ~20 m, flee on
+  approach; horn at ~90 m bolts nearby herds.
+- Valley loop: forest road ribbons clean, ranger cabin + lookout tower visible
+  on the outside of the loop near arc fraction 0.64; guardrails follow.
+- Highway: six lanes with three dashed lanes per direction, 20+ traffic cars
+  in view at spawn, opposing traffic passes on the left.
+- Mobile 844×390: touch buttons reachable and translucent, speedo/damage moved
+  top-right, touch layer gone on title and pause; no overlap with toasts.
+- Speed blur + vignette appear only at speed and keep the car sharp.
 
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
-2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:visual`
-   (need `playwright-core`; set `CHROME_PATH` if no Chromium is found).
+2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:mobile`,
+   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
+   Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

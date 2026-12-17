@@ -785,12 +785,13 @@ interface ConnectorSpec {
   maxGrade: number;
 }
 
-/** The three loops + four connectors. All coordinates are deterministic. */
+/** Four loops + six connectors. All coordinates are deterministic. */
 const LOOP_SPECS: ReadonlyArray<LoopSpec> = [
   {
     // 1) Outer highway ring: wide sweeping corners around the whole world.
+    // Six-lane expressway (three each way) with paved shoulders.
     id: 'highway',
-    width: 14,
+    width: 20,
     count: 60,
     maxGrade: 0.055,
     point: (a: number): [number, number] => {
@@ -801,7 +802,7 @@ const LOOP_SPECS: ReadonlyArray<LoopSpec> = [
   {
     // 2) Mountain loop: west/north, twistier, climbs the western ridge.
     id: 'mountain',
-    width: 10,
+    width: 12,
     count: 56,
     maxGrade: 0.09,
     point: (a: number): [number, number] => {
@@ -812,12 +813,24 @@ const LOOP_SPECS: ReadonlyArray<LoopSpec> = [
   {
     // 3) Town loop: south-east of the origin, gentle basin dip.
     id: 'town',
-    width: 9,
+    width: 11,
     count: 30,
     maxGrade: 0.075,
     point: (a: number): [number, number] => {
       const r = 360 + 35 * Math.sin(3 * a + 1.4) + 20 * Math.sin(2 * a);
       return [250 + Math.cos(a) * r, 520 + Math.sin(a) * r];
+    },
+  },
+  {
+    // 4) Valley loop: rolling north-east forest route tucked inside the
+    // highway ring, linking the highway to the town's east side.
+    id: 'valley',
+    width: 11,
+    count: 46,
+    maxGrade: 0.08,
+    point: (a: number): [number, number] => {
+      const k = 1 + 0.055 * Math.sin(3 * a + 1.15);
+      return [620 + Math.cos(a) * 300 * k, -560 + Math.sin(a) * 320 * k];
     },
   },
 ];
@@ -858,6 +871,24 @@ const CONNECTOR_SPECS: ReadonlyArray<ConnectorSpec> = [
     start: 2,
     end: 0,
     maxGrade: 0.08,
+  },
+  {
+    // Valley loop north exit climbs out to the highway's north arc.
+    id: 'connector-valley-north',
+    width: 11,
+    rough: [[620, -880], [612, -1000], [594, -1105], [575, -1175]],
+    start: 3,
+    end: 0,
+    maxGrade: 0.09,
+  },
+  {
+    // Valley loop south-west exit drops into the town's north-east arc.
+    id: 'connector-valley-south',
+    width: 11,
+    rough: [[450, -300], [462, -170], [478, -20], [486, 120], [488, 250]],
+    start: 3,
+    end: 2,
+    maxGrade: 0.09,
   },
 ];
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * Hand-built sports coupe exported from Blender (`public/models/car.glb`).
@@ -221,4 +222,189 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
 /** Traffic paint helper (stable per index). */
 export function paintForIndex(index: number): number {
   return CAR_PAINTS[index % CAR_PAINTS.length];
+}
+
+/**
+ * Merged low-draw-call version of the coupe for NPC traffic: the 16 GLB
+ * meshes/32 primitives collapse into 4 body meshes + 4 wheel meshes sharing
+ * one kit of geometries, while keeping paints, lights and spinning wheels.
+ */
+export interface TrafficKit {
+  /** Paint panels (ground-centre local space, no colour attribute). */
+  paint: THREE.BufferGeometry;
+  /** Chrome/carbon/glass/trim/tyres — vertex-coloured static body. */
+  bodyStatic: THREE.BufferGeometry;
+  headlights: THREE.BufferGeometry;
+  taillights: THREE.BufferGeometry;
+  /** Wheel-centred merged geometry per wheel (FL, FR, RL, RR). */
+  wheels: THREE.BufferGeometry[];
+  /** Low-detail far-LOD wheel (single merged tyre + rim, vertex-coloured). */
+  lowWheel: THREE.BufferGeometry;
+  wheelCenters: THREE.Vector3[];
+  wheelRadius: number;
+  dispose(): void;
+}
+
+/** Vertex-colour a geometry (position/normal only) for the shared traffic kit. */
+function paintTrafficGeo(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  g.deleteAttribute('uv');
+  const c = new THREE.Color(hex);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.clearGroups();
+  return g;
+}
+
+function buildLowWheel(): THREE.BufferGeometry {
+  const tyre = new THREE.CylinderGeometry(0.36, 0.36, 0.25, 14, 1);
+  tyre.rotateZ(Math.PI / 2);
+  const rim = new THREE.CylinderGeometry(0.225, 0.225, 0.265, 10, 1);
+  rim.rotateZ(Math.PI / 2);
+  const merged = mergeGeometries(
+    [paintTrafficGeo(tyre, 0x14161a), paintTrafficGeo(rim, 0xa7afb8)],
+    false,
+  );
+  if (!merged) throw new Error('traffic kit: low wheel merge failed');
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+let trafficKitPromise: Promise<TrafficKit> | null = null;
+
+/** Load + merge the traffic kit once; shared geometry across every NPC. */
+export function loadTrafficKit(url = 'models/car.glb'): Promise<TrafficKit> {
+  if (!trafficKitPromise) {
+    trafficKitPromise = buildTrafficKit(url).catch((err) => {
+      trafficKitPromise = null;
+      throw err;
+    });
+  }
+  return trafficKitPromise;
+}
+
+async function buildTrafficKit(url: string): Promise<TrafficKit> {
+  const tpl = await loadTemplate(url);
+  tpl.scene.updateMatrixWorld(true);
+
+  const buckets: Record<string, THREE.BufferGeometry[]> = {
+    paint: [],
+    bodyStatic: [],
+    headlights: [],
+    taillights: [],
+  };
+  const wheelBuckets: THREE.BufferGeometry[][] = [[], [], [], []];
+
+  const pushPart = (
+    bucket: THREE.BufferGeometry[],
+    mesh: THREE.Mesh,
+    matrix: THREE.Matrix4,
+    withColor: boolean,
+  ): void => {
+    const src = mesh.geometry;
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    g.applyMatrix4(matrix);
+    const pos = g.getAttribute('position');
+    const nrm = g.getAttribute('normal');
+    if (!pos || !nrm) {
+      g.dispose();
+      return;
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', pos);
+    out.setAttribute('normal', nrm);
+    if (withColor) {
+      const mats = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as THREE.MeshStandardMaterial[];
+      const mat = mats[0];
+      const base = mat?.color ?? new THREE.Color(0x808080);
+      const em = mat?.emissive ?? new THREE.Color(0x000000);
+      const r = Math.min(1, Math.max(base.r, em.r * 0.7));
+      const gr = Math.min(1, Math.max(base.g, em.g * 0.7));
+      const b = Math.min(1, Math.max(base.b, em.b * 0.7));
+      const colors = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = gr;
+        colors[i * 3 + 2] = b;
+      }
+      out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    // Merge requires matching attribute sets.
+    for (const name of Object.keys(g.attributes)) {
+      if (name !== 'position' && name !== 'normal' && name !== 'color') g.deleteAttribute(name);
+    }
+    g.dispose();
+    bucket.push(out);
+  };
+
+  const root = tpl.scene;
+  const body = root.getObjectByName('Body');
+  body?.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const name = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material)?.name ?? '';
+    const matrix = mesh.matrixWorld.clone();
+    if (name === 'Paint') pushPart(buckets.paint, mesh, matrix, false);
+    else if (name === 'Headlight') pushPart(buckets.headlights, mesh, matrix, false);
+    else if (name === 'Taillight') pushPart(buckets.taillights, mesh, matrix, false);
+    else pushPart(buckets.bodyStatic, mesh, matrix, true);
+  });
+
+  const wheelNames = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'];
+  const wheelCenters: THREE.Vector3[] = [];
+  for (let w = 0; w < wheelNames.length; w++) {
+    const node = root.getObjectByName(wheelNames[w]);
+    const centre = new THREE.Vector3();
+    if (node) node.getWorldPosition(centre);
+    wheelCenters.push(centre);
+    node?.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const matrix = mesh.matrixWorld.clone();
+      const local = new THREE.Matrix4().makeTranslation(-centre.x, -centre.y, -centre.z).multiply(matrix);
+      pushPart(wheelBuckets[w], mesh, local, true);
+    });
+  }
+
+  const merge = (parts: THREE.BufferGeometry[], label: string): THREE.BufferGeometry => {
+    if (parts.length === 0) {
+      const empty = new THREE.BufferGeometry();
+      empty.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+      empty.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(0), 3));
+      return empty;
+    }
+    const merged = mergeGeometries(parts, false);
+    for (const p of parts) p.dispose();
+    if (!merged) throw new Error(`traffic kit: merge failed for ${label}`);
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+    return merged;
+  };
+
+  const kit: TrafficKit = {
+    paint: merge(buckets.paint, 'paint'),
+    bodyStatic: merge(buckets.bodyStatic, 'body'),
+    headlights: merge(buckets.headlights, 'headlights'),
+    taillights: merge(buckets.taillights, 'taillights'),
+    wheels: wheelBuckets.map((parts, i) => merge(parts, `wheel${i}`)),
+    lowWheel: buildLowWheel(),
+    wheelCenters,
+    wheelRadius: Math.abs(wheelCenters[0]?.y ?? 0.36) || 0.36,
+    dispose(): void {
+      kit.paint.dispose();
+      kit.bodyStatic.dispose();
+      kit.headlights.dispose();
+      kit.taillights.dispose();
+      kit.lowWheel.dispose();
+      for (const g of kit.wheels) g.dispose();
+    },
+  };
+  return kit;
 }

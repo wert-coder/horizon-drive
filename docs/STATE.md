@@ -1,10 +1,11 @@
 # State — resume here
 
-**Phase:** Wave 3 "AAA overhaul" complete and integrated; v0.2.4 (ride +
-camera shake fix) deployed to Cloudflare Workers. Live site:
+**Phase:** Wave 4 "living world" complete and integrated; v0.3.0 (wider
+roads + valley route, 44-car two-way traffic, wildlife, horn, touch controls,
+speed-blur feel pass) deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production.
-**Last updated:** 2026-12-17.
+**Last updated:** 2026-12-18.
 
 ## How to resume in a fresh session
 
@@ -25,22 +26,35 @@ production.
   GLB is missing. Same GLB powers the traffic cars with distinct paints.
 - Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
   paint/glass tuned for the game's tone mapping.
-- World: 4 km² terrain with carved road beds, 3 road loops (4-lane highway,
-  mountain pass with double yellow, town loop with concrete curbs) + 4
-  connectors, procedural asphalt/lane textures, 3.4k trees, shrubs, rocks,
-  40–72 building town with landmark set, guardrails, power lines, sign
-  gantries, billboards, wind turbines, radio mast, night lights, clouds,
-  day/night cycle, stars, bloom.
+- World: 4 km² terrain with carved road beds, 10 splines — six-lane highway
+  (20 m), mountain pass with double yellow (12 m), town loop with curbs
+  (11 m), new valley forest loop (11 m) + connectors — procedural
+  asphalt/lane textures, 3.4k trees, shrubs, rocks, 40–72 building town with
+  landmark set, valley ranger cabin + fire lookout, guardrails, power lines,
+  sign gantries, billboards, wind turbines, radio mast, night lights, clouds,
+  day/night cycle, stars, bloom. Nature is chunk-instanced (trees/rocks 900 m,
+  grass/flowers 1200 m) so far chunks leave the main pass.
 - Driving feel: raycast-suspension car with ground-relative damping and
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
   countersteer, boost, terrain-aware grip, crash impacts that stop the car
   (no bounce) with damage, camera shake, HUD crash banner, audio crash,
   smoke/dust, skid marks.
 - Camera: spring-damped chase / far / hood modes with 3-axis velocity
-  feed-forward (grade-stable framing), lean, speed+boost FOV kick, impact
-  shake scaled by settings, title orbit on the menu.
-- Traffic: 10 GLB AI cars follow splines, avoid the player, collide, yield
-  after a bump and recover.
+  feed-forward (grade-stable framing), lean, speed+boost FOV kick, impact-only
+  shake scaled by settings, title orbit on the menu; radial speed
+  blur + vignette post pass driven by speed and boost.
+- Traffic: 44 GLB AI coupes, alternating direction, lane centres derived from
+  spline width (3 lanes each way on the highway), merged shared geometry with
+  per-car paint, far-LOD wheels/shadows beyond 72 m, hidden beyond 1050 m;
+  they follow splines, avoid the player, collide, yield after a bump and
+  recover.
+- Wildlife: 6 deer herds (24 deer, doe/buck antlers) and 6 bird flocks (54
+  birds) around forest/valley; graze → alert → flee from the car, scatter at
+  the horn; dynamic colliders with low damage.
+- Controls: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
+  C camera, T sprint, R reset, M mute, Esc pause; gamepad stick + RT/LT +
+  A/B/X/Start; on-screen touch pedals, steering, drift, boost, horn, camera
+  and pause on phones (`?touch=1` forces the layer).
 - Horizon Sprint: 10 glowing gates on the highway loop, live timer, next-gate
   arrow, beacon, finish card, T retry, best time persisted under
   `horizon-drive.sprint.v1`.
@@ -51,9 +65,10 @@ production.
 - Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
   pause bus.
 - Save: versioned, validated, autosave every 20 s, in-memory fallback.
-- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa`, `qa:visual` all
-  pass with 0 console issues; screenshots refreshed in `docs/screenshots/`;
-  log in `docs/QA.md`.
+- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (18 checks),
+  `qa:mobile` (11 checks), `qa:visual` all pass with 0 console issues;
+  screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in
+  `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
   `qa:aaa` passes against the live URL. Keep the deploy in sync after every
@@ -70,6 +85,12 @@ production.
 | world-dressing | full PropSystem rebuild (town, nature, infrastructure, night lights) | `docs/handoffs/world-dressing.md` |
 | world-core | bed carve, exact ribbon heights, junction warp, procedural road textures, curbs | `docs/handoffs/world-core.md` |
 
+## Completed wave 4 (v0.3.0)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | wider 10-route world + valley loop, 44-car two-way traffic with merged kit/LOD, deer + birds, horn + rebound to X, touch controls, chunked nature, valley lookout, speed blur + impact-only shake, QA extensions | `docs/handoffs/v0.3.0.md` |
+
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
 integration, QA and commits.
@@ -77,11 +98,11 @@ integration, QA and commits.
 ## Next actions
 
 1. Verify gamepad on physical hardware (T32).
-2. Do a real-speaker listening pass on the procedural audio.
-3. Optional follow-ups noted in handoffs: chunk instanced nature for culling,
-   place unused speed/welcome sign rects, smooth junction texture seams.
-4. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
-   mobile touch, ghost replay.
+2. Do a real-speaker listening pass on the procedural audio (incl. horn).
+3. Smooth junction texture seams; place unused speed/welcome sign rects.
+4. Tune traffic density/LOD against low-end phones now that touch play exists.
+5. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
+   ghost replay.
 
 ## Known issues
 
@@ -91,8 +112,11 @@ integration, QA and commits.
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
 - Traffic is kinematic (one circle collider per car) and does not collide
   with props or other traffic.
-- Whole-world instanced nature (trees/rocks) is not chunked, so it always
-  enters the main pass; first perf lever if the frame budget is tight.
+- Nature is chunk-instanced; draw calls sit ~215–295 with traffic. Speed-blur
+  pass still runs on the low-quality path.
+- Wildlife flee steering is straight-line (can clip trees during long chases).
+- Touch controls verified with synthetic pointer events and mobile emulation;
+  physical iOS/Android pass still pending.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
   meet (visual only; no height pokes).
 - Mountain loop grade maxes at 9.0%.
@@ -109,7 +133,8 @@ npm run build     # production build
 npm run preview   # serve dist on :4173
 npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
-npm run qa:aaa    # acceptance checks: GLB, steering, crash, sprint
+npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
+npm run qa:mobile # touch controls on an emulated phone
 npm run qa:visual # hero-state screenshot set
 npm run deploy    # build + publish to Cloudflare Workers
 ./scripts/resume.sh --check

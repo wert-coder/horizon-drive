@@ -38,6 +38,13 @@ const TREE_MAX_SLOPE_NORMAL_Y = 0.74;
 const BUSH_TARGET = 900;
 const BUSH_MAX_ATTEMPTS = 7000;
 
+/* Roadside ground detail. Tufts are solid low-poly blades (no alpha cards),
+ * matching the faceted art direction and costing no transparency sorting. */
+const GRASS_TARGET = 9000;
+const GRASS_STEP = 2.4;
+const FLOWER_TARGET = 1600;
+const HAY_TARGET = 26;
+
 const ROCK_TARGET = 540;
 const ROCK_MAX_ATTEMPTS = 5000;
 const ROCK_ROAD_CLEARANCE = 5.5;
@@ -907,6 +914,9 @@ const ROCK_MAX_SLOPE_NORMAL_Y = 0.62;
 const SHRUB_MAX_SLOPE_NORMAL_Y = 0.7;
 
 const SEED_SHRUBS = 0x1b873593;
+const SEED_GRASS = 0x85ebca77;
+const SEED_FLOWERS = 0xc2b2ae3d;
+const SEED_HAY = 0x27d4eb2f;
 const SEED_GANTRIES = 0x165667b1;
 const SEED_BILLBOARDS = 0x85ebca6b;
 const SEED_TURBINES = 0xc2b2ae35;
@@ -962,6 +972,85 @@ function createBroadleafGeometry(): THREE.BufferGeometry {
   }
 
   return mergeColored(parts);
+}
+
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const rng = mulberry32(0x51ed9a31);
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const base = new THREE.Color(0x2c5124);
+  const mid = new THREE.Color(0x477632);
+  const tip = new THREE.Color(0x7da34e);
+  const push = (x: number, y: number, z: number, c: THREE.Color): void => {
+    positions.push(x, y, z);
+    colors.push(c.r, c.g, c.b);
+  };
+  const blades = 8;
+  for (let i = 0; i < blades; i++) {
+    const a = (i / blades) * Math.PI * 2 + rand(rng, -0.25, 0.25);
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    const sx = -dz;
+    const sz = dx;
+    const h = rand(rng, 0.3, 0.62);
+    const w = rand(rng, 0.03, 0.055);
+    const bend = rand(rng, 0.08, 0.24);
+    const bx = dx * rand(rng, 0.02, 0.08);
+    const bz = dz * rand(rng, 0.02, 0.08);
+    const mx = bx + dx * bend * 0.55;
+    const mz = bz + dz * bend * 0.55;
+    const tx = bx + dx * bend;
+    const tz = bz + dz * bend;
+    const y1 = h * 0.55;
+    push(bx + sx * w, 0, bz + sz * w, base);
+    push(bx - sx * w, 0, bz - sz * w, base);
+    push(mx - sx * w * 0.6, y1, mz - sz * w * 0.6, mid);
+    push(bx + sx * w, 0, bz + sz * w, base);
+    push(mx - sx * w * 0.6, y1, mz - sz * w * 0.6, mid);
+    push(mx + sx * w * 0.6, y1, mz + sz * w * 0.6, mid);
+    push(mx + sx * w * 0.6, y1, mz + sz * w * 0.6, mid);
+    push(mx - sx * w * 0.6, y1, mz - sz * w * 0.6, mid);
+    push(tx, h, tz, tip);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createFlowerGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const stem = new THREE.Color(0x3d6b32);
+  const petal = new THREE.Color(0xffffff);
+  const push = (x: number, y: number, z: number, c: THREE.Color): void => {
+    positions.push(x, y, z);
+    colors.push(c.r, c.g, c.b);
+  };
+  const w = 0.012;
+  push(-w, 0, 0, stem);
+  push(w, 0, 0, stem);
+  push(0, 0.3, 0, stem);
+  push(w, 0, 0, stem);
+  push(-w, 0, 0, stem);
+  push(0, 0.3, 0, stem);
+  const petals = 5;
+  const r = 0.075;
+  for (let i = 0; i < petals; i++) {
+    const a0 = (i / petals) * Math.PI * 2;
+    const a1 = ((i + 1) / petals) * Math.PI * 2;
+    push(0, 0.3, 0, petal);
+    push(Math.cos(a0) * r, 0.3, Math.sin(a0) * r, petal);
+    push(Math.cos(a1) * r, 0.3, Math.sin(a1) * r, petal);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 function createShrubGeometry(): THREE.BufferGeometry {
@@ -1107,10 +1196,69 @@ interface PropStats {
   colliders: number;
 }
 
-interface InstancedVariant {
-  mesh: THREE.InstancedMesh;
-  capacity: number;
-  filled: number;
+/**
+ * Collects instances into square world chunks and emits one InstancedMesh per
+ * non-empty chunk, so the renderer can frustum-cull forests, grass and rock
+ * fields by region instead of submitting the whole world every frame.
+ */
+class ChunkedInstances {
+  private readonly cells = new Map<number, { matrices: number[]; colors: number[]; count: number }>();
+  private totalCount = 0;
+
+  constructor(
+    private readonly name: string,
+    private readonly castShadow: boolean,
+    private readonly receiveShadow: boolean,
+    private readonly chunkSize: number,
+  ) {}
+
+  get count(): number {
+    return this.totalCount;
+  }
+
+  add(x: number, z: number, matrix: THREE.Matrix4, color: THREE.Color): void {
+    const ix = Math.floor(x / this.chunkSize);
+    const iz = Math.floor(z / this.chunkSize);
+    const key = (ix + 512) * 4096 + (iz + 512);
+    let cell = this.cells.get(key);
+    if (!cell) {
+      cell = { matrices: [], colors: [], count: 0 };
+      this.cells.set(key, cell);
+    }
+    const e = matrix.elements;
+    for (let i = 0; i < 16; i++) cell.matrices.push(e[i]);
+    cell.colors.push(color.r, color.g, color.b);
+    cell.count++;
+    this.totalCount++;
+  }
+
+  build(
+    parent: THREE.Group,
+    geo: THREE.BufferGeometry,
+    material: THREE.Material,
+  ): number {
+    let built = 0;
+    for (const cell of this.cells.values()) {
+      if (cell.count === 0) continue;
+      const mesh = new THREE.InstancedMesh(geo, material, cell.count);
+      const mats = mesh.instanceMatrix.array as Float32Array;
+      mats.set(cell.matrices);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(
+        new Float32Array(cell.colors),
+        3,
+      );
+      mesh.count = cell.count;
+      mesh.castShadow = this.castShadow;
+      mesh.receiveShadow = this.receiveShadow;
+      mesh.name = this.name;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      parent.add(mesh);
+      built += cell.count;
+    }
+    return built;
+  }
 }
 
 interface BuildingRecord {
@@ -1235,6 +1383,7 @@ export class PropSystem implements ColliderWorld {
     // Town and fixed infrastructure first so nature can keep clear of every
     // footprint, then forests/rocks, then the light pool.
     this.buildTown();
+    this.buildValleyLookout();
     this.buildGuardrails();
     this.buildPowerLines();
     this.buildGantries();
@@ -1244,6 +1393,8 @@ export class PropSystem implements ColliderWorld {
     this.buildTrees();
     this.buildShrubs();
     this.buildRocks();
+    this.buildGrass();
+    this.buildHayBales();
     this.buildRoadsidePosts();
     this.buildPoolLights();
 
@@ -1497,6 +1648,119 @@ export class PropSystem implements ColliderWorld {
     this.buildGasStation(gas);
     this.buildWaterTower(water);
     this.buildShopSigns();
+  }
+
+  /** Valley forest ranger station: timber cabin + raised fire lookout tower. */
+  private buildValleyLookout(): void {
+    let spline: RoadSpline | null = null;
+    for (const s of this.roads.splines) {
+      if (s.id === 'valley' && s.closed && s.samples.length >= 4 && s.length > 0) {
+        spline = s;
+        break;
+      }
+    }
+    if (!spline) return;
+    const pose = this.placeLandmark(spline, 0.64, -1, spline.width * 0.5 + 21, 15);
+
+    const parts: ColoredPart[] = [];
+    const wood = 0x8a6440;
+    const woodDark = 0x5f452c;
+    const stone = 0x7e7a72;
+    const roofGreen = 0x39463a;
+    const glass = 0x2b3642;
+
+    // Ranger cabin (front faces the road via pose.yaw).
+    parts.push(makeBoxPart(8.2, 0.45, 7.2, 0, 0.2, 0, stone));
+    parts.push(makeBoxPart(7.4, 3.1, 6.4, 0, 1.95, 0, wood));
+    // horizontal log courses
+    for (let k = 0; k < 4; k++) {
+      parts.push(makeBoxPart(7.55, 0.12, 6.55, 0, 0.72 + k * 0.82, 0, woodDark));
+    }
+    const cabinRoof = createGableRoof(8.2, 2.2, 7.2);
+    cabinRoof.translate(0, 3.5, 0);
+    parts.push([cabinRoof, roofGreen]);
+    parts.push(makeBoxPart(1.35, 2.3, 0.18, 0, 1.55, 3.24, 0x3a2a1c));
+    parts.push(makeBoxPart(0.16, 0.16, 0.24, 0.45, 1.5, 3.32, 0xd9b25c));
+    parts.push(makeBoxPart(1.3, 1.1, 0.12, 2.2, 2.05, 3.22, glass));
+    parts.push(makeBoxPart(1.3, 1.1, 0.12, -2.2, 2.05, 3.22, glass));
+    parts.push(makeBoxPart(0.12, 1.1, 1.4, 3.72, 2.05, -0.8, glass));
+    parts.push(makeBoxPart(0.12, 1.1, 1.4, -3.72, 2.05, -0.8, glass));
+    parts.push(makeBoxPart(0.8, 3.2, 0.8, 2.4, 4.6, -1.6, stone)); // chimney
+
+    // Raised fire lookout tower behind the cabin.
+    const tz = -7.6;
+    const legTop = 11.2;
+    const halfBase = 1.9;
+    const halfTop = 1.15;
+    const corners: ReadonlyArray<readonly [number, number]> = [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ];
+    for (const [sx, sz] of corners) {
+      parts.push(
+        cylinderBetween(
+          sx * halfBase, 0.1, tz + sz * halfBase,
+          sx * halfTop, legTop, tz + sz * halfTop,
+          0.2, 0.15, 6, woodDark,
+        ),
+      );
+    }
+    // Cross braces on the two visible faces + mid landing.
+    for (const level of [0.25, 0.52, 0.78]) {
+      const y0 = level * legTop;
+      const y1 = (level + 0.2) * legTop;
+      const w0 = halfBase + (halfTop - halfBase) * level;
+      const w1 = halfBase + (halfTop - halfBase) * (level + 0.2);
+      parts.push(cylinderBetween(-w0, y0, tz + w0, w1, y1, tz + w1, 0.07, 0.07, 5, woodDark));
+      parts.push(cylinderBetween(w0, y0, tz + w0, -w1, y1, tz + w1, 0.07, 0.07, 5, woodDark));
+      parts.push(cylinderBetween(-w0, y0, tz - w0, w1, y1, tz - w1, 0.07, 0.07, 5, woodDark));
+    }
+    // Platform, railing, glazed cab and roof.
+    parts.push(makeBoxPart(4.4, 0.32, 4.4, 0, legTop + 0.16, tz, woodDark));
+    for (const [sx, sz] of corners) {
+      const px = sx * 2.05;
+      const pz = tz + sz * 2.05;
+      parts.push(makeBoxPart(0.1, 1.05, 0.1, px, legTop + 0.85, pz, woodDark));
+    }
+    parts.push(makeBoxPart(4.3, 0.1, 0.1, 0, legTop + 1.3, tz + 2.05, wood));
+    parts.push(makeBoxPart(4.3, 0.1, 0.1, 0, legTop + 1.3, tz - 2.05, wood));
+    parts.push(makeBoxPart(0.1, 0.1, 4.3, 2.05, legTop + 1.3, tz, wood));
+    parts.push(makeBoxPart(0.1, 0.1, 4.3, -2.05, legTop + 1.3, tz, wood));
+    parts.push(makeBoxPart(3.1, 2.5, 3.1, 0, legTop + 1.57, tz, wood));
+    parts.push(makeBoxPart(3.16, 1.05, 2.1, 0, legTop + 1.9, tz + 0.55, glass));
+    parts.push(makeBoxPart(2.1, 1.05, 3.16, 0, legTop + 1.9, tz + 0.55, glass));
+    const lookoutRoof = new THREE.ConeGeometry(2.65, 1.9, 4, 1);
+    lookoutRoof.rotateY(Math.PI / 4);
+    lookoutRoof.translate(0, legTop + 4.7, tz);
+    parts.push([lookoutRoof, roofGreen]);
+    parts.push(makeBoxPart(0.1, 2.2, 0.1, 0, legTop + 5.7, tz, 0x9aa0a8)); // lightning rod
+
+    const geo = mergeColored(parts);
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    const station = new THREE.Mesh(geo, mat);
+    station.position.set(pose.x, pose.y, pose.z);
+    station.rotation.y = pose.yaw;
+    station.castShadow = true;
+    station.receiveShadow = true;
+    station.name = 'valley-lookout';
+    this.group.add(station);
+
+    const cos = Math.cos(pose.yaw);
+    const sin = Math.sin(pose.yaw);
+    const toWorld = (lx: number, lz: number): { x: number; z: number } => ({
+      x: pose.x + lx * cos + lz * sin,
+      z: pose.z - lx * sin + lz * cos,
+    });
+    const cabin = toWorld(0, 0);
+    this.addCollider(cabin.x, pose.y, cabin.z, 4.3, 4.6, 'building');
+    const tower = toWorld(0, tz);
+    this.addCollider(tower.x, pose.y, tower.z, 2.6, legTop + 2, 'building');
   }
 
   private buildBuildings(spline: RoadSpline): void {
@@ -2341,15 +2605,10 @@ export class PropSystem implements ColliderWorld {
       { geo: createPineGeometry(false), capacity: 1050 },
       { geo: createBroadleafGeometry(), capacity: 1200 },
     ];
-    const variants: InstancedVariant[] = specs.map((s) => {
-      const mesh = new THREE.InstancedMesh(s.geo, material, s.capacity);
-      mesh.count = 0;
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
-      mesh.name = 'trees';
-      this.group.add(mesh);
-      return { mesh, capacity: s.capacity, filled: 0 };
-    });
+    const builders = specs.map(
+      (s, i) => new ChunkedInstances(`trees-${i}`, false, true, 900),
+    );
+    const filled = specs.map(() => 0);
 
     // Coarse elevation sweep to know the terrain's height range.
     const half = this.world.size * 0.5 - WORLD_MARGIN;
@@ -2388,16 +2647,15 @@ export class PropSystem implements ColliderWorld {
       const roll = rng();
       const desired = roll < 0.42 ? 0 : roll < 0.68 ? 1 : 2;
       let idx = -1;
-      for (let k = 0; k < variants.length; k++) {
-        const j = (desired + k) % variants.length;
-        if (variants[j].filled < variants[j].capacity) {
+      for (let k = 0; k < builders.length; k++) {
+        const j = (desired + k) % builders.length;
+        if (filled[j] < specs[j].capacity) {
           idx = j;
           break;
         }
       }
       if (idx < 0) break;
 
-      const v = variants[idx];
       const scale = rand(rng, 0.75, 1.35);
       const yaw = rng() * Math.PI * 2;
       const squash = rand(rng, 0.86, 1.18);
@@ -2405,24 +2663,21 @@ export class PropSystem implements ColliderWorld {
       this.posScratch.set(x, y - 0.15 * scale, z);
       this.scaleScratch.set(scale * squash, scale, scale * squash);
       this.matrixScratch.compose(this.posScratch, this.quatScratch, this.scaleScratch);
-      v.mesh.setMatrixAt(v.filled, this.matrixScratch);
 
       // Subtle green/gold tint around white; multiplies vertex colors.
       this.colorScratch.setHSL(rand(rng, 0.2, 0.33), 0.22, rand(rng, 0.78, 1.0));
-      v.mesh.setColorAt(v.filled, this.colorScratch);
-      v.filled++;
+      builders[idx].add(x, z, this.matrixScratch, this.colorScratch);
+      filled[idx]++;
       placed++;
 
       this.addCollider(x, y, z, rand(rng, 0.7, 1.2), 9.6 * scale, 'tree');
     }
 
-    for (const v of variants) {
-      v.mesh.count = v.filled;
-      v.mesh.instanceMatrix.needsUpdate = true;
-      if (v.mesh.instanceColor) v.mesh.instanceColor.needsUpdate = true;
-      v.mesh.computeBoundingSphere();
+    let built = 0;
+    for (let i = 0; i < builders.length; i++) {
+      built += builders[i].build(this.group, specs[i].geo, material);
     }
-    this.stats.trees = placed;
+    this.stats.trees = built;
   }
 
   private buildShrubs(): void {
@@ -2434,12 +2689,7 @@ export class PropSystem implements ColliderWorld {
       metalness: 0,
       flatShading: true,
     });
-    const mesh = new THREE.InstancedMesh(geo, material, BUSH_TARGET);
-    mesh.count = 0;
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    mesh.name = 'shrubs';
-    this.group.add(mesh);
+    const builder = new ChunkedInstances('shrubs', false, true, 1000);
 
     const half = this.world.size * 0.5 - WORLD_MARGIN;
     let placed = 0;
@@ -2457,17 +2707,12 @@ export class PropSystem implements ColliderWorld {
       this.posScratch.set(x, y - 0.06 * scale, z);
       this.scaleScratch.set(scale * rand(rng, 0.85, 1.2), scale, scale * rand(rng, 0.85, 1.2));
       this.matrixScratch.compose(this.posScratch, this.quatScratch, this.scaleScratch);
-      mesh.setMatrixAt(placed, this.matrixScratch);
       this.colorScratch.setHSL(rand(rng, 0.22, 0.36), 0.3, rand(rng, 0.72, 1.0));
-      mesh.setColorAt(placed, this.colorScratch);
+      builder.add(x, z, this.matrixScratch, this.colorScratch);
       placed++;
     }
 
-    mesh.count = placed;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    this.stats.shrubs = placed;
+    this.stats.shrubs = builder.build(this.group, geo, material);
   }
 
   private buildRocks(): void {
@@ -2484,15 +2729,8 @@ export class PropSystem implements ColliderWorld {
       { geo: createRockGeometry(1), capacity: 170 },
       { geo: createRockGeometry(2), capacity: 170 },
     ];
-    const variants: InstancedVariant[] = specs.map((s) => {
-      const mesh = new THREE.InstancedMesh(s.geo, material, s.capacity);
-      mesh.count = 0;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.name = 'rocks';
-      this.group.add(mesh);
-      return { mesh, capacity: s.capacity, filled: 0 };
-    });
+    const builders = specs.map((_, i) => new ChunkedInstances(`rocks-${i}`, true, true, 1000));
+    const filled = specs.map(() => 0);
 
     const half = this.world.size * 0.5 - WORLD_MARGIN;
     let placed = 0;
@@ -2507,18 +2745,17 @@ export class PropSystem implements ColliderWorld {
 
       const boulder = rng() < 0.12 && ny < 0.94;
       const sBase = boulder ? rand(rng, 1.6, 3.0) : rand(rng, 0.35, 1.25);
-      const desired = Math.floor(rng() * variants.length);
+      const desired = Math.floor(rng() * builders.length);
       let idx = -1;
-      for (let k = 0; k < variants.length; k++) {
-        const j = (desired + k) % variants.length;
-        if (variants[j].filled < variants[j].capacity) {
+      for (let k = 0; k < builders.length; k++) {
+        const j = (desired + k) % builders.length;
+        if (filled[j] < specs[j].capacity) {
           idx = j;
           break;
         }
       }
       if (idx < 0) break;
 
-      const v = variants[idx];
       const yaw = rng() * Math.PI * 2;
       const tilt = rand(rng, -0.25, 0.25);
       this.quatScratch.setFromAxisAngle(this.upAxis, yaw);
@@ -2532,26 +2769,229 @@ export class PropSystem implements ColliderWorld {
       this.posScratch.set(x, y - sy * 0.28, z);
       this.scaleScratch.set(sx, sy, sz);
       this.matrixScratch.compose(this.posScratch, this.quatScratch, this.scaleScratch);
-      v.mesh.setMatrixAt(v.filled, this.matrixScratch);
 
       const tone = rand(rng, 0.32, 0.62);
       const warm = rand(rng, 0.92, 1.08);
       this.colorScratch.setRGB(tone * warm, tone, tone / warm);
-      v.mesh.setColorAt(v.filled, this.colorScratch);
-      v.filled++;
+      builders[idx].add(x, z, this.matrixScratch, this.colorScratch);
+      filled[idx]++;
       placed++;
 
       const radius = Math.max(sx, sz) * 0.85;
       this.addCollider(x, y, z, radius, sy * 1.5, 'rock');
     }
 
-    for (const v of variants) {
-      v.mesh.count = v.filled;
-      v.mesh.instanceMatrix.needsUpdate = true;
-      if (v.mesh.instanceColor) v.mesh.instanceColor.needsUpdate = true;
-      v.mesh.computeBoundingSphere();
+    let built = 0;
+    for (let i = 0; i < builders.length; i++) {
+      built += builders[i].build(this.group, specs[i].geo, material);
     }
-    this.stats.rocks = placed;
+    this.stats.rocks = built;
+  }
+
+  private buildGrass(): void {
+    const splines = this.roads.splines;
+    if (splines.length === 0) return;
+    const rng = mulberry32(SEED_GRASS);
+    const flowerRng = mulberry32(SEED_FLOWERS);
+    const totalLength = splines.reduce((sum, sp) => sum + Math.max(0, sp.length), 0);
+    if (totalLength <= 0) return;
+
+    const grassMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 1,
+      metalness: 0,
+      side: THREE.DoubleSide,
+    });
+    const grassGeo = createGrassTuftGeometry();
+    const grass = new ChunkedInstances('grass', false, true, 1200);
+
+    const flowerMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0,
+      side: THREE.DoubleSide,
+    });
+    const flowerGeo = createFlowerGeometry();
+    const flowers = new ChunkedInstances('wildflowers', false, true, 1200);
+
+    const lim = this.world.size * 0.5 - 4;
+    let placed = 0;
+    let flowerCount = 0;
+
+    /* Every spline gets a quota proportional to its length so the whole
+     * network (not just the first road) is dressed. Tufts grow in clumps just
+     * outside the guardrail line, with a few dry weeds on the gravel shoulder
+     * for close-up detail. */
+    for (const spline of splines) {
+      if (placed >= GRASS_TARGET) break;
+      if (spline.samples.length === 0 || spline.length <= 0) continue;
+      const share = Math.min(
+        GRASS_TARGET - placed,
+        Math.ceil((GRASS_TARGET * spline.length) / totalLength),
+      );
+      const halfW = spline.width * 0.5;
+      let splinePlaced = 0;
+      for (let d = 0; d < spline.length && splinePlaced < share; d += GRASS_STEP) {
+        for (let side = -1; side <= 1 && splinePlaced < share; side += 2) {
+          if (rng() > 0.84) continue;
+          const shoulderWeeds = rng() < 0.12;
+          const clumpN = shoulderWeeds
+            ? 1 + Math.floor(rng() * 2)
+            : 2 + Math.floor(rng() * 4);
+          const center = shoulderWeeds
+            ? halfW + 0.55 + rng() * 1.45
+            : halfW + 2.55 + Math.pow(rng(), 1.45) * 12;
+          this.sampleSpline(
+            spline,
+            d + rand(rng, -1.1, 1.1),
+            this.pointScratch,
+            this.tangentScratch,
+          );
+          const nx = -this.tangentScratch.z;
+          const nz = this.tangentScratch.x;
+          for (let k = 0; k < clumpN && splinePlaced < share && placed < GRASS_TARGET; k++) {
+            const off = center + rand(rng, -1.45, 1.45);
+            const along = rand(rng, -1.2, 1.2);
+            const x =
+              this.pointScratch.x +
+              nx * side * off +
+              this.tangentScratch.x * along;
+            const z =
+              this.pointScratch.z +
+              nz * side * off +
+              this.tangentScratch.z * along;
+            if (Math.abs(x) > lim || Math.abs(z) > lim) continue;
+            if (this.overlapsSpot(x, z, 0.45)) continue;
+            if (this.roads.closest(x, z, halfW + (shoulderWeeds ? 0.35 : 2.38))) {
+              continue;
+            }
+            if (this.world.surfaceAt(x, z) === 'asphalt') continue;
+            if (this.world.normalAt(x, z, this.normalScratch).y < 0.68) continue;
+            const y = this.world.heightAt(x, z);
+            const scale = shoulderWeeds
+              ? rand(rng, 0.45, 0.78)
+              : rand(rng, 0.85, 1.6);
+            this.quatScratch.setFromAxisAngle(this.upAxis, rng() * Math.PI * 2);
+            this.posScratch.set(x, y - 0.03, z);
+            this.scaleScratch.set(
+              scale * rand(rng, 0.8, 1.25),
+              scale,
+              scale * rand(rng, 0.8, 1.25),
+            );
+            this.matrixScratch.compose(
+              this.posScratch,
+              this.quatScratch,
+              this.scaleScratch,
+            );
+            if (shoulderWeeds) {
+              this.colorScratch.setHSL(
+                rand(rng, 0.1, 0.17),
+                rand(rng, 0.2, 0.34),
+                rand(rng, 0.42, 0.58),
+              );
+            } else {
+              this.colorScratch.setHSL(
+                rand(rng, 0.2, 0.32),
+                rand(rng, 0.28, 0.48),
+                rand(rng, 0.48, 0.86),
+              );
+            }
+            grass.add(x, z, this.matrixScratch, this.colorScratch);
+            placed++;
+            splinePlaced++;
+
+            if (
+              !shoulderWeeds &&
+              flowerCount < FLOWER_TARGET &&
+              flowerRng() < 0.17
+            ) {
+              const fx = x + rand(flowerRng, -0.8, 0.8);
+              const fz = z + rand(flowerRng, -0.8, 0.8);
+              if (Math.abs(fx) > lim || Math.abs(fz) > lim) continue;
+              if (this.roads.closest(fx, fz, halfW + 2.35)) continue;
+              if (this.overlapsSpot(fx, fz, 0.3)) continue;
+              const fy = this.world.heightAt(fx, fz);
+              const fs = rand(flowerRng, 0.95, 1.6);
+              this.quatScratch.setFromAxisAngle(
+                this.upAxis,
+                flowerRng() * Math.PI * 2,
+              );
+              this.posScratch.set(fx, fy - 0.01, fz);
+              this.scaleScratch.set(fs, fs, fs);
+              this.matrixScratch.compose(
+                this.posScratch,
+                this.quatScratch,
+                this.scaleScratch,
+              );
+              const roll = flowerRng();
+              if (roll < 0.5) this.colorScratch.setHSL(0.13, 0.85, 0.66);
+              else if (roll < 0.76) this.colorScratch.setHSL(0.78, 0.55, 0.72);
+              else if (roll < 0.9) this.colorScratch.setHSL(0.58, 0.5, 0.68);
+              else this.colorScratch.setHSL(0.12, 0.15, 0.95);
+              flowers.add(fx, fz, this.matrixScratch, this.colorScratch);
+              flowerCount++;
+            }
+          }
+        }
+      }
+    }
+
+    grass.build(this.group, grassGeo, grassMat);
+    flowers.build(this.group, flowerGeo, flowerMat);
+  }
+
+  private buildHayBales(): void {
+    const splines = this.roads.splines;
+    if (splines.length === 0) return;
+    const rng = mulberry32(SEED_HAY);
+    const geo = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 10, 1);
+    geo.rotateZ(Math.PI / 2);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xc9a45c,
+      roughness: 0.95,
+      metalness: 0,
+    });
+    const mesh = new THREE.InstancedMesh(geo, mat, HAY_TARGET);
+    mesh.count = 0;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.name = 'hayBales';
+    this.group.add(mesh);
+
+    let filled = 0;
+    for (const spline of splines) {
+      if (filled >= HAY_TARGET) break;
+      if (spline.samples.length === 0 || spline.length <= 0) continue;
+      for (let d = 0; d < spline.length; d += 17) {
+        if (filled >= HAY_TARGET) break;
+        if (rng() > 0.32) continue;
+        this.sampleSpline(spline, d, this.pointScratch, this.tangentScratch);
+        const nx = -this.tangentScratch.z;
+        const nz = this.tangentScratch.x;
+        const side = rng() < 0.5 ? -1 : 1;
+        const offset = spline.width * 0.5 + rand(rng, 12, 28);
+        const x = this.pointScratch.x + nx * side * offset;
+        const z = this.pointScratch.z + nz * side * offset;
+        if (this.world.surfaceAt(x, z) !== 'grass') continue;
+        if (this.world.normalAt(x, z, this.normalScratch).y < 0.9) continue;
+        if (this.overlapsSpot(x, z, 1.2)) continue;
+        const y = this.world.heightAt(x, z);
+        const s = rand(rng, 0.85, 1.15);
+        this.quatScratch.setFromAxisAngle(this.upAxis, rng() * Math.PI * 2);
+        this.posScratch.set(x, y + 0.62 * s, z);
+        this.scaleScratch.set(s, s, s);
+        this.matrixScratch.compose(
+          this.posScratch,
+          this.quatScratch,
+          this.scaleScratch,
+        );
+        mesh.setMatrixAt(filled, this.matrixScratch);
+        filled++;
+      }
+    }
+    mesh.count = filled;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
   }
 
   private buildRoadsidePosts(): void {
@@ -2660,7 +3100,9 @@ export class PropSystem implements ColliderWorld {
     const quat = new THREE.Quaternion();
 
     for (const spline of this.roads.splines) {
-      if (spline.id !== 'highway' && spline.id !== 'mountain') continue;
+      if (spline.id !== 'highway' && spline.id !== 'mountain' && !spline.id.includes('valley')) {
+        continue;
+      }
       if (!spline.samples || spline.samples.length < 2 || spline.length < 20) continue;
       const halfW = spline.width * 0.5;
       const lateral = halfW + 2.3;

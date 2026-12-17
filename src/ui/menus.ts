@@ -97,8 +97,9 @@ const MENU_HTML = `
 
         <div class="hd-legend hd-reveal" style="--d: 320ms" aria-label="Controls">
           <span class="hd-legend-item"><kbd>WASD</kbd>DRIVE</span>
-          <span class="hd-legend-item"><kbd>SPACE</kbd>DRIFT</span>
+          <span class="hd-legend-item"><kbd>X</kbd>DRIFT</span>
           <span class="hd-legend-item"><kbd>SHIFT</kbd>BOOST</span>
+          <span class="hd-legend-item"><kbd>SPACE</kbd>HORN</span>
           <span class="hd-legend-item"><kbd>C</kbd>CAMERA</span>
           <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
           <span class="hd-legend-item"><kbd>ESC</kbd>PAUSE</span>
@@ -107,7 +108,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.2 &middot; PROCEDURAL WORLD</span>
+        <span class="hd-title-foot-right">V0.3 &middot; PROCEDURAL WORLD</span>
       </div>
     </section>
 
@@ -125,8 +126,9 @@ const MENU_HTML = `
               <span class="hd-cheats-title">CONTROLS</span>
               <div class="hd-cheats-grid">
                 <span><kbd>WASD</kbd>DRIVE</span>
-                <span><kbd>SPACE</kbd>DRIFT</span>
+                <span><kbd>X</kbd>DRIFT</span>
                 <span><kbd>SHIFT</kbd>BOOST</span>
+                <span><kbd>SPACE</kbd>HORN</span>
                 <span><kbd>C</kbd>CAMERA</span>
                 <span><kbd>T</kbd>SPRINT</span>
                 <span><kbd>R</kbd>RESET</span>

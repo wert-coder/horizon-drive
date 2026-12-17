@@ -89,9 +89,78 @@ const forwardDot = (p1[0] - p0[0]) * Math.sin(h1) + (p1[2] - p0[2]) * Math.cos(h
 check('W accelerates forward', forwardDot > 4, `${forwardDot.toFixed(1)} m`);
 check('A steers left', leftDot > 0.35, `${leftDot.toFixed(2)} m left`);
 
+// New bindings: X handbrake/drift, Shift boost, Space horn.
+await page.keyboard.down('KeyX');
+await sleep(160);
+let ctl = await snap();
+check('X engages handbrake', ctl.controls.handbrake === true);
+await page.keyboard.up('KeyX');
+await sleep(120);
+ctl = await snap();
+check('X releases handbrake', ctl.controls.handbrake === false);
+await page.keyboard.down('ShiftLeft');
+await sleep(160);
+ctl = await snap();
+check('Shift engages boost', ctl.controls.boost === true);
+await page.keyboard.up('ShiftLeft');
+await sleep(140);
+
+// Horn: Space sounds the horn and startles nearby wildlife.
+await page.keyboard.down('Space');
+await sleep(180);
+ctl = await snap();
+check('Space sounds the horn', ctl.controls.horn === true);
+await page.keyboard.up('Space');
+await sleep(160);
+ctl = await snap();
+check('horn releases', ctl.controls.horn === false);
+
+// Two-way traffic fleet and the new valley route.
+await page
+  .waitForFunction(() => (window.__HD__?.snapshot()?.traffic?.glb ?? 0) > 0, null, { timeout: 5000 })
+  .catch(() => {});
+s = await snap();
+check(
+  'two-way traffic fleet active',
+  s.traffic.cars >= 28 && s.traffic.glb === s.traffic.cars && s.traffic.visible > 0,
+  JSON.stringify(s.traffic),
+);
+const roads = await page.evaluate(() =>
+  window.__HD__.roadPoints().map((r) => ({ id: r.id, pts: r.points, width: r.width })),
+);
+const valley = roads.find((r) => r.id === 'valley');
+const highway = roads.find((r) => r.id === 'highway');
+check(
+  'valley loop + wider highway built',
+  !!valley && valley.pts.length >= 8 && roads.length >= 10 && highway?.width === 20,
+  `${roads.length} routes, highway ${highway?.width} m`,
+);
+check('wildlife populated', s.wildlife.deer >= 16 && s.wildlife.birds >= 24, JSON.stringify({ deer: s.wildlife.deer, birds: s.wildlife.birds }));
+
+// Hoot the horn from ~90 m away: deer within earshot bolt.
+const deerAt = s.wildlife.nearestDeerAt;
+if (deerAt && deerAt.length === 2) {
+  await page.evaluate(
+    ([x, z, y]) => window.__HD__.teleport(x, z, y),
+    [deerAt[0] + 62, deerAt[1] + 62, Math.atan2(-62, -62)],
+  );
+  await sleep(350);
+  const before = await snap();
+  await page.keyboard.down('Space');
+  await sleep(700);
+  const after = await snap();
+  await page.keyboard.up('Space');
+  check(
+    'horn startles wildlife',
+    before.wildlife.nearestDeer > 34 && after.wildlife.fleeing > 0,
+    `nearest ${after.wildlife.nearestDeer} m, fleeing ${before.wildlife.fleeing} → ${after.wildlife.fleeing}`,
+  );
+} else {
+  check('horn startles wildlife', false, 'no deer located');
+}
+
 // Crash: face the highway guardrail and boost; the car must stop, not bounce.
-const roads = await page.evaluate(() => window.__HD__.roadPoints().map((r) => ({ id: r.id, pts: r.points })));
-const hw = roads.find((r) => r.id === 'highway') ?? roads[0];
+const hw = highway ?? roads[0];
 const i = Math.floor(hw.pts.length * 0.45);
 const a = hw.pts[i];
 const b = hw.pts[i + 1];

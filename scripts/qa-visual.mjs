@@ -126,11 +126,11 @@ await teleport(p0[0], p0[1], yaw);
 await sleep(600);
 await page.keyboard.down('KeyW');
 await sleep(2400);
-await page.keyboard.down('Space');
+await page.keyboard.down('KeyX');
 await page.keyboard.down('KeyA');
 await sleep(900);
 await shot('09-drift');
-await page.keyboard.up('Space');
+await page.keyboard.up('KeyX');
 await page.keyboard.up('KeyA');
 await page.keyboard.up('KeyW');
 

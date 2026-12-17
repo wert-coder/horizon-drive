@@ -4,9 +4,24 @@ const LEFT = ['KeyA', 'ArrowLeft'];
 const RIGHT = ['KeyD', 'ArrowRight'];
 const PREVENT = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 
+/** Touch state written by the on-screen controls (0 when not touched). */
+export interface TouchState {
+  steer: number;
+  throttle: number;
+  brake: number;
+  handbrake: boolean;
+  boost: boolean;
+  horn: boolean;
+}
+
 /**
- * Keyboard + gamepad input. Controls are polled once per frame into
+ * Keyboard + gamepad + touch input. Controls are polled once per frame into
  * `controls`, with analog steering smoothing.
+ *
+ * Bindings: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
+ * C camera, T sprint, R reset, M mute, Esc pause.
+ * Gamepad: left stick steer, RT/LT throttle/brake, A handbrake, B horn,
+ * X boost, Start pause.
  */
 export class Input {
   readonly controls: CarControls = {
@@ -15,6 +30,17 @@ export class Input {
     brake: 0,
     handbrake: false,
     boost: false,
+    horn: false,
+  };
+
+  /** On-screen touch overrides, merged with keyboard/gamepad each frame. */
+  readonly touch: TouchState = {
+    steer: 0,
+    throttle: 0,
+    brake: 0,
+    handbrake: false,
+    boost: false,
+    horn: false,
   };
 
   steerSensitivity = 1;
@@ -24,10 +50,14 @@ export class Input {
   onCamera: (() => void) | null = null;
   onMute: (() => void) | null = null;
   onSprint: (() => void) | null = null;
+  /** Rising edge of the horn + current held state (for wildlife/UI). */
+  onHorn: ((held: boolean) => void) | null = null;
 
   private keys = new Set<string>();
   private steerValue = 0;
   private padPrevPause = false;
+  private touchSteerValue = 0;
+  private hornHeld = false;
 
   constructor(private target: Window) {
     target.addEventListener('keydown', this.onKeyDown);
@@ -62,8 +92,9 @@ export class Input {
     if (RIGHT.some((c) => k.has(c))) steerTarget -= 1;
     let throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
     let brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
-    let handbrake = k.has('Space');
+    let handbrake = k.has('KeyX');
     let boost = k.has('ShiftLeft') || k.has('ShiftRight');
+    let horn = k.has('Space');
 
     const pad = navigator.getGamepads?.().find((p) => p && p.connected) ?? null;
     if (pad) {
@@ -74,11 +105,22 @@ export class Input {
       if (rt > 0.04) throttle = Math.max(throttle, rt);
       if (lt > 0.04) brake = Math.max(brake, lt);
       if (pad.buttons[0]?.pressed) handbrake = true;
+      if (pad.buttons[1]?.pressed) horn = true;
       if (pad.buttons[2]?.pressed) boost = true;
       const paused = pad.buttons[9]?.pressed ?? false;
       if (paused && !this.padPrevPause) this.onPause?.();
       this.padPrevPause = paused;
     }
+
+    // Touch controls: steering pads act as analog keys and go through the
+    // same smoothing ramp as the keyboard; pedals merge with digital input.
+    const t = this.touch;
+    if (t.steer > 0.01 || t.steer < -0.01) steerTarget = Math.max(-1, Math.min(1, t.steer));
+    if (t.throttle > 0) throttle = Math.max(throttle, Math.min(1, t.throttle));
+    if (t.brake > 0) brake = Math.max(brake, Math.min(1, t.brake));
+    if (t.handbrake) handbrake = true;
+    if (t.boost) boost = true;
+    if (t.horn) horn = true;
 
     // Analog-feeling keyboard steering: quick initial turn-in, smooth recentre.
     const delta = steerTarget - this.steerValue;
@@ -89,6 +131,11 @@ export class Input {
     this.controls.brake = brake;
     this.controls.handbrake = handbrake;
     this.controls.boost = boost;
+    this.controls.horn = horn;
+    if (horn !== this.hornHeld) {
+      this.hornHeld = horn;
+      this.onHorn?.(horn);
+    }
   }
 
   dispose(): void {

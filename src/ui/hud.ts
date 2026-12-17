@@ -226,7 +226,7 @@ export class HUD {
         </div>
 
         <div class="hd-hint">
-          <div class="hd-hint-row"><kbd>WASD</kbd><span>DRIVE</span><kbd>SPACE</kbd><span>DRIFT</span><kbd>SHIFT</kbd><span>BOOST</span></div>
+          <div class="hd-hint-row"><kbd>WASD</kbd><span>DRIVE</span><kbd>X</kbd><span>DRIFT</span><kbd>SHIFT</kbd><span>BOOST</span><kbd>SPACE</kbd><span>HORN</span></div>
           <div class="hd-hint-row"><kbd>C</kbd><span>CAMERA</span><kbd>T</kbd><span>SPRINT</span><kbd>R</kbd><span>RESET</span><kbd>ESC</kbd><span>PAUSE</span></div>
         </div>
       </header>

@@ -6,11 +6,13 @@ import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
 import { PropSystem } from './world/props';
 import { SkySystem } from './world/sky';
+import { WildlifeSystem } from './world/wildlife';
 import { Car } from './vehicle/car';
 import { TrafficSystem } from './vehicle/traffic';
 import { ChaseCamera } from './camera/chase';
 import { HUD } from './ui/hud';
 import { Menus } from './ui/menus';
+import { TouchControls } from './ui/touch';
 import { EngineAudio } from './audio/engine-audio';
 import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
@@ -41,13 +43,14 @@ terrain.setRoads(roads);
 const props = new PropSystem(scene, terrain, roads);
 const sky = new SkySystem(scene);
 const traffic = new TrafficSystem(scene, terrain, roads);
+const wildlife = new WildlifeSystem(scene, terrain, roads);
 
-// Static props plus (once the vehicle agent lands it) dynamic traffic colliders.
+// Static props + dynamic traffic + grazing deer colliders.
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
     props.queryNear(x, z, radius, out);
-    const dynamic = traffic as unknown as Partial<ColliderWorld>;
-    if (typeof dynamic.queryNear === 'function') dynamic.queryNear(x, z, radius, out);
+    traffic.queryNear(x, z, radius, out);
+    wildlife.queryNear(x, z, radius, out);
     return out;
   },
 };
@@ -84,6 +87,13 @@ const menus = new Menus(
 
 type Mode = 'title' | 'playing' | 'paused';
 let mode: Mode = 'title';
+
+const touch = new TouchControls(input.touch, {
+  onCamera: () => {
+    if (mode !== 'title') chase.toggle();
+  },
+  onPause: () => togglePause(),
+});
 let stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
 let autosaveTimer = 20;
 let fps = 60;
@@ -249,6 +259,9 @@ input.onCamera = () => {
 input.onSprint = () => {
   if (mode === 'playing') startSprint();
 };
+input.onHorn = (held) => {
+  if (held && mode === 'playing') wildlife.startle(car.telemetry.position);
+};
 input.onMute = () => {
   settings.muted = !settings.muted;
   audio.setSettings(settings.volume, settings.muted);
@@ -270,11 +283,16 @@ engine.onFrame((dt) => {
   const night = nightAmount(sky.timeOfDay);
   car.setNight(night);
   engine.setEnvironmentIntensity(0.9 - 0.62 * night);
+  engine.setSpeedFx(car.telemetry.speedKph, car.telemetry.boosting, dt);
+
+  touch.setActive(mode === 'playing');
+  audio.setHorn(mode === 'playing' && input.controls.horn);
 
   if (mode === 'playing') {
     car.update(dt, input.controls);
     sprint.update(dt, car.telemetry);
     traffic.update(dt, car.telemetry.position);
+    wildlife.update(dt, car.telemetry.position, input.controls.horn);
     sky.update(dt, car.telemetry.position);
     chase.update(dt);
 
@@ -312,6 +330,7 @@ engine.onFrame((dt) => {
       camera.lookAt(t.x, t.y + 0.72, t.z);
     }
     sky.update(mode === 'paused' ? 0 : dt, camera.position);
+    wildlife.update(mode === 'paused' ? 0 : dt, car.telemetry.position, false);
     if (mode === 'paused') {
       hud.update({
         telemetry: car.telemetry,
@@ -364,6 +383,16 @@ window.__HD__ = {
     sprint: sprint.getState(),
     fov: +camera.fov.toFixed(1),
     renderScale: +engine.getRenderScale().toFixed(2),
+    drawCalls: engine.getRenderInfo().calls,
+    triangles: engine.getRenderInfo().triangles,
+    wildlife: wildlife.getStats(car.telemetry.position),
+    traffic: traffic.getStats(),
+    controls: {
+      horn: input.controls.horn,
+      handbrake: input.controls.handbrake,
+      boost: input.controls.boost,
+    },
+    touchActive: touch.isLive(),
     carScreenY: +(0.5 -
       car.telemetry.position
         .clone()

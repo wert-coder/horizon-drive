@@ -118,6 +118,11 @@ export class EngineAudio {
   private padGain: GainNode | null = null;
   private padFilter: BiquadFilterNode | null = null;
 
+  private hornGain: GainNode | null = null;
+  private hornFilter: BiquadFilterNode | null = null;
+  private hornActive = false;
+  private hornLevel = 0;
+
   private noiseBuffer: AudioBuffer | null = null;
   private readonly sources: AudioScheduledSourceNode[] = [];
   private readonly persistentNodes: AudioNode[] = [];
@@ -213,8 +218,14 @@ export class EngineAudio {
   /** Fade gameplay layers out on pause; restore smoothly on resume. */
   setPaused(paused: boolean): void {
     this.paused = paused === true;
+    if (this.paused) this.hornActive = false;
     this.applyPauseState(0.15);
     if (!this.paused) this.tryResume();
+  }
+
+  /** Hold/release the dual-tone horn. Safe before `init()`; ramped in update. */
+  setHorn(active: boolean): void {
+    this.hornActive = active === true && !this.paused;
   }
 
   private buildGraph(ctx: AudioContext): boolean {
@@ -447,6 +458,32 @@ export class EngineAudio {
       this.padFilter = padFilter;
       this.padGain = padGain;
 
+      // --- horn: two detuned saw reeds through a brassy lowpass ----------
+      const hornFilter = this.track(ctx.createBiquadFilter());
+      hornFilter.type = 'lowpass';
+      hornFilter.frequency.value = 1700;
+      hornFilter.Q.value = 0.9;
+      const hornGain = this.track(ctx.createGain());
+      hornGain.gain.value = 0;
+      hornFilter.connect(hornGain);
+      hornGain.connect(worldBus);
+      const hornFreqs = [392, 494];
+      const hornDetune = [-4, 5];
+      for (let i = 0; i < hornFreqs.length; i++) {
+        const osc = this.track(ctx.createOscillator());
+        osc.type = 'sawtooth';
+        osc.frequency.value = hornFreqs[i];
+        osc.detune.value = hornDetune[i];
+        const voice = this.track(ctx.createGain());
+        voice.gain.value = i === 0 ? 0.55 : 0.45;
+        osc.connect(voice);
+        voice.connect(hornFilter);
+        osc.start();
+        this.sources.push(osc);
+      }
+      this.hornFilter = hornFilter;
+      this.hornGain = hornGain;
+
       return true;
     } catch {
       return false;
@@ -559,6 +596,12 @@ export class EngineAudio {
 
     this.setParam(this.padGain?.gain ?? null, PAD_VOLUME * (1 - speedNorm * 0.2), 0.5);
     this.setParam(this.padFilter?.frequency ?? null, 500 + speedNorm * 140, 0.5);
+
+    // Horn: fast attack so a tap speaks immediately, short noisy release.
+    const hornTarget = this.hornActive ? 1 : 0;
+    this.hornLevel += (hornTarget - this.hornLevel) * Math.min(1, step * (hornTarget > this.hornLevel ? 34 : 16));
+    this.setParam(this.hornGain?.gain ?? null, this.hornLevel * 0.075, 0.02);
+    this.setParam(this.hornFilter?.frequency ?? null, 1550 + this.hornLevel * 750, 0.03);
 
     // Off-throttle exhaust pops at high rpm; rare and quiet.
     this.popCooldown = Math.max(0, this.popCooldown - step);
@@ -1166,6 +1209,10 @@ export class EngineAudio {
     this.boostNoiseGain = null;
     this.padGain = null;
     this.padFilter = null;
+    this.hornGain = null;
+    this.hornFilter = null;
+    this.hornLevel = 0;
+    this.hornActive = false;
     this.noiseBuffer = null;
     this.ctx = null;
     this.ready = false;

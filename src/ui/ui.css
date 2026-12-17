@@ -2663,3 +2663,243 @@
     animation: none !important;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Touch controls (phones / tablets)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.hd-touch {
+  --ht-accent: #ff6a3d;
+  --ht-cyan: #4dd8ff;
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  display: none;
+  pointer-events: none;
+  font-family: 'SF Pro Display', 'Helvetica Neue', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  color: #f5f7fc;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hd-touch.is-enabled {
+  display: block;
+}
+
+.hd-touch .hd-tbtn {
+  display: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(245, 247, 252, 0.24);
+  background: radial-gradient(circle at 50% 28%, rgba(24, 35, 52, 0.78), rgba(5, 8, 14, 0.66));
+  color: #f5f7fc;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  line-height: 1;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -10px 18px rgba(0, 0, 0, 0.22);
+  transition:
+    transform 0.07s ease,
+    background 0.1s ease,
+    border-color 0.1s ease,
+    box-shadow 0.1s ease,
+    color 0.1s ease;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.hd-touch.is-live .hd-tbtn {
+  display: flex;
+  animation: ht-btn-in 0.32s cubic-bezier(0.16, 0.84, 0.32, 1) both;
+}
+
+@keyframes ht-btn-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.hd-touch .hd-tbtn.is-down {
+  transform: scale(0.93);
+  border-color: rgba(255, 154, 107, 0.9);
+  background: radial-gradient(circle at 50% 32%, rgba(255, 170, 120, 0.96), rgba(216, 71, 31, 0.92));
+  color: #170904;
+  box-shadow:
+    0 0 28px rgba(255, 106, 61, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.hd-touch .hd-tbtn-boost {
+  border-color: rgba(77, 216, 255, 0.38);
+  color: #b9efff;
+}
+
+.hd-touch .hd-tbtn-boost.is-down {
+  border-color: rgba(158, 234, 255, 0.95);
+  background: radial-gradient(circle at 50% 32%, rgba(170, 240, 255, 0.96), rgba(38, 142, 184, 0.94));
+  color: #041218;
+  box-shadow: 0 0 28px rgba(77, 216, 255, 0.5);
+}
+
+.hd-touch .hd-tbtn-horn {
+  border-color: rgba(255, 196, 96, 0.44);
+  color: #ffe0b0;
+}
+
+/* Steering pads — bottom-left */
+.hd-touch-steer {
+  position: absolute;
+  left: calc(env(safe-area-inset-left, 0px) + 14px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.hd-touch .hd-tbtn-steer {
+  width: clamp(66px, 18vh, 84px);
+  height: clamp(66px, 18vh, 84px);
+  border-radius: 50%;
+}
+
+.hd-touch .hd-tbtn-steer svg {
+  width: 44%;
+  height: 44%;
+}
+
+/* Pedals — bottom-right: aux column, brake, gas */
+.hd-touch-pedals {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 14px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.hd-touch-aux {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hd-touch .hd-tbtn-aux {
+  width: 54px;
+  height: clamp(38px, 10.5vh, 46px);
+  border-radius: 14px;
+  font-size: 8px;
+  letter-spacing: 0.1em;
+}
+
+.hd-touch .hd-tbtn-brake {
+  width: clamp(56px, 15vh, 68px);
+  height: clamp(56px, 15vh, 68px);
+  border-radius: 50%;
+  font-size: 8.5px;
+}
+
+.hd-touch .hd-tbtn-gas {
+  width: clamp(78px, 22vh, 100px);
+  height: clamp(78px, 22vh, 100px);
+  border-radius: 50%;
+  border-color: rgba(255, 106, 61, 0.5);
+  background: radial-gradient(circle at 50% 28%, rgba(64, 30, 18, 0.82), rgba(10, 8, 7, 0.7));
+  font-size: 12px;
+  letter-spacing: 0.16em;
+}
+
+/* Utility buttons — right edge, under the relocated speedometer */
+.hd-touch-top {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  top: 40%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hd-touch .hd-tbtn-round {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+
+.hd-touch .hd-tbtn-round svg {
+  width: 20px;
+  height: 20px;
+}
+
+.hd-touch .hd-tbtn-round.is-down {
+  background: rgba(245, 247, 252, 0.24);
+  color: #f5f7fc;
+  border-color: rgba(245, 247, 252, 0.5);
+  box-shadow: none;
+}
+
+/* While touch driving is live, move speed/chassis to the top-right and drop
+   the minimap/drift panel so the thumbs own the bottom corners. */
+body.hd-touch-live .hd-bl,
+body.hd-touch-live .hd-drift,
+body.hd-touch-live .hd-hint {
+  display: none;
+}
+
+body.hd-touch-live .hd-root {
+  --hd-speedo: clamp(104px, 27vh, 140px);
+}
+
+body.hd-touch-live .hd-br {
+  top: calc(var(--hd-pad) + env(safe-area-inset-top, 0px));
+  bottom: auto;
+  gap: 4px;
+  transform: none;
+}
+
+body.hd-touch-live .hd-damage {
+  width: 118px;
+  padding: 5px 8px 6px;
+  gap: 3px;
+}
+
+body.hd-touch-live .hd-damage-top {
+  font-size: 7px;
+}
+
+body.hd-touch-live .hd-toasts {
+  bottom: auto;
+  top: calc(var(--hd-pad) + env(safe-area-inset-top, 0px) + 6px);
+}
+
+/* Keep HUD hints out of the way on smaller touch screens. */
+@media (max-width: 860px) {
+  .hd-touch .hd-tbtn-aux {
+    font-size: 7.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hd-touch.is-live .hd-tbtn {
+    animation: none;
+  }
+}

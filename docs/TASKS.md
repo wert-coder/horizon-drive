@@ -76,6 +76,7 @@ task changes state. Keep IDs stable.
 - [x] T30 5-minute session with zero console errors
 - [x] T31 Perf check, low-quality mode verified
 - [ ] T32 Gamepad verified on hardware
+- [ ] T34 Touch controls verified on physical iOS/Android hardware
 - [x] T33 Final commit + release tag
 
 ## Wave 2 — "world shocking" pass
@@ -95,7 +96,6 @@ task changes state. Keep IDs stable.
 - [ ] Photo mode
 - [ ] Weather system (rain, wet grip)
 - [ ] Radio stations / procedural synthwave
-- [ ] Mobile touch controls
 - [ ] Ghost replay of best run
 
 ## Wave 3 — AAA overhaul
@@ -116,3 +116,26 @@ task changes state. Keep IDs stable.
 - [x] W3-11 Integration: title orbit, env intensity, FOV/shake wiring, QA hooks
 - [x] W3-12 QA harnesses: `qa:aaa` acceptance + `qa:visual` hero screenshots
 - [x] W3-13 Full QA sweep, fresh screenshots, docs, commit
+
+## Wave 4 — living world (v0.3.0)
+
+- [x] W4-01 Widen highway to 6 lanes (20 m), mountain 12 m, town 11 m; add
+      valley forest loop + north/south connectors (10 splines total)
+- [x] W4-02 Valley ranger cabin + fire lookout landmark, guardrails/gantries
+      on valley routes
+- [x] W4-03 Two-way traffic: 44 GLB coupes, width-derived lane centres,
+      alternating directions, merged `TrafficKit` geometry, per-car paint,
+      far-LOD wheels + shadow cull, 1050 m visibility cull
+- [x] W4-04 Wildlife: 6 deer herds (24) + 6 bird flocks (54), instanced,
+      graze/alert/flee AI, dynamic colliders, horn startle
+- [x] W4-05 Chunk-instanced trees/shrubs/rocks (900–1000 m) and
+      grass/wildflowers (1200 m)
+- [x] W4-06 Horn voice in procedural audio; rebound handbrake/drift to X,
+      Space = horn; gamepad B = horn; HUD/menu hints updated
+- [x] W4-07 Touch controls overlay (`src/ui/touch.ts`) + responsive CSS;
+      enabled by `?touch=1`, touch capability, or ≤ 820 px viewport
+- [x] W4-08 Feel pass: radial speed blur + vignette, impact-only camera shake,
+      stronger FOV kick/yaw response
+- [x] W4-09 QA: extend `qa:aaa` to 18 checks, add `qa:mobile` (11 checks),
+      update smoke/visual keys
+- [x] W4-10 Integration, screenshot refresh, docs, deploy v0.3.0

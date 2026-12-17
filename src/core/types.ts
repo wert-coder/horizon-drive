@@ -70,6 +70,8 @@ export interface CarControls {
   brake: number;
   handbrake: boolean;
   boost: boolean;
+  /** Held horn (Space / gamepad B / touch). */
+  horn: boolean;
 }
 
 export type ImpactKind =

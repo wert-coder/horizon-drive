@@ -22,8 +22,8 @@ const CHASE_HEIGHT = 2.5;
 const CHASE_HEIGHT_SPEED = 0.1;
 const CHASE_LOOK = 6.8;
 const CHASE_LOOK_SPEED = 0.5;
-const CHASE_FOV_KICK = 4.0;
-const CHASE_OMEGA = 10;
+const CHASE_FOV_KICK = 7.5;
+const CHASE_OMEGA = 12;
 const CHASE_CLEAR = 0.95;
 
 /* Mode 1 — far. */
@@ -33,8 +33,8 @@ const FAR_HEIGHT = 4.7;
 const FAR_HEIGHT_SPEED = 0.4;
 const FAR_LOOK = 9.5;
 const FAR_LOOK_SPEED = 0.5;
-const FAR_FOV_KICK = 4.0;
-const FAR_OMEGA = 7.5;
+const FAR_FOV_KICK = 6.5;
+const FAR_OMEGA = 9;
 const FAR_CLEAR = 1.15;
 
 /* Mode 2 — hood. */
@@ -49,18 +49,17 @@ const HOOD_CLEAR = 0.35;
 const LOOK_OMEGA = 15;
 const SPRING_ZETA = 1.05;
 const SPRING_SUBSTEP = 1 / 90;
-const YAW_FOLLOW = 12;
+const YAW_FOLLOW = 16;
 const LEAN_RATE = 6;
 const LEAN_ACCEL = 0.0017;
 const LEAN_HOOD = 0.0022;
 const LEAN_MAX = 0.05;
 
-/* Shake (subtle; all scaled by setShakeScale). */
+/* Impact shake only. A constant speed rumble reads as camera shake rather
+ * than speed; speed feel now comes from FOV zoom + the motion-blur pass. */
 const SHAKE_DECAY = 6.5;
 const SHAKE_IMPACT_AMP = 0.13;
-const SHAKE_RUMBLE_AMP = 0.0045;
 const SHAKE_ROLL_IMPACT = 0.045;
-const SHAKE_ROLL_RUMBLE = 0.006;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -301,7 +300,7 @@ export class ChaseCamera {
     const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
     const kick =
       this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
-    const boostKick = boosting && this.mode !== 2 ? 1.2 : 0;
+    const boostKick = boosting && this.mode !== 2 ? 2.0 : 0;
     return clamp(this.baseFov + sp * kick + boostKick, 40, 108);
   }
 
@@ -409,11 +408,8 @@ export class ChaseCamera {
 
     let roll = this.lean;
     if (addShake && this.shakeScale > 0.001) {
-      const speedKph = Math.max(0, finite(this.car.telemetry.speedKph));
-      const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
-      const rumble = sp * sp * this.shakeScale;
       const kick = this.impact * this.shakeScale;
-      const amp = kick * SHAKE_IMPACT_AMP + rumble * SHAKE_RUMBLE_AMP;
+      const amp = kick * SHAKE_IMPACT_AMP;
       const t = this.time;
       if (amp > 0.00005) {
         const ox = (Math.sin(t * 57.3) + 0.55 * Math.sin(t * 91.7 + 1.1)) * amp * 0.7;
@@ -421,9 +417,7 @@ export class ChaseCamera {
         cam.translateX(ox);
         cam.translateY(oy);
       }
-      roll +=
-        kick * SHAKE_ROLL_IMPACT * Math.sin(t * 47.9 + 0.9) +
-        rumble * SHAKE_ROLL_RUMBLE * Math.sin(t * 71.3 + 2.1);
+      roll += kick * SHAKE_ROLL_IMPACT * Math.sin(t * 47.9 + 0.9);
     }
     if (Math.abs(roll) > 1e-5) cam.rotateZ(roll);
 

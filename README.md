@@ -24,6 +24,7 @@ npm run qa         # headless smoke test + screenshots (needs a Chromium)
 npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
 npm run qa:aaa     # acceptance checks: GLB, steering, crash, sprint
 npm run qa:visual  # hero-state screenshot set for look review
+npm run qa:mobile  # touch controls on an emulated phone
 npm run deploy     # build + publish to Cloudflare Workers (live site)
 ```
 
@@ -49,7 +50,8 @@ deployed after it lands (see `AGENTS.md`).
 | Throttle | W / ↑ | RT |
 | Brake / reverse | S / ↓ | LT |
 | Steer | A D / ← → | Left stick |
-| Handbrake / drift | Space | A |
+| Handbrake / drift | X | A |
+| Horn | Space | B |
 | Boost | Shift | X |
 | Camera | C | — |
 | Horizon Sprint | T | — |
@@ -57,20 +59,29 @@ deployed after it lands (see `AGENTS.md`).
 | Mute | M | — |
 | Pause | Esc | Start |
 
+On phones and touch screens the game shows on-screen pedals, steering, drift,
+boost and horn buttons, plus camera and pause taps. Add `?touch=1` to force
+the touch layer on a desktop browser.
+
 ## Features
 
-- 4 km × 4 km procedural terrain with highway, mountain and town road loops,
-  detail grain, grass/rock/sand variation and snow-dusted peaks
+- 4 km × 4 km procedural terrain with a six-lane highway, mountain pass,
+  town loop and a valley forest route, detail grain, grass/rock/sand variation
+  and snow-dusted peaks
 - Hand-modelled Blender hero car (clearcoat paint, glass canopy, forged wheels,
   brakes, carbon aero) with crash damage, brake/reverse lights and boost glow
 - Raycast-suspension car: 6-speed auto gearbox, boost, drift, terrain-aware
   grip, headlights that come on at dusk, skid marks, smoke and dust
-- Collidable AI traffic that yields and recovers after a bump
+- Two-way AI traffic (44 GLB coupes) with lane discipline, close-up LOD and
+  collidable, recover-after-a-bump behaviour
+- Deer herds and bird flocks that graze, bolt from the car and scatter at the
+  horn; valley ranger station and fire lookout
 - Day/night cycle with procedural drifting clouds, sun, moon, stars, fog,
   player-following shadows and bloom
 - **Horizon Sprint**: 10 glowing gates around the highway loop, live timer,
   next-gate arrow, beacon column, finish card and persistent best time
 - Canvas speedometer, minimap, drift score, toasts, cinematic title and pause
+- Radial speed blur + vignette, impact-only camera shake, FOV kick
 - Procedural WebAudio engine and effects
 - Save/resume with autosave, plus persistent settings (quality, volume, mute,
   steering sensitivity, day length)
