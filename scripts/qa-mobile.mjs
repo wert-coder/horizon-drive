@@ -77,7 +77,9 @@ const tap = (action, id) =>
   });
 
 await page.goto(url, { waitUntil: 'load' });
-await sleep(2400);
+// Cold loads on the live CDN can take a few seconds for the ~880 kB bundle.
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 20000 });
+await page.waitForFunction(() => document.querySelector('.hd-touch')?.classList.contains('is-enabled'), null, { timeout: 5000 });
 check('touch layer enabled on phone', (await touchClass()).includes('is-enabled'));
 check('touch controls hidden on title', !(await touchClass()).includes('is-live') && (await snap()).touchActive === false);
 await page.screenshot({ path: 'qa-shots/mobile-01-title.png' });
