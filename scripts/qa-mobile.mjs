@@ -111,14 +111,18 @@ check('LEFT steers left', dh > 0.12, `${(dh * (180 / Math.PI)).toFixed(1)}°`);
 
 // Drift while rolling.
 await hold('drift', 13, true);
-await sleep(250);
+await page
+  .waitForFunction(() => window.__HD__?.snapshot().controls.handbrake === true, null, { timeout: 3000 })
+  .catch(() => {});
 s = await snap();
 check('DRIFT engages handbrake', s.controls.handbrake === true);
 await hold('drift', 13, false);
 
 // Horn.
 await hold('horn', 14, true);
-await sleep(220);
+await page
+  .waitForFunction(() => window.__HD__?.snapshot().controls.horn === true, null, { timeout: 3000 })
+  .catch(() => {});
 s = await snap();
 check('HORN sounds', s.controls.horn === true);
 await hold('horn', 14, false);
@@ -127,7 +131,10 @@ await sleep(150);
 
 // Pause button opens the pause menu and hides the driving controls.
 await tap('pause', 15);
-await sleep(600);
+await page
+  .waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 })
+  .catch(() => {});
+await sleep(250);
 s = await snap();
 const open = await page.evaluate(() => !!document.querySelector('.hd-menu.hd-open'));
 check('pause button pauses', s.mode === 'paused' && open, s.mode);
