@@ -349,6 +349,7 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | `qa:mobile` | 13/13 checks, 0 console issues |
 | `qa:smoke` / `qa:sprint` | pass / pass, 0 console issues |
 | `qa:visual` | 18 screenshots, 0 console issues |
+| Live (production) | `qa:aaa` 19/19, `qa:endless` 12/12, `qa:mobile` 13/13, 0 console issues; bundle `index-Ms-G4PCC.js` |
 
 ### Endless checks (`qa:endless`)
 
