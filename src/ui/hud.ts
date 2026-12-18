@@ -47,6 +47,14 @@ const CRASH_FX_MS = 680;
 const FONT_STACK =
   '"SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, -apple-system, sans-serif';
 
+/** Dynamic minimap source used by the endless procedural highway. */
+export interface EndlessMapSource {
+  /** World x,z pairs of the centreline around the player. */
+  fillMapPolyline(out: number[], range: number): void;
+  /** World x,z pairs of live traffic. */
+  fillMapTraffic(out: number[]): void;
+}
+
 interface GaugeMetrics {
   w: number;
   h: number;
@@ -166,6 +174,7 @@ export class HUD {
   private readonly flashEl: HTMLElement;
   private readonly gaugeCanvas: HTMLCanvasElement;
   private readonly mapCanvas: HTMLCanvasElement;
+  private readonly mapEl: HTMLElement;
 
   // Speedometer state
   private gaugeCtx: CanvasRenderingContext2D | null = null;
@@ -190,6 +199,9 @@ export class HUD {
   private mapScale = 0;
   private mapWorldSize = 0;
   private mapSplineCount = -1;
+  private endlessMap: EndlessMapSource | null = null;
+  private readonly endlessRoad: number[] = [];
+  private readonly endlessTraffic: number[] = [];
 
   constructor(
     private root: HTMLElement,
@@ -242,6 +254,7 @@ export class HUD {
 
       <div class="hd-corner hd-bl">
         <div class="hd-map">
+          <span class="hd-map-mode" aria-hidden="true">ENDLESS</span>
           <canvas class="hd-map-canvas" width="440" height="440"></canvas>
         </div>
         <div class="hd-distance">
@@ -284,6 +297,7 @@ export class HUD {
     this.flashEl = this.must('.hd-flash');
     this.gaugeCanvas = this.must<HTMLCanvasElement>('.hd-speedo-canvas');
     this.mapCanvas = this.must<HTMLCanvasElement>('.hd-map-canvas');
+    this.mapEl = this.must<HTMLElement>('.hd-map');
 
     this.gaugeCtx = this.gaugeCanvas.getContext('2d');
     this.mapCtx = this.mapCanvas.getContext('2d');
@@ -295,6 +309,16 @@ export class HUD {
     const el = this.root.querySelector<T>(selector);
     if (!el) throw new Error(`HUD: missing ${selector}`);
     return el;
+  }
+
+  /**
+   * Switch the minimap between the static world raster and a live local
+   * ribbon. Passing null restores the static map on the next frame.
+   */
+  setEndlessMap(source: EndlessMapSource | null): void {
+    this.endlessMap = source;
+    this.mapEl.classList.toggle('is-endless', source !== null);
+    if (!source) this.mapSplineCount = -1;
   }
 
   setVisible(visible: boolean): void {
@@ -1025,9 +1049,11 @@ export class HUD {
   private drawMinimap(px: number, pz: number, fx: number, fz: number, drifting: boolean): void {
     const ctx = this.mapCtx;
     if (!ctx) return;
-    this.rebuildMapImage();
-    const image = this.mapImage;
-    if (!image) return;
+    const endless = this.endlessMap;
+    if (!endless) {
+      this.rebuildMapImage();
+      if (!this.mapImage) return;
+    }
 
     const { mapW: w, mapH: h, mapDpr: dpr } = this;
     const cx = w / 2;
@@ -1045,12 +1071,21 @@ export class HUD {
     ctx.fillStyle = '#070c14';
     ctx.fillRect(0, 0, w, h);
 
-    const crop = MAP_VIEW_METERS * this.mapScale;
-    const offset = this.mapWorldSize / 2;
-    const sx = (px + offset) * this.mapScale - crop / 2;
-    const sy = (pz + offset) * this.mapScale - crop / 2;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(image, sx, sy, crop, crop, 0, 0, w, h);
+    if (endless) {
+      this.drawEndlessMap(ctx, endless, px, pz, w, h);
+    } else {
+      const image = this.mapImage;
+      if (!image) {
+        ctx.restore();
+        return;
+      }
+      const crop = MAP_VIEW_METERS * this.mapScale;
+      const offset = this.mapWorldSize / 2;
+      const sx = (px + offset) * this.mapScale - crop / 2;
+      const sy = (pz + offset) * this.mapScale - crop / 2;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(image, sx, sy, crop, crop, 0, 0, w, h);
+    }
 
     // Player arrow. North is world -Z, so screen up is -Z.
     const heading = Math.atan2(fx, -fz);
@@ -1095,6 +1130,85 @@ export class HUD {
     if (this.mapChrome) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.drawImage(this.mapChrome, 0, 0, w, h);
+    }
+  }
+
+  /**
+   * Local north-up map for the endless highway: a live road ribbon plus
+   * traffic dots around the player, drawn without a world-sized raster.
+   */
+  private drawEndlessMap(
+    ctx: CanvasRenderingContext2D,
+    source: EndlessMapSource,
+    px: number,
+    pz: number,
+    w: number,
+    h: number,
+  ): void {
+    const cx = w / 2;
+    const cy = h / 2;
+    const scale = w / MAP_VIEW_METERS;
+
+    // Soft ground grid, 100 m cells anchored to the world.
+    const grid = 100 * scale;
+    if (grid > 3) {
+      ctx.strokeStyle = 'rgba(120, 190, 220, 0.05)';
+      ctx.lineWidth = 1;
+      const offX = (((cx - px * scale) % grid) + grid) % grid;
+      const offZ = (((cy - pz * scale) % grid) + grid) % grid;
+      ctx.beginPath();
+      for (let x = offX; x < w; x += grid) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+      }
+      for (let y = offZ; y < h; y += grid) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+      }
+      ctx.stroke();
+    }
+
+    source.fillMapPolyline(this.endlessRoad, MAP_VIEW_METERS * 0.85);
+    const pts = this.endlessRoad;
+    if (pts.length >= 4) {
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) {
+        const x = cx + (pts[i] - px) * scale;
+        const y = cy + (pts[i + 1] - pz) * scale;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const width = Math.max(3, 20 * scale);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = width + 6;
+      ctx.strokeStyle = 'rgba(77, 216, 255, 0.12)';
+      ctx.stroke();
+      ctx.lineWidth = width + 2;
+      ctx.strokeStyle = 'rgba(2, 5, 10, 0.92)';
+      ctx.stroke();
+      ctx.lineWidth = width;
+      ctx.strokeStyle = 'rgba(206, 226, 246, 0.74)';
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1, width * 0.12);
+      ctx.strokeStyle = 'rgba(255, 196, 102, 0.72)';
+      ctx.setLineDash([6, 8]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    source.fillMapTraffic(this.endlessTraffic);
+    const cars = this.endlessTraffic;
+    if (cars.length >= 2) {
+      ctx.fillStyle = '#ffb46e';
+      for (let i = 0; i < cars.length; i += 2) {
+        const x = cx + (cars[i] - px) * scale;
+        const y = cy + (cars[i + 1] - pz) * scale;
+        if (x < -6 || x > w + 6 || y < -6 || y > h + 6) continue;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.1, 0, TAU);
+        ctx.fill();
+      }
     }
   }
 

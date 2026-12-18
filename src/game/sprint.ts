@@ -325,6 +325,7 @@ export class SprintMode {
     if (this.disposed || !this.spline || this.gates.length === 0) return null;
 
     this.status = 'running';
+    if (this.gateGroup) this.gateGroup.visible = true;
     this.elapsed = 0;
     this.gateIndex = 0;
     this.newBest = false;
@@ -409,6 +410,11 @@ export class SprintMode {
 
   isActive(): boolean {
     return this.status === 'running';
+  }
+
+  /** Hide/show the gate meshes when another world mode takes over. */
+  setWorldVisible(visible: boolean): void {
+    if (this.gateGroup) this.gateGroup.visible = visible;
   }
 
   getState(): SprintState {

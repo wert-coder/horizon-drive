@@ -1045,6 +1045,19 @@ export class Roads implements RoadBlendQuery {
   // -------------------------------------------------------------- public API
 
   /**
+   * Shared highway asphalt material (cached per physical width) for procedural
+   * roads outside the static network (e.g. the endless highway mode).
+   */
+  highwayAsphaltMaterial(width: number): THREE.MeshStandardMaterial {
+    return this.asphaltMaterial('highway', width);
+  }
+
+  /** Shared gravel shoulder material for procedural road shoulders. */
+  get gravelMaterial(): THREE.MeshStandardMaterial {
+    return this.shoulderMat;
+  }
+
+  /**
    * Nearest road (lateral distance <= maxDistance) or null. The returned hit
    * is freshly allocated; `point` is the centerline position with the leveled
    * road Y, `distance` is the horizontal lateral distance, `tangent` is the

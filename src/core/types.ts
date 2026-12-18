@@ -133,6 +133,7 @@ export interface GameSettings {
 export interface MenuCallbacks {
   onStartNew(): void;
   onContinue(): void;
+  onStartEndless(): void;
   onStartSprint(): void;
   onResume(): void;
   onRestart(): void;

@@ -1,5 +1,20 @@
 import type { GameSettings } from '../core/types';
 
+/** Welded centreline anchor for the endless highway (3 m integration grid). */
+export interface SaveEndlessAnchor {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  s: number;
+}
+
+export interface SaveEndlessProgress {
+  s: number;
+  lateral: number;
+  anchor: SaveEndlessAnchor;
+}
+
 export interface SaveData {
   version: 1;
   savedAt: number;
@@ -13,11 +28,15 @@ export interface SaveData {
     topSpeedKph: number;
     driftScore: number;
   };
+  /** Present when the save was taken on the endless highway. */
+  endless?: SaveEndlessProgress;
 }
 
 const SAVE_KEY = 'horizon-drive.save.v1';
 const SETTINGS_KEY = 'horizon-drive.settings.v1';
 const WORLD_LIMIT = 2500;
+const ENDLESS_S_LIMIT = 10_000_000;
+const ENDLESS_LATERAL_LIMIT = 60;
 const DEFAULT_TIME_OF_DAY = 10.5;
 
 const DEFAULT_SETTINGS: Readonly<GameSettings> = {
@@ -78,6 +97,45 @@ function readNonNegative(value: unknown): number {
   return n !== null && n >= 0 ? n : 0;
 }
 
+/** Optional endless progress; invalid or missing blocks are simply dropped. */
+function readEndless(value: unknown): SaveEndlessProgress | undefined {
+  if (!isRecord(value)) return undefined;
+  const anchorIn = isRecord(value.anchor) ? value.anchor : null;
+  if (!anchorIn) return undefined;
+  const s = finite(value.s);
+  const lateral = finite(value.lateral);
+  const ax = finite(anchorIn.x);
+  const ay = finite(anchorIn.y);
+  const az = finite(anchorIn.z);
+  const heading = finite(anchorIn.heading);
+  const anchorS = finite(anchorIn.s);
+  if (
+    s === null ||
+    lateral === null ||
+    ax === null ||
+    ay === null ||
+    az === null ||
+    heading === null ||
+    anchorS === null
+  ) {
+    return undefined;
+  }
+  // The anchor is sampled at the save point; reject a tampered pair that
+  // would force the loader to integrate millions of kilometres.
+  if (Math.abs(anchorS - s) > 5000) return undefined;
+  return {
+    s: clamp(s, -ENDLESS_S_LIMIT, ENDLESS_S_LIMIT),
+    lateral: clamp(lateral, -ENDLESS_LATERAL_LIMIT, ENDLESS_LATERAL_LIMIT),
+    anchor: {
+      x: clamp(ax, -20_000_000, 20_000_000),
+      y: clamp(ay, -10_000, 10_000),
+      z: clamp(az, -20_000_000, 20_000_000),
+      heading,
+      s: clamp(anchorS, -ENDLESS_S_LIMIT, ENDLESS_S_LIMIT),
+    },
+  };
+}
+
 function sanitizeSave(input: unknown, now: number): SaveData | null {
   if (!isRecord(input) || input.version !== 1) return null;
   const player = isRecord(input.player) ? input.player : null;
@@ -89,8 +147,9 @@ function sanitizeSave(input: unknown, now: number): SaveData | null {
   const stats = isRecord(input.stats) ? input.stats : {};
   const savedAt = finite(input.savedAt);
   const timeOfDay = finite(input.timeOfDay);
+  const endless = readEndless(input.endless);
 
-  return {
+  const data: SaveData = {
     version: 1,
     savedAt: savedAt ?? now,
     player: { position, quaternion },
@@ -101,6 +160,8 @@ function sanitizeSave(input: unknown, now: number): SaveData | null {
       driftScore: readNonNegative(stats.driftScore),
     },
   };
+  if (endless) data.endless = endless;
+  return data;
 }
 
 function sanitizeSettings(input: unknown): GameSettings {

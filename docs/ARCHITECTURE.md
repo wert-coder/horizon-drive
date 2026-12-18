@@ -26,6 +26,7 @@ src/
   camera/chase.ts       chase/far/hood camera
   game/
     sprint.ts           Horizon Sprint gates, timing, overlay, best time
+    endless.ts          infinite streamed highway, traffic, local map source
     sprint.css          Sprint overlay styles
   ui/
     hud.ts              speedo, minimap, clock, drift score, toasts
@@ -39,19 +40,22 @@ tools/blender/          build_car.py + car_lib.py: hero car → public/models/ca
 
 1. `input.update(dt)` — poll keys/pad.
 2. `car.update(dt, controls)` — physics, visuals, telemetry.
-3. `sprint.update(dt, telemetry)` — gate checks, timer, overlay (Sprint only).
-4. `traffic.update(dt, playerPos)` — AI.
-5. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
-6. `chase.update(dt)` — camera.
-7. `audio.update(telemetry, dt)` — engine sound follows RPM.
-8. `hud.update(data)` — gauges/minimap.
-9. `engine.render()` — composer (bloom) or plain renderer.
+3. World tick — static: `sprint.update`, `traffic.update`, `wildlife.update`;
+   endless: `endless.update` (centreline window, chunks, tiles, skirt,
+   endless traffic).
+4. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
+5. `chase.update(dt)` — camera.
+6. `audio.update(telemetry, dt)` — engine sound follows RPM.
+7. `hud.update(data)` — gauges/minimap.
+8. `engine.render()` — composer (bloom) or plain renderer.
 
 Paused freezes simulation; sky advances only when playing (and slowly on title).
 
 ## Conventions
 
-- Units: meters, seconds, kg-ish. World is 4000 × 4000, centered on origin.
+- Units: meters, seconds, kg-ish. The static island is 4000 × 4000, centered
+  on origin; the endless world reports a 40,000 km extent and clamps saves to
+  ±10,000 km of arc length.
 - Y up. Car forward is local **+Z**. Yaw = `atan2(forward.x, forward.z)`.
 - Strict TypeScript; no `any` unless unavoidable.
 - No new npm dependencies, no external assets, no network calls at runtime.
@@ -66,14 +70,18 @@ Paused freezes simulation; sky advances only when playing (and slowly on title).
 `title → playing ↔ paused → title`
 
 - Title: menus visible, car parked at spawn, sky ambient.
-- Playing: full sim, autosave every 20 s.
+- Playing: full sim, autosave every 20 s. Two worlds share the loop: the
+  static island and the streamed Endless Highway. `main.ts` routes
+  `WorldSampler`/`ColliderWorld` calls to the active world and hides the
+  other world's groups.
 - Paused: menus visible, sim frozen, save on entry.
 
 ## Save schema
 
 `horizon-drive.save.v1` in localStorage:
-player position/quaternion, timeOfDay, stats. Settings live under
-`horizon-drive.settings.v1`; the Sprint best time lives under
+player position/quaternion, timeOfDay, stats, and optional `endless`
+(`s`, `lateral`, welded `anchor`) when saving on the highway. Settings live
+under `horizon-drive.settings.v1`; the Sprint best time lives under
 `horizon-drive.sprint.v1`. All are validated on load; corrupt data is ignored.
 
 ## Performance notes

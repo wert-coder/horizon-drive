@@ -65,7 +65,7 @@ const glb = await page.evaluate(async () => {
   return { status: res.status, bytes: (await res.arrayBuffer()).byteLength };
 });
 check('car.glb served', glb.status === 200 && glb.bytes > 500_000, `${glb.bytes} bytes`);
-check('title actions visible', (await page.locator('button[data-action]:visible').count()) >= 3);
+check('title actions visible', (await page.locator('button[data-action]:visible').count()) >= 4);
 
 await page.locator('button[data-action="new"]:visible').first().click();
 await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
@@ -134,7 +134,10 @@ await page
 s = await snap();
 check(
   'two-way traffic fleet active',
-  s.traffic.cars >= 28 && s.traffic.glb === s.traffic.cars && s.traffic.visible > 0,
+  s.traffic.cars >= 60 &&
+    s.traffic.glb === s.traffic.cars &&
+    s.traffic.visible > 0 &&
+    s.traffic.routes >= 8,
   JSON.stringify(s.traffic),
 );
 const roads = await page.evaluate(() =>

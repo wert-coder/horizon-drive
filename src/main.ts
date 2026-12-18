@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input } from './core/input';
-import type { ColliderWorld, GameSettings, HudData } from './core/types';
+import type {
+  ColliderWorld,
+  GameSettings,
+  HudData,
+  WorldSampler,
+} from './core/types';
 import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
 import { PropSystem } from './world/props';
@@ -17,6 +22,7 @@ import { EngineAudio } from './audio/engine-audio';
 import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
+import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -44,10 +50,32 @@ const props = new PropSystem(scene, terrain, roads);
 const sky = new SkySystem(scene);
 const traffic = new TrafficSystem(scene, terrain, roads);
 const wildlife = new WildlifeSystem(scene, terrain, roads);
+const endless = new EndlessDrive(scene, terrain, roads);
 
-// Static props + dynamic traffic + grazing deer colliders.
+/**
+ * World sampler router: the endless highway owns the ground while active,
+ * otherwise the static terrain answers exactly as before.
+ */
+const world: WorldSampler = {
+  get size() {
+    return endless.active ? endless.size : terrain.size;
+  },
+  heightAt(x, z) {
+    return endless.active ? endless.heightAt(x, z) : terrain.heightAt(x, z);
+  },
+  normalAt(x, z, out) {
+    return endless.active ? endless.normalAt(x, z, out) : terrain.normalAt(x, z, out);
+  },
+  surfaceAt(x, z) {
+    return endless.active ? endless.surfaceAt(x, z) : terrain.surfaceAt(x, z);
+  },
+};
+
+// Static props + dynamic traffic + grazing deer colliders. While the endless
+// highway is active the hidden static world contributes no colliders at all.
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
+    if (endless.active) return endless.queryNear(x, z, radius, out);
     props.queryNear(x, z, radius, out);
     traffic.queryNear(x, z, radius, out);
     wildlife.queryNear(x, z, radius, out);
@@ -55,10 +83,10 @@ const carColliders: ColliderWorld = {
   },
 };
 
-const car = new Car(scene, terrain, roads, carColliders);
-const chase = new ChaseCamera(camera, car, terrain);
+const car = new Car(scene, world, roads, carColliders);
+const chase = new ChaseCamera(camera, car, world);
 const input = new Input(window);
-const hud = new HUD(hudRoot, roads, terrain);
+const hud = new HUD(hudRoot, roads, world);
 const audio = new EngineAudio();
 car.onCrash = (intensity, kind) => {
   chase.shake(intensity);
@@ -76,6 +104,7 @@ const menus = new Menus(
   {
     onStartNew: () => startNew(),
     onContinue: () => continueGame(),
+    onStartEndless: () => startEndless(),
     onStartSprint: () => startSprint(),
     onResume: () => resumeGame(),
     onRestart: () => restartGame(),
@@ -145,8 +174,53 @@ function beginDrive(): void {
   hud.toast('DRIVE');
 }
 
+/** Toggle the static world so only the active world is drawn and queried. */
+function setStaticWorldVisible(visible: boolean): void {
+  terrain.group.visible = visible;
+  roads.group.visible = visible;
+  props.group.visible = visible;
+  wildlife.group.visible = visible;
+  traffic.group.visible = visible;
+  sprint.setWorldVisible(visible);
+}
+
+/**
+ * Enter (or re-enter) the endless highway at an arc length. The static world
+ * is hidden and the car is placed on the freshly streamed road.
+ */
+function enterEndless(
+  atS = 0,
+  lateral = ENDLESS_START_LATERAL,
+  anchor: { x: number; y: number; z: number; heading: number; s: number } | null = null,
+): void {
+  setStaticWorldVisible(false);
+  const pose = endless.start(atS, lateral, anchor);
+  hud.setEndlessMap(endless);
+  car.reset(pose.position, pose.yaw);
+  chase.snap();
+}
+
+/** Leave the endless highway and restore the static coast road. */
+function exitEndless(): void {
+  if (!endless.active) return;
+  endless.stop();
+  hud.setEndlessMap(null);
+  setStaticWorldVisible(true);
+}
+
+function startEndless(): void {
+  sprint.stop();
+  enterEndless(0, ENDLESS_START_LATERAL, null);
+  stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
+  sky.setTime(10.5);
+  if (mode === 'paused') resumeGame();
+  else if (mode === 'title') beginDrive();
+  hud.toast('ENDLESS HIGHWAY');
+}
+
 function startNew(): void {
   sprint.stop();
+  exitEndless();
   const s = findSpawn();
   car.reset(s.position, s.yaw);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
@@ -156,6 +230,7 @@ function startNew(): void {
 
 /** Start (or restart) the Horizon Sprint from its highway start line. */
 function startSprint(): void {
+  exitEndless();
   const pose = sprint.start();
   if (!pose) {
     hud.toast('SPRINT UNAVAILABLE');
@@ -169,11 +244,16 @@ function startSprint(): void {
 }
 
 function applySave(data: SaveData): void {
-  const p = data.player.position;
-  const q = data.player.quaternion;
-  const quat = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
-  const yaw = new THREE.Euler().setFromQuaternion(quat, 'YXZ').y;
-  car.reset(new THREE.Vector3(p[0], p[1], p[2]), yaw);
+  if (data.endless) {
+    enterEndless(data.endless.s, data.endless.lateral, data.endless.anchor);
+  } else {
+    exitEndless();
+    const p = data.player.position;
+    const q = data.player.quaternion;
+    const quat = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
+    const yaw = new THREE.Euler().setFromQuaternion(quat, 'YXZ').y;
+    car.reset(new THREE.Vector3(p[0], p[1], p[2]), yaw);
+  }
   sky.setTime(data.timeOfDay);
   stats = { ...data.stats };
 }
@@ -192,7 +272,7 @@ function continueGame(): void {
 function pauseGame(): void {
   if (mode !== 'playing') return;
   mode = 'paused';
-  menus.showPause();
+  menus.showPause(endless.active);
   audio.setPaused(true);
   saveGame(true);
 }
@@ -211,6 +291,14 @@ function restartGame(): void {
 function saveAndQuit(): void {
   sprint.stop();
   saveGame(true);
+  // The title camera orbits a static-world car, so step off the endless road
+  // after capturing its progress; Continue restores it from the save.
+  if (endless.active) {
+    exitEndless();
+    const s = findSpawn();
+    car.reset(s.position, s.yaw);
+    chase.snap();
+  }
   mode = 'title';
   hud.setVisible(false);
   audio.setPaused(true);
@@ -218,6 +306,7 @@ function saveAndQuit(): void {
 }
 
 function saveGame(silent: boolean): boolean {
+  const progress = endless.active ? endless.getProgress() : null;
   const ok = save.save({
     player: {
       position: [
@@ -234,6 +323,7 @@ function saveGame(silent: boolean): boolean {
     },
     timeOfDay: sky.timeOfDay,
     stats,
+    ...(progress ? { endless: progress } : {}),
   });
   if (!silent) hud.toast(ok ? 'SAVED' : 'SAVE FAILED');
   return ok;
@@ -247,6 +337,13 @@ function togglePause(): void {
 input.onPause = togglePause;
 input.onReset = () => {
   if (mode !== 'playing') return;
+  if (endless.active) {
+    const pose = endless.resetPose();
+    car.reset(pose.position, pose.yaw);
+    chase.snap();
+    hud.toast('RESET');
+    return;
+  }
   sprint.stop();
   const s = findSpawn();
   car.reset(s.position, s.yaw);
@@ -260,7 +357,9 @@ input.onSprint = () => {
   if (mode === 'playing') startSprint();
 };
 input.onHorn = (held) => {
-  if (held && mode === 'playing') wildlife.startle(car.telemetry.position);
+  if (held && mode === 'playing' && !endless.active) {
+    wildlife.startle(car.telemetry.position);
+  }
 };
 input.onMute = () => {
   settings.muted = !settings.muted;
@@ -290,9 +389,13 @@ engine.onFrame((dt) => {
 
   if (mode === 'playing') {
     car.update(dt, input.controls);
-    sprint.update(dt, car.telemetry);
-    traffic.update(dt, car.telemetry.position);
-    wildlife.update(dt, car.telemetry.position, input.controls.horn);
+    if (endless.active) {
+      endless.update(dt, car.telemetry.position);
+    } else {
+      sprint.update(dt, car.telemetry);
+      traffic.update(dt, car.telemetry.position);
+      wildlife.update(dt, car.telemetry.position, input.controls.horn);
+    }
     sky.update(dt, car.telemetry.position);
     chase.update(dt);
 
@@ -330,7 +433,9 @@ engine.onFrame((dt) => {
       camera.lookAt(t.x, t.y + 0.72, t.z);
     }
     sky.update(mode === 'paused' ? 0 : dt, camera.position);
-    wildlife.update(mode === 'paused' ? 0 : dt, car.telemetry.position, false);
+    if (!endless.active) {
+      wildlife.update(mode === 'paused' ? 0 : dt, car.telemetry.position, false);
+    }
     if (mode === 'paused') {
       hud.update({
         telemetry: car.telemetry,
@@ -355,6 +460,10 @@ declare global {
       teleport(x: number, z: number, yaw?: number): void;
       roadPoints(): Array<{ id: string; width: number; points: number[][] }>;
       roadwayBlockers(): number;
+      endlessStart(s?: number, lateral?: number): unknown;
+      endlessJump(s: number, lateral?: number): unknown;
+      endlessProgress(): unknown;
+      endlessRoad(range?: number): number[];
     };
   }
 }
@@ -363,6 +472,7 @@ declare global {
 window.__HD__ = {
   snapshot: () => ({
     mode,
+    world: endless.active ? 'endless' : 'static',
     fps: Math.round(fps),
     pos: car.telemetry.position.toArray().map((n) => +n.toFixed(2)),
     speedKph: +car.telemetry.speedKph.toFixed(1),
@@ -382,6 +492,7 @@ window.__HD__ = {
     splines: roads.splines.length,
     hasSave: save.hasSave(),
     sprint: sprint.getState(),
+    endless: endless.getState(),
     fov: +camera.fov.toFixed(1),
     renderScale: +engine.getRenderScale().toFixed(2),
     drawCalls: engine.getRenderInfo().calls,
@@ -403,8 +514,32 @@ window.__HD__ = {
   }),
   setTime: (hours) => sky.setTime(hours),
   teleport: (x, z, yaw = 0) => {
-    car.reset(new THREE.Vector3(x, terrain.heightAt(x, z), z), yaw);
+    car.reset(new THREE.Vector3(x, world.heightAt(x, z), z), yaw);
     chase.snap();
+  },
+  endlessStart: (s = 0, lateral = ENDLESS_START_LATERAL) => {
+    sprint.stop();
+    enterEndless(s, lateral, null);
+    if (mode === 'title') beginDrive();
+    else if (mode === 'paused') resumeGame();
+    chase.snap();
+    return endless.getState();
+  },
+  endlessJump: (s, lateral = ENDLESS_START_LATERAL) => {
+    if (!endless.active) {
+      return window.__HD__?.endlessStart(s, lateral) ?? null;
+    }
+    const anchor = endless.getProgress().anchor;
+    const pose = endless.start(s, lateral, anchor);
+    car.reset(pose.position, pose.yaw);
+    chase.snap();
+    return endless.getState();
+  },
+  endlessProgress: () => endless.getProgress(),
+  endlessRoad: (range = 800) => {
+    const out: number[] = [];
+    endless.fillMapPolyline(out, range);
+    return out;
   },
   roadPoints: () =>
     roads.splines.map((s) => ({

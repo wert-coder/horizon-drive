@@ -82,6 +82,19 @@ await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', nul
 await page.waitForFunction(() => document.querySelector('.hd-touch')?.classList.contains('is-enabled'), null, { timeout: 5000 });
 check('touch layer enabled on phone', (await touchClass()).includes('is-enabled'));
 check('touch controls hidden on title', !(await touchClass()).includes('is-live') && (await snap()).touchActive === false);
+const titleActions = await page.locator('.hd-title button[data-action]:visible').evaluateAll((nodes) =>
+  nodes.map((n) => {
+    const r = n.getBoundingClientRect();
+    return { action: n.dataset.action, top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+  }),
+);
+const viewport = page.viewportSize();
+const endlessBtn = titleActions.find((a) => a.action === 'endless');
+const settingsBtn = titleActions.find((a) => a.action === 'settings');
+const inView = (b) =>
+  !!b && b.top >= 0 && b.left >= 0 && b.bottom <= viewport.height && b.right <= viewport.width;
+check('Endless Highway fits on the phone title', inView(endlessBtn), JSON.stringify(endlessBtn));
+check('all title actions fit above the fold', titleActions.length >= 4 && titleActions.every(inView), `${titleActions.length} actions`);
 await page.screenshot({ path: 'qa-shots/mobile-01-title.png' });
 
 await page.locator('button[data-action="new"]:visible').first().click();

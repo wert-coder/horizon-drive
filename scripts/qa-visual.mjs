@@ -179,6 +179,22 @@ await sleep(1400);
 await shot('12-sprint-start');
 console.log('state', JSON.stringify(await snap()));
 
+// Endless Highway: streamed six-lane freeway + local minimap.
+await page.keyboard.press('Escape');
+await sleep(500);
+await click('quit');
+await sleep(800);
+await click('endless');
+await page.waitForFunction(() => window.__HD__?.snapshot().world === 'endless', null, { timeout: 8000 });
+await sleep(900);
+await page.keyboard.down('KeyW');
+await sleep(2600);
+await shot('13-endless');
+await page.keyboard.up('KeyW');
+await page.keyboard.press('Escape');
+await sleep(500);
+await shot('14-endless-pause');
+
 await browser.close();
 
 if (issues.length) {

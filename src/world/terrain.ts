@@ -581,6 +581,11 @@ export class Terrain implements WorldSampler {
     this.rebuildGround();
   }
 
+  /** Shared ground material (procedural textures + vertex colours). */
+  get groundMaterial(): THREE.MeshStandardMaterial {
+    return this.groundMat;
+  }
+
   /** Natural height without any road leveling (used to build road profiles). */
   baseHeightAt(x: number, z: number): number {
     const n = this.noise;

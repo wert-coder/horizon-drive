@@ -3,7 +3,7 @@ import type { Collider, RoadSpline, RoadQuery, WorldSampler } from '../core/type
 import { CAR_PAINTS, loadTrafficKit } from './car-model';
 import type { TrafficKit } from './car-model';
 
-const TRAFFIC_COUNT = 44;
+const TRAFFIC_COUNT = 72;
 const LOOK_AHEAD = 25;
 const PLAYER_RANGE = 42;
 /** Traffic farther than this from the player is hidden (beyond readable range). */
@@ -534,15 +534,18 @@ export class TrafficSystem {
       if (all[i].samples.length >= 2 && all[i].length > 1) candidates.push(all[i]);
     }
     if (candidates.length === 0) return;
-    const closed = candidates.filter((s) => s.closed);
-    if (closed.length > 0) candidates = closed;
 
+    // Every road carries traffic, including the connector spurs. Weight by
+    // character and length so longer routes get proportionally more cars.
     const weight = (s: RoadSpline): number => {
+      const id = s.id.toLowerCase();
       const kind = this.kindOf(s);
-      if (kind === 'town') return 1.5;
-      if (kind === 'highway') return 1.9;
-      if (s.id.toLowerCase().includes('valley')) return 1.35;
-      return 1.05;
+      let base = 1.05;
+      if (kind === 'town') base = 1.5;
+      else if (kind === 'highway') base = 1.9;
+      else if (id.includes('valley')) base = 1.35;
+      if (!s.closed || id.includes('connector')) base *= 0.62;
+      return base * clamp(s.length / 1500, 0.5, 2.4);
     };
     if (candidates.length > TRAFFIC_COUNT) {
       candidates.sort((a, b) => weight(b) - weight(a));
@@ -881,16 +884,18 @@ export class TrafficSystem {
   }
 
 
-  /** QA readback: total cars, how many carry GLB visuals, how many are visible. */
-  getStats(): { cars: number; glb: number; visible: number } {
+  /** QA readback: totals, GLB visuals, visible cars and covered routes. */
+  getStats(): { cars: number; glb: number; visible: number; routes: number } {
     let glb = 0;
     let visible = 0;
+    const routes = new Set<string>();
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.visual) glb++;
       if (c.group.visible) visible++;
+      routes.add(c.spline.id);
     }
-    return { cars: this.cars.length, glb, visible };
+    return { cars: this.cars.length, glb, visible, routes: routes.size };
   }
 
   dispose(): void {

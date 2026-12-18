@@ -144,3 +144,28 @@ task changes state. Keep IDs stable.
 - [x] W4-12 Feel pass v0.3.2: remove high-speed steering clamp, raise grip
       (22 m/s²), braking 13.5 m/s², coast-down (ENGINE_BRAKE 3.4 + 0.08·v),
       speed-scaled blur to 0.13 + stronger FOV kick + HUD glow/swell
+
+## Wave 5 — endless horizon (v0.4.0)
+
+- [x] W5-01 `src/game/endless.ts`: deterministic curvature-integrated
+      centreline, 6-lane / 20 m asphalt, road-space strip chunks, outer
+      terrain tile ring, horizon skirt, continuous guardrails with dense
+      circle colliders
+- [x] W5-02 Endless two-way fleet (72 cars) with spawn clear window, player
+      follow braking, LOD and streaming visibility
+- [x] W5-03 World router in `main.ts`: `WorldSampler`/`ColliderWorld`
+      facades, static-world visibility toggle, endless frame update, QA
+      hooks (`endlessStart`/`endlessJump`/`endlessProgress`/`endlessRoad`)
+- [x] W5-04 HUD local north-up ENDLESS ribbon + traffic dots + map badge
+- [x] W5-05 Title/pause Endless entries; pause hides the redundant entry
+      while active; Restart Drive returns to the static coast road
+- [x] W5-06 Save v1 optional endless progress with welded anchor; Continue
+      resumes on the highway; fresh title entry always starts at s=0
+- [x] W5-07 Static traffic raised to 72 across all 10 routes (open
+      connectors included); endless fleet raised to 72
+- [x] W5-08 `qa:endless` (12 checks), denser-traffic assertions in
+      `qa:aaa`, phone title fit checks in `qa:mobile`, endless shots in
+      `qa:visual`
+- [x] W5-09 Landscape-phone title compaction so all actions stay above the
+      fold
+- [x] W5-10 Integration, docs, deploy v0.4.0

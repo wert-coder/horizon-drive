@@ -8,8 +8,8 @@ import type { GameSettings, MenuCallbacks } from '../core/types';
  * persistence belongs to `main.ts`.
  *
  * QA contract (kept from wave 1/2 and extended):
- *  - `button[data-action]`: new, continue, sprint, resume, restart, quit,
- *    save-quit (compatibility alias), settings, back, close-settings,
+ *  - `button[data-action]`: new, continue, endless, sprint, resume, restart,
+ *    quit, save-quit (compatibility alias), settings, back, close-settings,
  *    reset-settings
  *  - `[data-setting]`: quality (native <select> mirror), volume,
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, muted
@@ -55,7 +55,7 @@ const MENU_HTML = `
           <p class="hd-tagline hd-reveal" style="--d: 130ms">Endless roads. Zero limits.</p>
           <div class="hd-title-meta hd-reveal" style="--d: 180ms" aria-hidden="true">
             <span>PROCEDURAL WORLD</span><i></i>
-            <span>DAY / NIGHT CYCLE</span><i></i>
+            <span>ENDLESS HIGHWAY</span><i></i>
             <span>HORIZON SPRINT</span>
           </div>
         </div>
@@ -77,8 +77,16 @@ const MENU_HTML = `
             </span>
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
-          <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+          <button type="button" class="hd-btn hd-btn-endless" data-action="endless">
             <span class="hd-btn-index">03</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">ENDLESS HIGHWAY <span class="hd-btn-tag">INFINITE</span></span>
+              <span class="hd-btn-sub">NO FINISH LINE &middot; INFINITE PROCEDURAL ROAD</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
+            <span class="hd-btn-index">04</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">HORIZON SPRINT <span class="hd-btn-tag">TIMED RUN</span></span>
               <span class="hd-btn-sub">10 GATES &middot; HIGHWAY LOOP</span>
@@ -86,7 +94,7 @@ const MENU_HTML = `
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
           <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
-            <span class="hd-btn-index">04</span>
+            <span class="hd-btn-index">05</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">SETTINGS</span>
               <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
@@ -108,7 +116,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.3 &middot; PROCEDURAL WORLD</span>
+        <span class="hd-title-foot-right">V0.4 &middot; ENDLESS HORIZON</span>
       </div>
     </section>
 
@@ -144,6 +152,13 @@ const MENU_HTML = `
                 <span class="hd-btn-body">
                   <span class="hd-btn-label">RESUME</span>
                   <span class="hd-btn-sub">BACK TO THE ROAD</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-endless" data-action="endless">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">ENDLESS HIGHWAY</span>
+                  <span class="hd-btn-sub">NO FINISH LINE &middot; INFINITE ROAD</span>
                 </span>
                 <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
               </button>
@@ -379,6 +394,7 @@ export class Menus {
   private readonly titleActionButtons: HTMLButtonElement[];
   private readonly continueBtn: HTMLButtonElement;
   private readonly newBtn: HTMLButtonElement;
+  private readonly pauseEndlessBtn: HTMLButtonElement;
   private readonly qualityButtons: HTMLButtonElement[];
   private readonly qualitySelect: HTMLSelectElement;
   private readonly volumeInput: HTMLInputElement;
@@ -425,6 +441,9 @@ export class Menus {
     );
     this.continueBtn = this.must<HTMLButtonElement>('[data-action="continue"]');
     this.newBtn = this.must<HTMLButtonElement>('[data-action="new"]');
+    this.pauseEndlessBtn = this.must<HTMLButtonElement>(
+      '.hd-pause [data-action="endless"]',
+    );
     this.qualityButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-quality]'),
     );
@@ -466,6 +485,9 @@ export class Menus {
           break;
         case 'new':
           this.cb.onStartNew();
+          break;
+        case 'endless':
+          this.cb.onStartEndless();
           break;
         case 'sprint':
           this.cb.onStartSprint();
@@ -665,9 +687,12 @@ export class Menus {
     this.showView('title');
   }
 
-  showPause(): void {
+  showPause(endlessActive = false): void {
     this.syncSettings();
     this.renderAll();
+    // Already on the endless highway: R resets, so a second entry is noise.
+    this.pauseEndlessBtn.hidden = endlessActive;
+    this.pauseEndlessBtn.disabled = endlessActive;
     this.showView('pause');
   }
 

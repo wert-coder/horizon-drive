@@ -3,8 +3,8 @@
 Automated headless runs (Chromium, WebGL via ANGLE/Metal, 1440×900) plus manual
 review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 `scripts/qa-sprint.mjs` (`npm run qa:sprint`), `scripts/qa-aaa.mjs`
-(`npm run qa:aaa`) and `scripts/qa-visual.mjs` (`npm run qa:visual`) against
-`npm run preview`.
+(`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`) and
+`scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
 
@@ -339,12 +339,56 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
   top-right, touch layer gone on title and pause; no overlap with toasts.
 - Speed blur + vignette appear only at speed and keep the car sharp.
 
+## Wave 5 verification — pass (v0.4.0 Endless Highway)
+
+| Check | Result |
+|---|---|
+| Typecheck / build | pass, 913 kB JS / 255 kB gzip, 60 kB CSS |
+| `qa:aaa` | 19/19 checks, 0 console issues |
+| `qa:endless` | 12/12 checks, 0 console issues |
+| `qa:mobile` | 13/13 checks, 0 console issues |
+| `qa:smoke` / `qa:sprint` | pass / pass, 0 console issues |
+| `qa:visual` | 18 screenshots, 0 console issues |
+
+### Endless checks (`qa:endless`)
+
+| Check | Result |
+|---|---|
+| Title offers Endless Highway | visible |
+| Entry pose | s=0, lateral 1.58, asphalt, 72 cars (62 visible), 8 chunks, 25 tiles, 1600 rail colliders |
+| Minimap mode | `.hd-map.is-endless`, `ENDLESS` badge |
+| W accelerates | 78.2 km/h, s=36.5, 0 damage |
+| Jump to s=6000 | asphalt, 8 chunks, 25 tiles, 0 queued, 63 visible |
+| Chunk recycling while driving | s=6364, 8 chunks, 25 tiles, 0 queued, 1600 rails |
+| Guardrail crash | 77 → 0.4 km/h, 5% damage, max lateral 9.52 m (no tunneling) |
+| R reset | speed 0, lateral 1.58, asphalt |
+| Pause entry hidden | 0 visible Endless buttons |
+| Save & Quit → Continue | s=405.3 saved, 405.0 resumed |
+| Restart Drive | static world, 72 cars / 10 routes |
+| Fresh title entry | s=0 |
+
+### Static traffic + phone layout
+
+- Static fleet: 72/72 GLB coupes across all 10 routes (`routes: 10`), 36
+  visible at spawn.
+- Phone 844×390: title actions compact to 4 rows (all inside the viewport),
+  Endless Highway reachable; touch drive/steer/drift/horn/pause still pass.
+- Landscape title compaction hides tagline/meta/legend and reduces button
+  height so Settings stays above the fold.
+
+### Endless performance (headless, 1440×900, high quality)
+
+- ~60 fps on the endless highway, ~330–380 draw calls, ~2.1M triangles.
+- Static island: ~60–65 fps, ~224–270 draw calls, ~1.2–1.6M triangles.
+- Host under load drops to ~44–52 fps; the engine's adaptive render scale
+  still steps down when a window stays under 48 fps.
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
-2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:mobile`,
-   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
-   Chromium is found).
+2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
+   `npm run qa:mobile`, `npm run qa:visual` (need `playwright-core`; set
+   `CHROME_PATH` if no Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

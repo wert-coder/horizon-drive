@@ -1,0 +1,2132 @@
+import * as THREE from 'three';
+import type { Collider, ColliderWorld, SurfaceType, WorldSampler } from '../core/types';
+import { CAR_PAINTS, loadTrafficKit } from '../vehicle/car-model';
+import type { TrafficKit } from '../vehicle/car-model';
+import type { Roads } from '../world/roads';
+import type { Terrain } from '../world/terrain';
+
+/**
+ * Endless Highway — a procedurally generated six-lane road with no finish.
+ *
+ * The centreline is integrated from a deterministic curvature field, so the
+ * road sweeps through fresh bends and rolling hills forever. Only a window
+ * around the driver is meshed:
+ *
+ *  - road-space strip chunks (240 m long, 640 m wide) carrying the exact same
+ *    asphalt / gravel / guardrail material language as the static highway;
+ *  - a world-space outer terrain ring (5x5 tiles of 800 m) around the
+ *    highway that blends into the horizon;
+ *  - a low-resolution distant skirt (out to 6.2 km) that fills the skyline;
+ *  - a live two-way traffic fleet that recycles just outside view range.
+ *
+ * `heightAt` is the exact drive surface used by the car: asphalt on the
+ * pavement, gravel on the shoulder, then the graded verge blending into the
+ * analytic hills. The road ribbon, terrain strip and collider posts are built
+ * from the same centreline samples, so wheels never float or sink.
+ */
+
+// ------------------------------------------------------------------ constants
+
+const STEP = 3;
+const ROAD_WIDTH = 20;
+const ROAD_HALF = ROAD_WIDTH * 0.5;
+const ROAD_LIFT = 0.06;
+const SHOULDER_LIFT = 0.045;
+const SHOULDER_OUTER = ROAD_HALF + 1.9;
+/** Flat graded verge beyond the pavement before blending into natural land. */
+const FLAT_VERGE = 20;
+const FLAT_DIST = SHOULDER_OUTER + FLAT_VERGE;
+const BLEND = 34;
+const STRIP_HALF = 330;
+
+const CHUNK_LEN = 240;
+const CHUNK_SEGMENTS = 24;
+const CHUNK_POOL = 10;
+const STRIP_BEHIND = 240;
+const STRIP_AHEAD = 1440;
+
+const TILE_SIZE = 800;
+const TILE_SEGMENTS = 40;
+const TILE_RADIUS = 2;
+const TILE_POOL = (TILE_RADIUS * 2 + 1) * (TILE_RADIUS * 2 + 1);
+
+const SKIRT_INNER = 900;
+const SKIRT_OUTER = 6200;
+const SKIRT_SEGMENTS = 128;
+const SKIRT_RINGS = 10;
+const SKIRT_REBUILD = 400;
+
+const MAX_GRADE = 0.055;
+const ROAD_SMOOTH = 0.045;
+
+/** Arc window that can contain the nearest road point for the car / camera. */
+const ROAD_QUERY_METERS = 170;
+
+const TRAFFIC_CARS = 72;
+const TRAFFIC_BEHIND = 720;
+const TRAFFIC_AHEAD = 980;
+const TRAFFIC_SPAN = TRAFFIC_BEHIND + TRAFFIC_AHEAD;
+const TRAFFIC_VISIBLE = 760;
+const TRAFFIC_LOD = 150;
+const TRAFFIC_FAR_LOD = 220;
+const TRAFFIC_ACCEL = 2.8;
+const TRAFFIC_BRAKE = 7.5;
+/** Kinematic planning decel (below braking) so AI stops short of the player. */
+const TRAFFIC_PLAN_DECEL = 6;
+const TRAFFIC_FOLLOW = 90;
+const TRAFFIC_GAP = 8;
+const TRAFFIC_PLAYER_GAP = 7;
+const TRAFFIC_PLAYER_LOOK = 150;
+/** Same-lane (re)spawn exclusion window around the player, in meters. */
+const TRAFFIC_CLEAR_BEHIND = 95;
+const TRAFFIC_CLEAR_AHEAD = 25;
+const TRAFFIC_BUMP_RADIUS = 2.9;
+const TRAFFIC_BUMP_TIME = 1.1;
+
+const COLLIDER_SPACING = 2.4;
+const COLLIDER_RADIUS = 1.4;
+const RAIL_POST_SPACING = 12;
+
+const MAX_SAVE_S = 10_000_000;
+const WORLD_SIZE = 40_000_000;
+
+/** Enough centreline cached behind/ahead for strips, tiles and traffic. */
+const SAMPLE_BEHIND = Math.max(STRIP_BEHIND + 240, TRAFFIC_BEHIND + 180);
+const SAMPLE_AHEAD = Math.max(STRIP_AHEAD + 360, TRAFFIC_AHEAD + 180);
+
+/** Outer tile carve: only cells near the player need the (costly) road scan. */
+const CARVE_REACH = 1000;
+const TILE_CARVE_RANGE = 896;
+const TILE_HINT_SPAN = Math.ceil((TILE_SIZE * 0.71 + STRIP_HALF + 80) / STEP);
+
+/**
+ * Lane centres for the 3-lanes-each-way highway. Matches
+ * `laneLayoutOf('highway', 20)` in roads.ts so tyres sit in the paint;
+ * positive lateral is the left side of the travel direction, matching the
+ * static world's paint (oncoming traffic uses negated offsets).
+ */
+const LANES = [1.583, 4.75, 7.917];
+/** Default player lane: inner lane next to the centreline, matching paint. */
+export const ENDLESS_START_LATERAL = LANES[0];
+
+const clamp = (v: number, lo: number, hi: number): number =>
+  v < lo ? lo : v > hi ? hi : v;
+const finite = (v: number, fallback = 0): number =>
+  Number.isFinite(v) ? v : fallback;
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const smoothstep = (a: number, b: number, x: number): number => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Deterministic 0..1 hash for scenery placement. */
+function hash2(ix: number, iz: number): number {
+  let h = Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function hash3(ix: number, iz: number, k: number): number {
+  return hash2(ix + Math.imul(k, 1013), iz - Math.imul(k, 3571));
+}
+
+function valueNoise(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  const top = a + (b - a) * u;
+  const bot = c + (d - c) * u;
+  return top + (bot - top) * v;
+}
+
+function fbm(x: number, z: number, octaves: number): number {
+  let amp = 0.5;
+  let freq = 1;
+  let sum = 0;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += (valueNoise(x * freq, z * freq) * 2 - 1) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.03;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
+/** Rolling hills, a little ridge lift and fine surface detail. */
+function landHeight(x: number, z: number): number {
+  const broad = fbm(x * 0.00105 + 13.7, z * 0.00105 - 7.3, 4);
+  const mid = fbm(x * 0.0042 - 4.1, z * 0.0042 + 9.2, 3);
+  const fine = fbm(x * 0.017 + 2.2, z * 0.017 - 1.8, 2);
+  const ridge = 1 - Math.abs(fbm(x * 0.0016 + 31.1, z * 0.0016 - 17.7, 3));
+  const lift = Math.max(0, ridge - 0.62);
+  return broad * 24 + mid * 6 + fine * 0.9 + lift * lift * 260;
+}
+
+/** Curvature (1/m) as a function of arc length. Long straights + sweepers. */
+function roadCurvature(s: number): number {
+  const straight = 0.28 + 0.72 * smoothstep(-0.25, 0.35, Math.sin(s * 0.00083 + 1.7));
+  return (
+    (0.00085 * Math.sin(s * 0.00052 + 0.4) +
+      0.0005 * Math.sin(s * 0.00145 + 2.1) +
+      0.00028 * Math.sin(s * 0.0046 + 4.3)) *
+    straight
+  );
+}
+
+// ------------------------------------------------------------------- palette
+
+const GRASS_DARK = new THREE.Color(0x33512a);
+const GRASS_LIGHT = new THREE.Color(0x7f9450);
+const GRASS_DRY = new THREE.Color(0xa39a5e);
+const DIRT = new THREE.Color(0x8a7350);
+const DIRT_LIGHT = new THREE.Color(0xa89068);
+const ROCK_DARK = new THREE.Color(0x5d5a54);
+const ROCK_LIGHT = new THREE.Color(0x9a958a);
+const SNOW = new THREE.Color(0xe8eef4);
+
+interface CenterSample {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  s: number;
+}
+
+interface SampleOut {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  s: number;
+  tx: number;
+  tz: number;
+  rx: number;
+  rz: number;
+}
+
+/** Save anchor: a centreline sample the next session can weld onto. */
+export interface EndlessAnchor {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  s: number;
+}
+
+export interface EndlessProgress {
+  s: number;
+  lateral: number;
+  anchor: EndlessAnchor;
+}
+
+/** Lateral offsets from the centreline; dense near the road, coarse far out. */
+const LATERALS: number[] = (() => {
+  const pos = [
+    0, 1, 2, 3.5, 5, 6.5, 8, 9.25, 10, 11, 11.9, 12.5, 13.5, 15, 17, 20, 24, 29,
+    35, 42, 50, 60, 72, 86, 102, 120, 140, 162, 186, 212, 240, 270, 300, 330,
+  ];
+  const neg = pos
+    .slice(1)
+    .reverse()
+    .map((v) => -v);
+  return neg.concat(pos);
+})();
+
+// -------------------------------------------------------------------- meshes
+
+interface StripSlot {
+  chunk: number;
+  group: THREE.Group;
+  terrain: THREE.Mesh;
+  road: THREE.Mesh;
+  shoulder: THREE.Mesh;
+  rail: THREE.Mesh;
+  posts: THREE.InstancedMesh;
+  trees: THREE.InstancedMesh;
+  bushes: THREE.InstancedMesh;
+  railColliders: Collider[];
+  railActive: boolean;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface TileSlot {
+  key: string;
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+}
+
+interface EndlessCar {
+  index: number;
+  group: THREE.Group;
+  fallback: THREE.Group;
+  visual: TrafficVisual | null;
+  detailed: boolean;
+  far: boolean;
+  brakeLit: boolean;
+  tailMat: THREE.MeshStandardMaterial | null;
+  wheels: THREE.Mesh[];
+  s: number;
+  lane: number;
+  dir: 1 | -1;
+  cruise: number;
+  speed: number;
+  wheelSpin: number;
+  wheelRadius: number;
+  bump: number;
+  collider: Collider;
+}
+
+interface TrafficVisual {
+  root: THREE.Group;
+  wheels: THREE.Mesh[];
+  setDetailed(detailed: boolean): void;
+  setWheelsVisible(visible: boolean): void;
+  setBrakes(level: number): void;
+  dispose(): void;
+}
+
+function makeSampleOut(): SampleOut {
+  return { x: 0, y: 0, z: 0, heading: 0, s: 0, tx: 0, tz: 1, rx: 1, rz: 0 };
+}
+
+export interface EndlessState {
+  active: boolean;
+  /** Signed arc length of the player's projection on the centreline. */
+  s: number;
+  /** Lateral offset from the centreline (positive = right). */
+  lateral: number;
+  /** Distance driven along the highway since this run started (km). */
+  runKm: number;
+  /** Number of cached centreline samples. */
+  samples: number;
+  chunks: number;
+  tiles: number;
+  queuedTiles: number;
+  cars: number;
+  glbCars: number;
+  visibleCars: number;
+  railColliders: number;
+}
+
+// --------------------------------------------------------------------- class
+
+export class EndlessDrive implements WorldSampler, ColliderWorld {
+  readonly group = new THREE.Group();
+  readonly size = WORLD_SIZE;
+  readonly roadHalfWidth = ROAD_HALF;
+  active = false;
+
+  private readonly scene: THREE.Scene;
+  private readonly terrain: Terrain;
+  private readonly roads: Roads;
+
+  private readonly groundMat: THREE.MeshStandardMaterial;
+  private readonly asphaltMat: THREE.MeshStandardMaterial;
+  private readonly gravelMat: THREE.MeshStandardMaterial;
+  private readonly metalMat: THREE.MeshStandardMaterial;
+  private readonly railPostMat: THREE.MeshStandardMaterial;
+  private readonly treeMat: THREE.MeshStandardMaterial;
+  private readonly bushMat: THREE.MeshStandardMaterial;
+  private readonly treeGeo: THREE.BufferGeometry;
+  private readonly bushGeo: THREE.BufferGeometry;
+  private readonly postGeo: THREE.BoxGeometry;
+
+  private samples: CenterSample[] = [];
+  private firstIndex = 0;
+  private playerS = 0;
+  private playerLat = 0;
+  private runStartS = 0;
+
+  private readonly sampleOut = makeSampleOut();
+  private readonly neighborAhead = makeSampleOut();
+  private readonly neighborBehind = makeSampleOut();
+
+  private nrDist = Number.POSITIVE_INFINITY;
+  private nrS = 0;
+  private nrY = 0;
+  private nrIndex = 0;
+
+  private readonly stripSlots: StripSlot[] = [];
+  private readonly tiles = new Map<string, TileSlot>();
+  private readonly freeTiles: TileSlot[] = [];
+  private readonly wantedTiles = new Set<string>();
+  private readonly tileQueue: string[] = [];
+  private lastTileKey = '';
+  private stripReady = false;
+
+  private readonly skirt: THREE.Mesh;
+  private readonly skirtGeo: THREE.BufferGeometry;
+  private skirtX = Number.NaN;
+  private skirtZ = Number.NaN;
+
+  private readonly cars: EndlessCar[] = [];
+  private trafficReady = false;
+  private modelsRequested = false;
+  private randState = 0x51ed270b;
+
+  private readonly trafficStaticMat: THREE.MeshStandardMaterial;
+  private readonly trafficHeadMat: THREE.MeshStandardMaterial;
+  private readonly trafficPaintMats: THREE.MeshPhysicalMaterial[];
+  private readonly fallbackGeo: THREE.BoxGeometry;
+  private readonly fallbackCabinGeo: THREE.BoxGeometry;
+  private readonly fallbackWheelGeo: THREE.CylinderGeometry;
+
+  private readonly colorScratch = new THREE.Color();
+  private readonly pointScratch = new THREE.Vector3();
+  private readonly normalScratch = new THREE.Vector3();
+  private readonly matrixScratch = new THREE.Matrix4();
+  private readonly quatScratch = new THREE.Quaternion();
+  private readonly scaleScratch = new THREE.Vector3(1, 1, 1);
+  private readonly posScratch = new THREE.Vector3();
+
+  constructor(scene: THREE.Scene, terrain: Terrain, roads: Roads) {
+    this.scene = scene;
+    this.terrain = terrain;
+    this.roads = roads;
+    this.group.name = 'endless-highway';
+    this.group.visible = false;
+    scene.add(this.group);
+
+    this.groundMat = terrain.groundMaterial;
+    this.asphaltMat = roads.highwayAsphaltMaterial(ROAD_WIDTH);
+    this.gravelMat = roads.gravelMaterial;
+
+    this.metalMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa4ad,
+      metalness: 0.72,
+      roughness: 0.34,
+      side: THREE.DoubleSide,
+    });
+    this.metalMat.name = 'endless-guardrail';
+    this.railPostMat = new THREE.MeshStandardMaterial({
+      color: 0x4c535a,
+      metalness: 0.55,
+      roughness: 0.5,
+    });
+    this.treeMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0,
+      flatShading: true,
+    });
+    this.treeMat.name = 'endless-trees';
+    this.bushMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.95,
+      metalness: 0,
+      flatShading: true,
+    });
+    this.bushMat.name = 'endless-bushes';
+
+    this.treeGeo = buildTreeGeometry();
+    this.bushGeo = buildBushGeometry();
+    this.postGeo = new THREE.BoxGeometry(0.12, 0.74, 0.12);
+
+    this.trafficStaticMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.35,
+      roughness: 0.42,
+      envMapIntensity: 1.05,
+    });
+    this.trafficHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xfff4dc,
+      emissive: 0xffe9b8,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+      metalness: 0,
+    });
+    this.trafficPaintMats = CAR_PAINTS.map(
+      (color) =>
+        new THREE.MeshPhysicalMaterial({
+          color,
+          metalness: 0.55,
+          roughness: 0.3,
+          clearcoat: 0.82,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 1.15,
+        }),
+    );
+    this.fallbackGeo = new THREE.BoxGeometry(1.8, 0.55, 4.2);
+    this.fallbackCabinGeo = new THREE.BoxGeometry(1.5, 0.42, 1.9);
+    this.fallbackWheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10);
+    this.fallbackWheelGeo.rotateZ(Math.PI / 2);
+
+    this.skirtGeo = buildSkirtGeometry();
+    this.skirt = new THREE.Mesh(this.skirtGeo, this.groundMat);
+    this.skirt.name = 'endless-horizon';
+    this.skirt.receiveShadow = false;
+    this.skirt.castShadow = false;
+    this.skirt.matrixAutoUpdate = false;
+    this.skirt.frustumCulled = false;
+    this.skirt.visible = false;
+    this.skirt.updateMatrix();
+    this.group.add(this.skirt);
+
+    this.buildStripPool();
+    this.buildTilePool();
+  }
+
+  // -------------------------------------------------------------- lifecycle
+
+  /**
+   * Enter the endless highway and return the start pose for the car. Pass a
+   * saved anchor + arc length to resume mid-run without rebuilding the whole
+   * centreline from zero.
+   */
+  start(
+    atS = 0,
+    lateral = ENDLESS_START_LATERAL,
+    anchor: EndlessAnchor | null = null,
+  ): { position: THREE.Vector3; yaw: number } {
+    this.active = true;
+    this.group.visible = true;
+
+    const s0 = anchor && this.validAnchor(anchor) ? finite(anchor.s) : 0;
+    this.resetCenterline(anchor && this.validAnchor(anchor) ? anchor : null);
+    const startS = clamp(finite(atS, s0), -MAX_SAVE_S, MAX_SAVE_S);
+    this.ensureRange(startS - SAMPLE_BEHIND, startS + SAMPLE_AHEAD);
+    this.playerS = startS;
+    this.playerLat = clamp(finite(lateral), -ROAD_HALF, ROAD_HALF);
+    this.runStartS = startS;
+
+    // Capture the start pose before chunk/tile/skirt builds reuse sampleOut.
+    const smp = this.sampleAt(startS, this.sampleOut);
+    const startX = smp.x;
+    const startY = smp.y;
+    const startZ = smp.z;
+    const startTx = smp.tx;
+    const startTz = smp.tz;
+    const startRx = smp.rx;
+    const startRz = smp.rz;
+    this.resetTraffic();
+    this.resetChunks();
+    this.ensureChunks();
+    this.ensureTiles(startX, startZ, true);
+    this.updateSkirt(startX, startZ, true);
+
+    const lat = this.playerLat;
+    return {
+      position: new THREE.Vector3(
+        startX + startRx * lat,
+        startY + ROAD_LIFT,
+        startZ + startRz * lat,
+      ),
+      yaw: Math.atan2(startTx, startTz),
+    };
+  }
+
+  /** Leave the endless highway (static world becomes visible again). */
+  stop(): void {
+    this.active = false;
+    this.group.visible = false;
+  }
+
+  /**
+   * Reset pose into the default inner lane at the current progress.
+   * Nearby traffic in the player's lane is shifted clear first so a reset
+   * does not drop the car into an oncoming/rear-ending collision.
+   */
+  resetPose(): { position: THREE.Vector3; yaw: number } {
+    const lat = ENDLESS_START_LATERAL;
+    this.playerLat = lat;
+    this.clearPlayerLane();
+    const smp = this.sampleAt(this.playerS, this.sampleOut);
+    return {
+      position: new THREE.Vector3(
+        smp.x + smp.rx * lat,
+        smp.y + ROAD_LIFT,
+        smp.z + smp.rz * lat,
+      ),
+      yaw: Math.atan2(smp.tx, smp.tz),
+    };
+  }
+
+  /**
+   * Progress + welded centreline anchor for saving. `s` is quantised to the
+   * 3 m integration grid and the anchor is sampled at exactly that arc length,
+   * so resuming rebuilds the identical road from the anchor onward.
+   */
+  getProgress(): EndlessProgress {
+    const s = Math.round(clamp(this.playerS, -MAX_SAVE_S, MAX_SAVE_S) / STEP) * STEP;
+    const smp = this.sampleAt(s, this.sampleOut);
+    return {
+      s,
+      lateral: Math.round(this.playerLat * 100) / 100,
+      anchor: {
+        x: smp.x,
+        y: smp.y,
+        z: smp.z,
+        heading: smp.heading,
+        s,
+      },
+    };
+  }
+
+  /**
+   * QA helper: jump within the cached centreline window (about 1.1 km behind
+   * and 1.8 km ahead) while keeping chunks, tiles and traffic streaming.
+   */
+  teleportTo(s: number, lateral = ENDLESS_START_LATERAL): { position: THREE.Vector3; yaw: number } {
+    const n = this.samples.length;
+    if (n > 0) {
+      const firstS = this.firstIndex * STEP;
+      const lastS = firstS + (n - 1) * STEP;
+      this.playerS = clamp(finite(s, this.playerS), firstS + 30, lastS - 30);
+    }
+    this.playerLat = clamp(finite(lateral), -ROAD_HALF + 0.4, ROAD_HALF - 0.4);
+    const smp = this.sampleAt(this.playerS, this.sampleOut);
+    const x = smp.x;
+    const y = smp.y;
+    const z = smp.z;
+    const tx = smp.tx;
+    const tz = smp.tz;
+    const rx = smp.rx;
+    const rz = smp.rz;
+    this.resetTraffic();
+    this.resetChunks();
+    this.ensureChunks();
+    this.lastTileKey = '';
+    this.ensureTiles(x, z, true);
+    this.updateSkirt(x, z, true);
+    return {
+      position: new THREE.Vector3(
+        x + rx * this.playerLat,
+        y + ROAD_LIFT,
+        z + rz * this.playerLat,
+      ),
+      yaw: Math.atan2(tx, tz),
+    };
+  }
+
+  private validAnchor(a: EndlessAnchor): boolean {
+    return (
+      Number.isFinite(a.x) &&
+      Number.isFinite(a.y) &&
+      Number.isFinite(a.z) &&
+      Number.isFinite(a.heading) &&
+      Number.isFinite(a.s)
+    );
+  }
+
+  // ------------------------------------------------------------- per frame
+
+  update(dt: number, playerPos: THREE.Vector3): void {
+    if (!this.active) return;
+    const step = clamp(finite(dt, 0), 0, 0.05);
+    if (step <= 0) return;
+    this.projectPlayer(playerPos.x, playerPos.z);
+    this.ensureChunks();
+    this.trimSamples();
+    this.ensureTiles(playerPos.x, playerPos.z, false);
+    this.drainTileQueue(playerPos.x, playerPos.z, 2);
+    this.updateSkirt(playerPos.x, playerPos.z, false);
+    this.updateTraffic(step, playerPos);
+  }
+
+  private projectPlayer(x: number, z: number): void {
+    this.nearestRoad(x, z, 650);
+    if (this.nrDist < 620) {
+      this.playerS = this.nrS;
+      const smp = this.samples[this.nrIndex];
+      const lat =
+        (x - smp.x) * Math.cos(smp.heading) + (z - smp.z) * -Math.sin(smp.heading);
+      this.playerLat = clamp(lat, -ROAD_HALF - 3, ROAD_HALF + 3);
+    } else {
+      this.playerLat = 0;
+    }
+  }
+
+  // ------------------------------------------------------------ world query
+
+  heightAt(x: number, z: number): number {
+    this.nearestRoad(x, z, ROAD_QUERY_METERS);
+    const d = this.nrDist;
+    if (d <= ROAD_HALF) return this.nrY + ROAD_LIFT;
+    if (d <= ROAD_HALF + 0.6) {
+      return (
+        this.nrY +
+        lerp(ROAD_LIFT, SHOULDER_LIFT, smoothstep(ROAD_HALF, ROAD_HALF + 0.6, d))
+      );
+    }
+    if (d <= SHOULDER_OUTER) return this.nrY + SHOULDER_LIFT;
+    if (d <= FLAT_DIST) {
+      const t = smoothstep(SHOULDER_OUTER, SHOULDER_OUTER + 1.2, d);
+      if (d <= SHOULDER_OUTER + 1.2) {
+        return this.nrY + SHOULDER_LIFT * (1 - t);
+      }
+      return this.nrY;
+    }
+    if (d >= FLAT_DIST + BLEND) return landHeight(x, z);
+    const base = landHeight(x, z);
+    const w = 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
+    return base + (this.nrY - base) * w;
+  }
+
+  surfaceAt(x: number, z: number): SurfaceType {
+    this.nearestRoad(x, z, ROAD_QUERY_METERS);
+    if (this.nrDist <= ROAD_HALF) return 'asphalt';
+    if (this.nrDist <= SHOULDER_OUTER + 2.5) return 'dirt';
+    const e = 1.5;
+    const dx = landHeight(x + e, z) - landHeight(x - e, z);
+    const dz = landHeight(x, z + e) - landHeight(x, z - e);
+    const slope = Math.hypot(dx, dz) / (2 * e);
+    if (slope > 0.34) return 'dirt';
+    return 'grass';
+  }
+
+  normalAt(x: number, z: number, out = this.normalScratch): THREE.Vector3 {
+    const e = 1.2;
+    const hl = this.heightAt(x - e, z);
+    const hr = this.heightAt(x + e, z);
+    const hd = this.heightAt(x, z - e);
+    const hu = this.heightAt(x, z + e);
+    return out.set(hl - hr, 2 * e, hd - hu).normalize();
+  }
+
+  // ----------------------------------------------------------- centreline
+
+  private resetCenterline(anchor: EndlessAnchor | null): void {
+    if (anchor) {
+      const idx = Math.round(anchor.s / STEP);
+      this.samples = [
+        {
+          x: anchor.x,
+          y: anchor.y,
+          z: anchor.z,
+          heading: anchor.heading,
+          s: idx * STEP,
+        },
+      ];
+      this.firstIndex = idx;
+    } else {
+      this.samples = [
+        {
+          x: 0,
+          y: landHeight(0, 0),
+          z: 0,
+          heading: 0,
+          s: 0,
+        },
+      ];
+      this.firstIndex = 0;
+    }
+  }
+
+  private ensureRange(minS: number, maxS: number): void {
+    const n = this.samples.length;
+    if (n === 0) return;
+    const firstS = this.firstIndex * STEP;
+    const lastS = firstS + (n - 1) * STEP;
+
+    if (lastS < maxS) {
+      const count = Math.ceil((maxS - lastS) / STEP);
+      let cur = this.samples[n - 1];
+      for (let k = 0; k < count; k++) {
+        const s = cur.s + STEP;
+        const heading = cur.heading + roadCurvature(s - STEP * 0.5) * STEP;
+        const x = cur.x + Math.sin(heading) * STEP;
+        const z = cur.z + Math.cos(heading) * STEP;
+        const target = landHeight(x, z);
+        let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
+        y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
+        cur = { x, y, z, heading, s };
+        this.samples.push(cur);
+      }
+    }
+
+    if (firstS > minS) {
+      const count = Math.ceil((firstS - minS) / STEP);
+      const prefix: CenterSample[] = new Array(count);
+      let cur = this.samples[0];
+      for (let k = 0; k < count; k++) {
+        const s = cur.s - STEP;
+        const heading = cur.heading - roadCurvature(s + STEP * 0.5) * STEP;
+        const x = cur.x - Math.sin(heading) * STEP;
+        const z = cur.z - Math.cos(heading) * STEP;
+        const target = landHeight(x, z);
+        let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
+        y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
+        cur = { x, y, z, heading, s };
+        prefix[count - 1 - k] = cur;
+      }
+      this.samples = prefix.concat(this.samples);
+      this.firstIndex -= count;
+    }
+  }
+
+  /** Drop samples far behind the player so memory stays bounded on long runs. */
+  private trimSamples(): void {
+    const n = this.samples.length;
+    if (n < 2400) return;
+    const firstS = this.firstIndex * STEP;
+    const keepS = this.playerS - (TRAFFIC_BEHIND + 420);
+    const drop = Math.floor((keepS - firstS) / STEP);
+    if (drop > 600 && drop < n - 200) {
+      this.samples.splice(0, drop);
+      this.firstIndex += drop;
+    }
+  }
+
+  /** Interpolated centreline sample at arc length `s`. */
+  private sampleAt(s: number, out: SampleOut): SampleOut {
+    const n = this.samples.length;
+    const firstS = this.firstIndex * STEP;
+    if (n === 0) {
+      out.x = out.y = out.z = out.s = 0;
+      out.heading = 0;
+      out.tx = 0;
+      out.tz = 1;
+      out.rx = 1;
+      out.rz = 0;
+      return out;
+    }
+    if (n === 1) {
+      const p = this.samples[0];
+      out.x = p.x;
+      out.y = p.y;
+      out.z = p.z;
+      out.heading = p.heading;
+      out.s = p.s;
+      out.tx = Math.sin(p.heading);
+      out.tz = Math.cos(p.heading);
+      out.rx = out.tz;
+      out.rz = -out.tx;
+      return out;
+    }
+    const f = (s - firstS) / STEP;
+    if (f <= 0) {
+      const p = this.samples[0];
+      out.x = p.x;
+      out.y = p.y;
+      out.z = p.z;
+      out.heading = p.heading;
+      out.s = p.s;
+    } else if (f >= n - 1) {
+      const p = this.samples[n - 1];
+      out.x = p.x;
+      out.y = p.y;
+      out.z = p.z;
+      out.heading = p.heading;
+      out.s = p.s;
+    } else {
+      const i = Math.floor(f);
+      const t = f - i;
+      const a = this.samples[i];
+      const b = this.samples[i + 1];
+      out.x = a.x + (b.x - a.x) * t;
+      out.y = a.y + (b.y - a.y) * t;
+      out.z = a.z + (b.z - a.z) * t;
+      out.heading = a.heading + (b.heading - a.heading) * t;
+      out.s = s;
+    }
+    out.tx = Math.sin(out.heading);
+    out.tz = Math.cos(out.heading);
+    out.rx = out.tz;
+    out.rz = -out.tx;
+    return out;
+  }
+
+  /**
+   * Nearest centreline point around an arc-length hint; writes nr* fields.
+   * `nrY` is interpolated between the two surrounding integration samples so
+   * the drive surface is continuous across sample boundaries.
+   */
+  private nearestRoad(
+    x: number,
+    z: number,
+    scanMeters: number,
+    hintS = this.playerS,
+  ): void {
+    const n = this.samples.length;
+    if (n === 0) {
+      this.nrDist = Number.POSITIVE_INFINITY;
+      this.nrIndex = 0;
+      return;
+    }
+    const firstS = this.firstIndex * STEP;
+    const center = Math.round((hintS - firstS) / STEP);
+    const span = Math.max(2, Math.ceil(scanMeters / STEP));
+    const lo = Math.max(0, center - span);
+    const hi = Math.min(n - 1, center + span);
+    let bestD2 = Number.POSITIVE_INFINITY;
+    let best = clamp(center, 0, n - 1);
+    for (let i = lo; i <= hi; i++) {
+      const p = this.samples[i];
+      const dx = p.x - x;
+      const dz = p.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = i;
+      }
+    }
+    const p = this.samples[best];
+    const tx = Math.sin(p.heading);
+    const tz = Math.cos(p.heading);
+    const along = clamp((x - p.x) * tx + (z - p.z) * tz, -STEP, STEP);
+    const px = p.x + tx * along;
+    const pz = p.z + tz * along;
+    const dx = x - px;
+    const dz = z - pz;
+    this.nrDist = Math.hypot(dx, dz);
+    this.nrS = p.s + along;
+    const t = along / STEP;
+    if (t > 0 && best + 1 < n) {
+      const next = this.samples[best + 1];
+      this.nrY = p.y + (next.y - p.y) * Math.min(1, t);
+    } else if (t < 0 && best > 0) {
+      const prev = this.samples[best - 1];
+      this.nrY = p.y + (prev.y - p.y) * Math.min(1, -t);
+    } else {
+      this.nrY = p.y;
+    }
+    this.nrIndex = best;
+  }
+
+  // ------------------------------------------------------------- strip pool
+
+  private buildStripPool(): void {
+    const rows = CHUNK_SEGMENTS + 1;
+    const cols = LATERALS.length;
+    const roadRows = Math.round(CHUNK_LEN / STEP) + 1;
+    const postsCap = Math.ceil(CHUNK_LEN / RAIL_POST_SPACING) * 2 + 4;
+    const treesCap = 48;
+    const bushesCap = 40;
+
+    for (let slot = 0; slot < CHUNK_POOL; slot++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const terrainGeo = new THREE.BufferGeometry();
+      const tPos = new Float32Array(rows * cols * 3);
+      const tCol = new Float32Array(rows * cols * 3);
+      const tUv = new Float32Array(rows * cols * 2);
+      const tIdx: number[] = [];
+      for (let r = 0; r < CHUNK_SEGMENTS; r++) {
+        for (let c = 0; c < cols - 1; c++) {
+          const a = r * cols + c;
+          const b = a + 1;
+          const d = a + cols;
+          const e = d + 1;
+          tIdx.push(a, d, b, b, d, e);
+        }
+      }
+      terrainGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+      terrainGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
+      terrainGeo.setAttribute('uv', new THREE.BufferAttribute(tUv, 2));
+      terrainGeo.setIndex(tIdx);
+      const terrain = new THREE.Mesh(terrainGeo, this.groundMat);
+      terrain.name = 'endless-terrain';
+      terrain.receiveShadow = true;
+      terrain.castShadow = false;
+      terrain.matrixAutoUpdate = false;
+      terrain.updateMatrix();
+      group.add(terrain);
+
+      const roadGeo = new THREE.BufferGeometry();
+      const rPos = new Float32Array(roadRows * 2 * 3);
+      const rUv = new Float32Array(roadRows * 2 * 2);
+      const rIdx: number[] = [];
+      for (let i = 0; i < roadRows - 1; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        rIdx.push(a, c, b, b, c, d);
+      }
+      roadGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+      roadGeo.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
+      roadGeo.setIndex(rIdx);
+      const road = new THREE.Mesh(roadGeo, this.asphaltMat);
+      road.name = 'endless-asphalt';
+      road.receiveShadow = true;
+      road.castShadow = false;
+      road.matrixAutoUpdate = false;
+      road.updateMatrix();
+      group.add(road);
+
+      const shoulderGeo = new THREE.BufferGeometry();
+      const sPos = new Float32Array(roadRows * 4 * 3);
+      const sUv = new Float32Array(roadRows * 4 * 2);
+      const sIdx: number[] = [];
+      for (let i = 0; i < roadRows - 1; i++) {
+        const a = i * 4;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        const e = a + 4;
+        const f = a + 5;
+        const g = a + 6;
+        const h = a + 7;
+        sIdx.push(a, e, b, b, e, f);
+        sIdx.push(c, g, d, d, g, h);
+      }
+      shoulderGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+      shoulderGeo.setAttribute('uv', new THREE.BufferAttribute(sUv, 2));
+      shoulderGeo.setIndex(sIdx);
+      const shoulder = new THREE.Mesh(shoulderGeo, this.gravelMat);
+      shoulder.name = 'endless-shoulder';
+      shoulder.receiveShadow = true;
+      shoulder.castShadow = false;
+      shoulder.matrixAutoUpdate = false;
+      shoulder.updateMatrix();
+      group.add(shoulder);
+
+      const railGeo = new THREE.BufferGeometry();
+      const railPos = new Float32Array(roadRows * 4 * 3);
+      const railIdx: number[] = [];
+      for (let i = 0; i < roadRows - 1; i++) {
+        const a = i * 4;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        const e = a + 4;
+        const f = a + 5;
+        const g = a + 6;
+        const h = a + 7;
+        railIdx.push(a, e, b, b, e, f);
+        railIdx.push(c, g, d, d, g, h);
+      }
+      railGeo.setAttribute('position', new THREE.BufferAttribute(railPos, 3));
+      railGeo.setIndex(railIdx);
+      const rail = new THREE.Mesh(railGeo, this.metalMat);
+      rail.name = 'endless-guardrail';
+      rail.castShadow = false;
+      rail.receiveShadow = false;
+      rail.matrixAutoUpdate = false;
+      rail.updateMatrix();
+      group.add(rail);
+
+      const posts = new THREE.InstancedMesh(this.postGeo, this.railPostMat, postsCap);
+      posts.name = 'endless-rail-posts';
+      posts.castShadow = false;
+      posts.receiveShadow = false;
+      posts.frustumCulled = false;
+      posts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(posts);
+
+      const trees = new THREE.InstancedMesh(this.treeGeo, this.treeMat, treesCap);
+      trees.name = 'endless-trees';
+      trees.castShadow = true;
+      trees.receiveShadow = false;
+      trees.frustumCulled = false;
+      trees.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(trees);
+
+      const bushes = new THREE.InstancedMesh(this.bushGeo, this.bushMat, bushesCap);
+      bushes.name = 'endless-bushes';
+      bushes.castShadow = false;
+      bushes.receiveShadow = false;
+      bushes.frustumCulled = false;
+      bushes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(bushes);
+
+      const slotObj: StripSlot = {
+        chunk: Number.NaN,
+        group,
+        terrain,
+        road,
+        shoulder,
+        rail,
+        posts,
+        trees,
+        bushes,
+        railColliders: [],
+        railActive: true,
+        minX: Number.POSITIVE_INFINITY,
+        maxX: Number.NEGATIVE_INFINITY,
+        minZ: Number.POSITIVE_INFINITY,
+        maxZ: Number.NEGATIVE_INFINITY,
+      };
+      this.stripSlots.push(slotObj);
+      this.group.add(group);
+    }
+  }
+
+  private resetChunks(): void {
+    for (const slot of this.stripSlots) {
+      slot.chunk = Number.NaN;
+      slot.group.visible = false;
+    }
+    this.stripReady = true;
+  }
+
+  private ensureChunks(): void {
+    if (!this.stripReady) return;
+    const first = Math.floor((this.playerS - STRIP_BEHIND) / CHUNK_LEN);
+    const last = Math.floor((this.playerS + STRIP_AHEAD) / CHUNK_LEN);
+    const wanted = new Set<number>();
+    for (let c = first; c <= last; c++) wanted.add(c);
+
+    let hide = 0;
+    for (const slot of this.stripSlots) {
+      if (Number.isFinite(slot.chunk) && !wanted.has(slot.chunk)) {
+        slot.chunk = Number.NaN;
+        slot.group.visible = false;
+        hide++;
+      }
+    }
+    void hide;
+    for (const c of wanted) {
+      let slot = this.stripSlots.find((s) => s.chunk === c);
+      if (slot) continue;
+      slot = this.stripSlots.find((s) => !Number.isFinite(s.chunk));
+      if (!slot) break;
+      this.buildChunk(slot, c);
+    }
+  }
+
+  private buildChunk(slot: StripSlot, chunk: number): void {
+    const startS = chunk * CHUNK_LEN;
+    this.ensureRange(startS - 80, startS + CHUNK_LEN + 80);
+    const smp = this.sampleOut;
+    const cols = LATERALS.length;
+    const rows = CHUNK_SEGMENTS + 1;
+
+    // --- terrain strip -----------------------------------------------------
+    const terrainGeo = slot.terrain.geometry;
+    const tPos = terrainGeo.getAttribute('position') as THREE.BufferAttribute;
+    const tUv = terrainGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let r = 0; r < rows; r++) {
+      const s = startS + (r / CHUNK_SEGMENTS) * CHUNK_LEN;
+      this.sampleAt(s, smp);
+      for (let c = 0; c < cols; c++) {
+        const lat = LATERALS[c];
+        const x = smp.x + smp.rx * lat;
+        const z = smp.z + smp.rz * lat;
+        const y = this.stripHeight(smp, lat, x, z);
+        const i = r * cols + c;
+        tPos.setXYZ(i, x, y, z);
+        tUv.setXY(i, x / 4000, z / 4000);
+      }
+    }
+    tPos.needsUpdate = true;
+    tUv.needsUpdate = true;
+    terrainGeo.computeVertexNormals();
+    const tNrm = terrainGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const tCol = terrainGeo.getAttribute('color') as THREE.BufferAttribute;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const lat = LATERALS[c];
+        const x = tPos.getX(i);
+        const y = tPos.getY(i);
+        const z = tPos.getZ(i);
+        this.terrainColor(x, z, y, Math.abs(lat), tNrm.getY(i), tCol, i);
+      }
+    }
+    tCol.needsUpdate = true;
+    terrainGeo.computeBoundingSphere();
+
+    // --- asphalt -----------------------------------------------------------
+    const roadRows = Math.round(CHUNK_LEN / STEP) + 1;
+    const roadGeo = slot.road.geometry;
+    const rPos = roadGeo.getAttribute('position') as THREE.BufferAttribute;
+    const rUv = roadGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < roadRows; i++) {
+      const s = startS + i * STEP;
+      this.sampleAt(s, smp);
+      const y = smp.y + ROAD_LIFT;
+      rPos.setXYZ(i * 2, smp.x - smp.rx * ROAD_HALF, y, smp.z - smp.rz * ROAD_HALF);
+      rPos.setXYZ(i * 2 + 1, smp.x + smp.rx * ROAD_HALF, y, smp.z + smp.rz * ROAD_HALF);
+      const v = s / 12;
+      rUv.setXY(i * 2, 0, v);
+      rUv.setXY(i * 2 + 1, 1, v);
+    }
+    rPos.needsUpdate = true;
+    rUv.needsUpdate = true;
+    roadGeo.computeVertexNormals();
+    roadGeo.computeBoundingSphere();
+
+    // --- gravel shoulders --------------------------------------------------
+    const shoulderGeo = slot.shoulder.geometry;
+    const sPos = shoulderGeo.getAttribute('position') as THREE.BufferAttribute;
+    const sUv = shoulderGeo.getAttribute('uv') as THREE.BufferAttribute;
+    const offs = [-SHOULDER_OUTER, -ROAD_HALF, ROAD_HALF, SHOULDER_OUTER];
+    for (let i = 0; i < roadRows; i++) {
+      const s = startS + i * STEP;
+      this.sampleAt(s, smp);
+      const y = smp.y + SHOULDER_LIFT;
+      for (let k = 0; k < 4; k++) {
+        const lat = offs[k];
+        const idx = i * 4 + k;
+        sPos.setXYZ(idx, smp.x + smp.rx * lat, y, smp.z + smp.rz * lat);
+        sUv.setXY(idx, lat / 4, s / 4);
+      }
+    }
+    sPos.needsUpdate = true;
+    sUv.needsUpdate = true;
+    shoulderGeo.computeVertexNormals();
+    shoulderGeo.computeBoundingSphere();
+
+    // --- guardrails + colliders -------------------------------------------
+    // Sealed on every chunk: the endless mode is a pure highway run, so there
+    // is no invisible exit into un-collidable terrain.
+    const railActive = true;
+    slot.railActive = railActive;
+    slot.rail.visible = railActive;
+    slot.posts.visible = railActive;
+    slot.railColliders.length = 0;
+    slot.minX = Number.POSITIVE_INFINITY;
+    slot.maxX = Number.NEGATIVE_INFINITY;
+    slot.minZ = Number.POSITIVE_INFINITY;
+    slot.maxZ = Number.NEGATIVE_INFINITY;
+    if (railActive) {
+      const railGeo = slot.rail.geometry;
+      const railPos = railGeo.getAttribute('position') as THREE.BufferAttribute;
+      const off = SHOULDER_OUTER + 0.16;
+      for (let i = 0; i < roadRows; i++) {
+        const s = startS + i * STEP;
+        this.sampleAt(s, smp);
+        for (let k = 0; k < 4; k++) {
+          const side = k < 2 ? -1 : 1;
+          const top = k % 2 === 1;
+          const lat = side * off;
+          const idx = i * 4 + k;
+          railPos.setXYZ(
+            idx,
+            smp.x + smp.rx * lat,
+            smp.y + (top ? 0.84 : 0.46),
+            smp.z + smp.rz * lat,
+          );
+        }
+      }
+      railPos.needsUpdate = true;
+      railGeo.computeVertexNormals();
+      railGeo.computeBoundingSphere();
+
+      let postCount = 0;
+      for (let side = -1; side <= 1; side += 2) {
+        for (
+          let s = startS + 6;
+          s < startS + CHUNK_LEN && postCount < slot.posts.instanceMatrix.count;
+          s += RAIL_POST_SPACING
+        ) {
+          this.sampleAt(s, smp);
+          const lat = side * off;
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
+          this.matrixScratch.compose(
+            this.posScratch.set(x, smp.y + 0.37, z),
+            this.quatScratch,
+            this.scaleScratch.set(1, 1, 1),
+          );
+          slot.posts.setMatrixAt(postCount++, this.matrixScratch);
+        }
+      }
+      slot.posts.count = postCount;
+      slot.posts.instanceMatrix.needsUpdate = true;
+
+      // Dense overlapping circles keep the rail barrier continuous.
+      for (let side = -1; side <= 1; side += 2) {
+        for (let s = startS + 1.6; s < startS + CHUNK_LEN; s += COLLIDER_SPACING) {
+          this.sampleAt(s, smp);
+          const lat = side * off;
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          slot.railColliders.push({
+            x,
+            y: smp.y,
+            z,
+            radius: COLLIDER_RADIUS,
+            height: 1.05,
+            kind: 'pole',
+          });
+          if (x < slot.minX) slot.minX = x;
+          if (x > slot.maxX) slot.maxX = x;
+          if (z < slot.minZ) slot.minZ = z;
+          if (z > slot.maxZ) slot.maxZ = z;
+          // (bounds feed the per-slot early-out in queryNear)
+        }
+      }
+    }
+
+    // --- trees -------------------------------------------------------------
+    const treeCount = this.placeInstances(
+      slot.trees,
+      chunk,
+      44,
+      23,
+      290,
+      slot.trees.instanceMatrix.count,
+    );
+    slot.trees.count = treeCount;
+
+    // --- bushes / rocks ----------------------------------------------------
+    const bushCount = this.placeInstances(
+      slot.bushes,
+      chunk,
+      36,
+      14.5,
+      210,
+      slot.bushes.instanceMatrix.count,
+    );
+    slot.bushes.count = bushCount;
+
+    slot.chunk = chunk;
+    slot.group.visible = true;
+  }
+
+  private stripHeight(smp: SampleOut, lat: number, x: number, z: number): number {
+    const d = Math.abs(lat);
+    const base = landHeight(x, z);
+    const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
+    let h = base + (smp.y - base) * w;
+    if (d <= ROAD_HALF + 0.9) {
+      h -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
+    }
+    return h;
+  }
+
+  private terrainColor(
+    x: number,
+    z: number,
+    y: number,
+    d: number,
+    normalY: number,
+    attr: THREE.BufferAttribute,
+    index: number,
+  ): void {
+    const n = valueNoise(x * 0.055 + 3.1, z * 0.055 - 7.4);
+    const macro = valueNoise(x * 0.006 - 2.2, z * 0.006 + 4.8);
+    this.colorScratch.copy(GRASS_DARK).lerp(GRASS_LIGHT, clamp(0.3 + n * 0.7, 0, 1));
+    if (macro > 0.58) {
+      this.colorScratch.lerp(GRASS_DRY, (macro - 0.58) * 1.6);
+    }
+    if (d < 24) {
+      const t = 1 - smoothstep(12, 24, d);
+      this.colorScratch.lerp(DIRT, t * 0.7);
+      if (d < 14) this.colorScratch.lerp(DIRT_LIGHT, 0.35);
+    }
+    const rock = clamp((0.9 - normalY) / 0.32, 0, 1);
+    if (rock > 0) {
+      this.colorScratch.lerp(ROCK_DARK, rock * 0.85);
+      this.colorScratch.lerp(ROCK_LIGHT, rock * 0.25);
+    }
+    if (y > 52) {
+      this.colorScratch.lerp(ROCK_DARK, smoothstep(52, 68, y) * 0.8);
+    }
+    if (y > 72) {
+      this.colorScratch.lerp(SNOW, smoothstep(72, 86, y) * 0.75);
+    }
+    attr.setXYZ(index, this.colorScratch.r, this.colorScratch.g, this.colorScratch.b);
+  }
+
+  private placeInstances(
+    mesh: THREE.InstancedMesh,
+    chunk: number,
+    count: number,
+    minLat: number,
+    maxLat: number,
+    capacity: number,
+  ): number {
+    const smp = this.sampleOut;
+    const limit = Math.min(count, capacity);
+    let placed = 0;
+    for (let i = 0; i < limit; i++) {
+      const r0 = hash3(chunk, i, 1);
+      const r1 = hash3(chunk, i, 2);
+      const r2 = hash3(chunk, i, 3);
+      const r3 = hash3(chunk, i, 4);
+      const s = chunk * CHUNK_LEN + r0 * CHUNK_LEN;
+      this.sampleAt(s, smp);
+      const side = r1 < 0.5 ? -1 : 1;
+      const lat = side * lerp(minLat, maxLat, r2 * r2);
+      const x = smp.x + smp.rx * lat;
+      const z = smp.z + smp.rz * lat;
+      const y = this.stripHeight(smp, lat, x, z);
+      const scale = lerp(0.72, 1.6, r3);
+      const yaw = r0 * Math.PI * 2;
+      this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+      this.matrixScratch.compose(
+        this.posScratch.set(x, y, z),
+        this.quatScratch,
+        this.scaleScratch.set(scale, scale, scale),
+      );
+      mesh.setMatrixAt(placed++, this.matrixScratch);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    return placed;
+  }
+
+  // -------------------------------------------------------------- outer ring
+
+  private buildTilePool(): void {
+    const rows = TILE_SEGMENTS + 1;
+    for (let i = 0; i < TILE_POOL; i++) {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array(rows * rows * 3);
+      const col = new Float32Array(rows * rows * 3);
+      const uv = new Float32Array(rows * rows * 2);
+      const idx: number[] = [];
+      for (let r = 0; r < TILE_SEGMENTS; r++) {
+        for (let c = 0; c < TILE_SEGMENTS; c++) {
+          const a = r * rows + c;
+          const b = a + 1;
+          const d = a + rows;
+          const e = d + 1;
+          idx.push(a, d, b, b, d, e);
+        }
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, this.groundMat);
+      mesh.name = 'endless-outer-terrain';
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.visible = false;
+      mesh.updateMatrix();
+      this.group.add(mesh);
+      const slot: TileSlot = { key: '', mesh, geo };
+      this.freeTiles.push(slot);
+    }
+  }
+
+  private ensureTiles(px: number, pz: number, force: boolean): void {
+    const tx = Math.floor(px / TILE_SIZE + 0.5);
+    const tz = Math.floor(pz / TILE_SIZE + 0.5);
+    const key = `${tx},${tz}`;
+    if (!force && key === this.lastTileKey) return;
+    this.lastTileKey = key;
+
+    this.wantedTiles.clear();
+    for (let dx = -TILE_RADIUS; dx <= TILE_RADIUS; dx++) {
+      for (let dz = -TILE_RADIUS; dz <= TILE_RADIUS; dz++) {
+        this.wantedTiles.add(`${tx + dx},${tz + dz}`);
+      }
+    }
+
+    for (const [k, slot] of this.tiles) {
+      if (!this.wantedTiles.has(k)) {
+        slot.mesh.visible = false;
+        this.tiles.delete(k);
+        this.freeTiles.push(slot);
+      }
+    }
+
+    if (force) {
+      this.tileQueue.length = 0;
+      for (const k of this.wantedTiles) {
+        if (this.tiles.has(k)) continue;
+        const slot = this.freeTiles.pop();
+        if (!slot) break;
+        this.buildTile(slot, k, px, pz);
+        this.tiles.set(k, slot);
+      }
+      return;
+    }
+
+    // Spread fresh tiles over a few frames so crossing a tile edge does not
+    // stall the frame; the far edge is beyond the readable horizon anyway.
+    for (const k of this.wantedTiles) {
+      if (this.tiles.has(k) || this.tileQueue.includes(k)) continue;
+      this.tileQueue.push(k);
+    }
+  }
+
+  private drainTileQueue(px: number, pz: number, budget: number): void {
+    let built = 0;
+    while (built < budget && this.tileQueue.length > 0) {
+      const key = this.tileQueue.shift();
+      if (key === undefined || !this.wantedTiles.has(key) || this.tiles.has(key)) {
+        continue;
+      }
+      const slot = this.freeTiles.pop();
+      if (!slot) return;
+      this.buildTile(slot, key, px, pz);
+      this.tiles.set(key, slot);
+      built += 1;
+    }
+  }
+
+  private buildTile(slot: TileSlot, key: string, px: number, pz: number): void {
+    const comma = key.indexOf(',');
+    const tx = Number(key.slice(0, comma));
+    const tz = Number(key.slice(comma + 1));
+    const rows = TILE_SEGMENTS + 1;
+    const geo = slot.geo;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const startX = tx * TILE_SIZE - TILE_SIZE * 0.5;
+    const startZ = tz * TILE_SIZE - TILE_SIZE * 0.5;
+    const step = TILE_SIZE / TILE_SEGMENTS;
+
+    // Nearest centreline sample to the tile centre seeds the carve scan.
+    let hintS = this.playerS;
+    let hintD2 = Number.POSITIVE_INFINITY;
+    const centerX = tx * TILE_SIZE;
+    const centerZ = tz * TILE_SIZE;
+    for (let i = 0; i < this.samples.length; i++) {
+      const p = this.samples[i];
+      const dx = p.x - centerX;
+      const dz = p.z - centerZ;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < hintD2) {
+        hintD2 = d2;
+        hintS = p.s;
+      }
+    }
+    const canCarve = Math.sqrt(hintD2) <= TILE_CARVE_RANGE;
+
+    for (let r = 0; r < rows; r++) {
+      const z = startZ + r * step;
+      for (let c = 0; c < rows; c++) {
+        const x = startX + c * step;
+        const i = r * rows + c;
+        const carve = canCarve ? this.carveAt(x, z, px, pz, hintS) : 0;
+        const y = landHeight(x, z) - carve;
+        pos.setXYZ(i, x, y, z);
+        uv.setXY(i, x / 4000, z / 4000);
+      }
+    }
+    pos.needsUpdate = true;
+    uv.needsUpdate = true;
+    geo.computeVertexNormals();
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const col = geo.getAttribute('color') as THREE.BufferAttribute;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < rows; c++) {
+        const i = r * rows + c;
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        this.terrainColor(x, z, y, 999, nrm.getY(i), col, i);
+      }
+    }
+    col.needsUpdate = true;
+    geo.computeBoundingSphere();
+    slot.key = key;
+    slot.mesh.visible = true;
+  }
+
+  /**
+   * Lower the coarse outer terrain under the high-resolution road strip so it
+   * never pokes through the verge. Fades to zero at the strip edge.
+   */
+  private carveAt(
+    x: number,
+    z: number,
+    px: number,
+    pz: number,
+    hintS: number,
+  ): number {
+    const dx = x - px;
+    const dz = z - pz;
+    if (dx * dx + dz * dz > CARVE_REACH * CARVE_REACH) return 0;
+    this.nearestRoad(x, z, TILE_HINT_SPAN * STEP, hintS);
+    if (this.nrDist > STRIP_HALF) return 0;
+    return 4 * (1 - smoothstep(STRIP_HALF - 70, STRIP_HALF - 6, this.nrDist));
+  }
+
+  // ------------------------------------------------------------- horizon ring
+
+  private updateSkirt(px: number, pz: number, force: boolean): void {
+    if (!force) {
+      const dx = px - this.skirtX;
+      const dz = pz - this.skirtZ;
+      if (
+        Number.isFinite(this.skirtX) &&
+        dx * dx + dz * dz < SKIRT_REBUILD * SKIRT_REBUILD
+      ) {
+        return;
+      }
+    }
+    this.skirtX = px;
+    this.skirtZ = pz;
+
+    const geo = this.skirtGeo;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const col = geo.getAttribute('color') as THREE.BufferAttribute;
+    const rings = SKIRT_RINGS + 1;
+    const segs = SKIRT_SEGMENTS;
+    for (let r = 0; r < rings; r++) {
+      const t = r / SKIRT_RINGS;
+      const radius = SKIRT_INNER + (SKIRT_OUTER - SKIRT_INNER) * Math.pow(t, 1.62);
+      for (let s = 0; s < segs; s++) {
+        const a = (s / segs) * Math.PI * 2;
+        const x = px + Math.cos(a) * radius;
+        const z = pz + Math.sin(a) * radius;
+        const y = landHeight(x, z) - 2.2;
+        const i = r * segs + s;
+        pos.setXYZ(i, x, y, z);
+        uv.setXY(i, x / 4000, z / 4000);
+      }
+    }
+    pos.needsUpdate = true;
+    uv.needsUpdate = true;
+    geo.computeVertexNormals();
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segs; s++) {
+        const i = r * segs + s;
+        this.terrainColor(
+          pos.getX(i),
+          pos.getZ(i),
+          pos.getY(i),
+          999,
+          nrm.getY(i),
+          col,
+          i,
+        );
+      }
+    }
+    col.needsUpdate = true;
+    this.skirt.visible = true;
+  }
+
+  // ---------------------------------------------------------------- traffic
+
+  private resetTraffic(): void {
+    if (!this.trafficReady) {
+      this.buildTraffic();
+      this.trafficReady = true;
+    }
+    const span = TRAFFIC_SPAN;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const lane = LANES[(i >> 1) % LANES.length] * dir;
+      car.dir = dir;
+      car.lane = lane;
+      car.s =
+        this.playerS - TRAFFIC_BEHIND + (i / this.cars.length) * span + (this.rand() - 0.5) * 10;
+      car.cruise = dir > 0 ? lerp(28, 39, this.rand()) : lerp(26, 37, this.rand());
+      car.speed = car.cruise;
+      car.bump = 0;
+      car.brakeLit = false;
+      car.far = false;
+      car.detailed = false;
+      car.group.visible = true;
+      if (car.visual) {
+        car.visual.setWheelsVisible(true);
+        car.visual.setDetailed(false);
+      }
+      for (const w of car.wheels) w.visible = true;
+      if (car.tailMat) {
+        car.tailMat.color.setHex(0x2a0606);
+        car.tailMat.emissiveIntensity = 0.7;
+      }
+    }
+    this.clearPlayerLane();
+  }
+
+  /**
+   * Shift traffic in the player's lane that is already inside the stopping
+   * window back along its own travel direction, so the player never spawns
+   * or resets directly into a car (stationary start / reset included).
+   */
+  private clearPlayerLane(): void {
+    const n = this.cars.length;
+    if (n === 0) return;
+    const shift = ((TRAFFIC_SPAN * 6) / n) * 0.6;
+    for (const car of this.cars) {
+      if (Math.abs(car.lane - this.playerLat) <= 2.6) {
+        const ahead = (car.s - this.playerS) * car.dir;
+        if (ahead >= -TRAFFIC_CLEAR_BEHIND && ahead <= TRAFFIC_CLEAR_AHEAD) {
+          car.s -= car.dir * shift;
+        }
+      }
+      this.placeCar(car);
+    }
+  }
+
+  private buildTraffic(): void {
+    for (let i = 0; i < TRAFFIC_CARS; i++) {
+      const group = new THREE.Group();
+      const fallback = new THREE.Group();
+      const bodyMat =
+        this.trafficPaintMats[
+          ((i % this.trafficPaintMats.length) + this.trafficPaintMats.length) %
+            this.trafficPaintMats.length
+        ];
+      const body = new THREE.Mesh(this.fallbackGeo, bodyMat);
+      body.position.y = 0.56;
+      fallback.add(body);
+      const cabin = new THREE.Mesh(this.fallbackCabinGeo, this.trafficStaticMat);
+      cabin.position.set(0, 0.94, -0.25);
+      fallback.add(cabin);
+      const wheels: THREE.Mesh[] = [];
+      for (const x of [-0.78, 0.78]) {
+        for (const z of [1.3, -1.3]) {
+          const wheel = new THREE.Mesh(this.fallbackWheelGeo, this.trafficStaticMat);
+          wheel.position.set(x, 0.32, z);
+          fallback.add(wheel);
+          wheels.push(wheel);
+        }
+      }
+      group.add(fallback);
+      group.visible = false;
+      this.group.add(group);
+      this.cars.push({
+        index: i,
+        group,
+        fallback,
+        visual: null,
+        detailed: false,
+        far: false,
+        brakeLit: false,
+        tailMat: null,
+        wheels,
+        s: 0,
+        lane: 0,
+        dir: 1,
+        cruise: 30,
+        speed: 30,
+        wheelSpin: 0,
+        wheelRadius: 0.32,
+        bump: 0,
+        collider: {
+          x: 0,
+          y: 0,
+          z: 0,
+          radius: 1.35,
+          height: 1.45,
+          kind: 'traffic',
+        },
+      });
+    }
+    void this.upgradeTrafficVisuals();
+  }
+
+  private async upgradeTrafficVisuals(): Promise<void> {
+    if (this.modelsRequested) return;
+    this.modelsRequested = true;
+    let kit: TrafficKit;
+    try {
+      kit = await loadTrafficKit();
+    } catch {
+      return;
+    }
+    for (const car of this.cars) {
+      if (car.visual) continue;
+      try {
+        this.attachTrafficVisual(car, kit);
+      } catch {
+        /* keep the fallback */
+      }
+    }
+  }
+
+  private attachTrafficVisual(car: EndlessCar, kit: TrafficKit): void {
+    const root = new THREE.Group();
+    const paint = new THREE.Mesh(
+      kit.paint,
+      this.trafficPaintMats[
+        ((car.index % this.trafficPaintMats.length) + this.trafficPaintMats.length) %
+          this.trafficPaintMats.length
+      ],
+    );
+    paint.castShadow = false;
+    paint.receiveShadow = true;
+    root.add(paint);
+
+    const body = new THREE.Mesh(kit.bodyStatic, this.trafficStaticMat);
+    body.castShadow = false;
+    body.receiveShadow = true;
+    root.add(body);
+
+    const head = new THREE.Mesh(kit.headlights, this.trafficHeadMat);
+    root.add(head);
+
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: 0x2a0606,
+      emissive: 0xff1616,
+      emissiveIntensity: 0.7,
+      roughness: 0.3,
+      metalness: 0,
+    });
+    const tail = new THREE.Mesh(kit.taillights, tailMat);
+    root.add(tail);
+
+    const wheels: THREE.Mesh[] = [];
+    for (let w = 0; w < kit.wheels.length; w++) {
+      const wheel = new THREE.Mesh(kit.lowWheel, this.trafficStaticMat);
+      wheel.position.copy(kit.wheelCenters[w]);
+      wheel.castShadow = false;
+      wheel.receiveShadow = true;
+      root.add(wheel);
+      wheels.push(wheel);
+    }
+    if (
+      Number.isFinite(kit.wheelRadius) &&
+      kit.wheelRadius > 0.15 &&
+      kit.wheelRadius < 0.8
+    ) {
+      car.wheelRadius = kit.wheelRadius;
+    }
+
+    car.visual = {
+      root,
+      wheels,
+      setDetailed(isDetailed: boolean): void {
+        paint.castShadow = isDetailed;
+        body.castShadow = isDetailed;
+        for (let w = 0; w < wheels.length; w++) {
+          wheels[w].geometry = isDetailed ? kit.wheels[w] : kit.lowWheel;
+          wheels[w].castShadow = isDetailed;
+        }
+      },
+      setWheelsVisible(visible: boolean): void {
+        for (let w = 0; w < wheels.length; w++) wheels[w].visible = visible;
+      },
+      setBrakes(level: number): void {
+        tailMat.emissiveIntensity = 0.7 + 3.6 * level;
+      },
+      dispose(): void {
+        root.removeFromParent();
+        tailMat.dispose();
+      },
+    };
+    car.tailMat = tailMat;
+    car.group.add(root);
+    car.fallback.visible = false;
+  }
+
+  private updateTraffic(step: number, playerPos: THREE.Vector3): void {
+    const px = finite(playerPos.x, 0);
+    const pz = finite(playerPos.z, 0);
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      let target = car.cruise;
+
+      /* Player ahead in the same lane: lift off and keep a safe gap. */
+      const relPlayer = (this.playerS - car.s) * car.dir;
+      if (
+        relPlayer > 0 &&
+        relPlayer < TRAFFIC_PLAYER_LOOK &&
+        Math.abs(this.playerLat - car.lane) < 2.6
+      ) {
+        const gap = relPlayer - TRAFFIC_PLAYER_GAP;
+        const allow =
+          gap > 0 ? Math.sqrt(2 * TRAFFIC_PLAN_DECEL * gap) : 0;
+        if (allow < target) target = allow;
+      }
+
+      /* Car ahead in the same lane and direction. */
+      for (let j = 0; j < this.cars.length; j++) {
+        if (j === i) continue;
+        const other = this.cars[j];
+        if (other.dir !== car.dir) continue;
+        if (Math.abs(other.lane - car.lane) > 2.3) continue;
+        const ahead = (other.s - car.s) * car.dir;
+        if (ahead <= 0 || ahead > TRAFFIC_FOLLOW) continue;
+        const gap = ahead - TRAFFIC_GAP;
+        const follow =
+          gap > 0
+            ? Math.min(
+                other.speed + gap * 1.3,
+                other.speed + Math.sqrt(2 * TRAFFIC_PLAN_DECEL * gap),
+              )
+            : 0;
+        if (follow < target) target = follow;
+      }
+
+      /* Bump reaction after player contact. */
+      if (car.bump > 0) {
+        if (target > 5) target = 5;
+        car.bump = Math.max(0, car.bump - step);
+      }
+
+      if (target < car.speed) {
+        car.speed = Math.max(target, car.speed - TRAFFIC_BRAKE * step);
+      } else {
+        car.speed = Math.min(target, car.speed + TRAFFIC_ACCEL * step);
+      }
+      if (!Number.isFinite(car.speed) || car.speed < 0) car.speed = 0;
+
+      car.s += car.speed * step * car.dir;
+
+      /* Recycle outside the visible window. */
+      if (car.s - this.playerS > TRAFFIC_AHEAD) {
+        car.s -= TRAFFIC_SPAN;
+        car.speed = car.cruise;
+      } else if (car.s - this.playerS < -TRAFFIC_BEHIND) {
+        car.s += TRAFFIC_SPAN;
+        car.speed = car.cruise;
+      }
+
+      this.placeCar(car);
+
+      const dx = car.group.position.x - px;
+      const dz = car.group.position.z - pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < TRAFFIC_BUMP_RADIUS * TRAFFIC_BUMP_RADIUS && car.speed > 6) {
+        car.bump = TRAFFIC_BUMP_TIME;
+      }
+
+      const visible = Math.abs(car.s - this.playerS) < TRAFFIC_VISIBLE;
+      if (car.group.visible !== visible) car.group.visible = visible;
+
+      const far = d2 > TRAFFIC_FAR_LOD * TRAFFIC_FAR_LOD;
+      if (far !== car.far) {
+        car.far = far;
+        if (car.visual) car.visual.setWheelsVisible(!far);
+        else for (const w of car.wheels) w.visible = !far;
+      }
+      if (car.visual) {
+        const detailed = !far && d2 < TRAFFIC_LOD * TRAFFIC_LOD;
+        if (detailed !== car.detailed) {
+          car.detailed = detailed;
+          car.visual.setDetailed(detailed);
+        }
+      }
+
+      const braking = car.bump > 0 || target < car.speed - 0.4 || car.speed < car.cruise * 0.86;
+      if (braking !== car.brakeLit) {
+        car.brakeLit = braking;
+        if (car.tailMat) car.tailMat.emissiveIntensity = braking ? 4.3 : 0.7;
+        if (car.visual) car.visual.setBrakes(braking ? 1 : 0);
+      }
+
+      car.wheelSpin =
+        (car.wheelSpin + (car.speed / car.wheelRadius) * step) % (Math.PI * 2);
+      if (!far) {
+        if (car.visual) {
+          for (let w = 0; w < car.visual.wheels.length; w++) {
+            car.visual.wheels[w].rotation.x = car.wheelSpin;
+          }
+        } else {
+          for (let w = 0; w < car.wheels.length; w++) {
+            car.wheels[w].rotation.x = car.wheelSpin;
+          }
+        }
+      }
+    }
+  }
+
+  private placeCar(car: EndlessCar): void {
+    const smp = this.sampleAt(car.s, this.sampleOut);
+    const x = smp.x + smp.rx * car.lane;
+    const z = smp.z + smp.rz * car.lane;
+    const y = smp.y + ROAD_LIFT;
+    car.group.position.set(x, y, z);
+    const yaw = Math.atan2(smp.tx * car.dir, smp.tz * car.dir);
+    const ahead = this.sampleAt(car.s + car.dir * 1.5, this.neighborAhead);
+    const behind = this.sampleAt(car.s - car.dir * 1.5, this.neighborBehind);
+    const pitch = clamp(Math.atan2(behind.y - ahead.y, 3) * 0.65, -0.2, 0.2);
+    car.group.rotation.set(pitch, yaw, 0, 'YXZ');
+    const col = car.collider;
+    col.x = x;
+    col.y = y;
+    col.z = z;
+  }
+
+  // --------------------------------------------------------------- colliders
+
+  queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
+    out.length = 0;
+    if (!this.active) return out;
+    const reach = Math.max(0, radius);
+    for (const car of this.cars) {
+      if (!car.group.visible) continue;
+      const c = car.collider;
+      const dx = c.x - x;
+      const dz = c.z - z;
+      const lim = reach + c.radius;
+      if (dx * dx + dz * dz > lim * lim) continue;
+      out.push(c);
+    }
+    for (const slot of this.stripSlots) {
+      if (!slot.railActive || !slot.group.visible) continue;
+      if (
+        x < slot.minX - reach - COLLIDER_RADIUS ||
+        x > slot.maxX + reach + COLLIDER_RADIUS ||
+        z < slot.minZ - reach - COLLIDER_RADIUS ||
+        z > slot.maxZ + reach + COLLIDER_RADIUS
+      ) {
+        continue;
+      }
+      const colliders = slot.railColliders;
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        const dx = c.x - x;
+        const dz = c.z - z;
+        const lim = reach + c.radius;
+        if (dx * dx + dz * dz > lim * lim) continue;
+        out.push(c);
+      }
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------- map
+
+  /** Fill `out` with world x,z pairs of the centreline around the player. */
+  fillMapPolyline(out: number[], range: number): void {
+    out.length = 0;
+    if (!this.active || this.samples.length === 0) return;
+    const spanS = Math.max(80, finite(range, 500));
+    const stepS = 14;
+    const lo = Math.floor((this.playerS - spanS) / stepS) * stepS;
+    const hi = this.playerS + spanS;
+    const smp = this.sampleOut;
+    for (let s = lo; s <= hi; s += stepS) {
+      this.sampleAt(s, smp);
+      out.push(smp.x, smp.z);
+    }
+  }
+
+  /** Fill `out` with world x,z pairs of visible traffic for the minimap. */
+  fillMapTraffic(out: number[]): void {
+    out.length = 0;
+    if (!this.active) return;
+    for (const car of this.cars) {
+      if (!car.group.visible) continue;
+      out.push(car.collider.x, car.collider.z);
+    }
+  }
+
+  // ------------------------------------------------------------------- state
+
+  getState(): EndlessState {
+    let glb = 0;
+    let visible = 0;
+    let railColliders = 0;
+    for (const car of this.cars) {
+      if (car.visual) glb++;
+      if (car.group.visible) visible++;
+    }
+    let chunks = 0;
+    for (const slot of this.stripSlots) {
+      if (slot.group.visible) {
+        chunks++;
+        railColliders += slot.railColliders.length;
+      }
+    }
+    return {
+      active: this.active,
+      s: Math.round(this.playerS * 10) / 10,
+      lateral: Math.round(this.playerLat * 100) / 100,
+      runKm: Math.round(((this.playerS - this.runStartS) / 1000) * 100) / 100,
+      samples: this.samples.length,
+      chunks,
+      tiles: this.tiles.size,
+      queuedTiles: this.tileQueue.length,
+      cars: this.cars.length,
+      glbCars: glb,
+      visibleCars: visible,
+      railColliders,
+    };
+  }
+
+  /** Deterministic 0..1 generator for scenery/traffic ordering. */
+  private rand(): number {
+    this.randState = (Math.imul(this.randState, 1664525) + 1013904223) >>> 0;
+    return this.randState / 4294967296;
+  }
+}
+
+// ------------------------------------------------------------- horizon mesh
+
+function buildSkirtGeometry(): THREE.BufferGeometry {
+  const rings = SKIRT_RINGS + 1;
+  const segs = SKIRT_SEGMENTS;
+  const count = rings * segs;
+  const pos = new Float32Array(count * 3);
+  const col = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const idx: number[] = [];
+  for (let r = 0; r < SKIRT_RINGS; r++) {
+    for (let s = 0; s < segs; s++) {
+      const a = r * segs + s;
+      const b = r * segs + ((s + 1) % segs);
+      const c = a + segs;
+      const d = b + segs;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  return geo;
+}
+
+// ------------------------------------------------------------ scenery meshes
+
+function colorGeo(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  g.deleteAttribute('uv');
+  const c = new THREE.Color(hex);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.clearGroups();
+  return g;
+}
+
+function buildTreeGeometry(): THREE.BufferGeometry {
+  const trunk = colorGeo(new THREE.CylinderGeometry(0.16, 0.28, 2.6, 6), 0x5a4128);
+  trunk.translate(0, 1.3, 0);
+  const lower = colorGeo(new THREE.ConeGeometry(1.9, 3.6, 7), 0x24451f);
+  lower.translate(0, 3.2, 0);
+  const upper = colorGeo(new THREE.ConeGeometry(1.35, 3.1, 7), 0x2f5a29);
+  upper.translate(0, 5.2, 0);
+  return mergeGeometries([trunk, lower, upper]);
+}
+
+function buildBushGeometry(): THREE.BufferGeometry {
+  const rock = colorGeo(new THREE.DodecahedronGeometry(0.9, 0), 0x6f6a60);
+  rock.scale(1.2, 0.65, 1.0);
+  rock.translate(0, 0.32, 0);
+  const bush = colorGeo(new THREE.IcosahedronGeometry(0.75, 0), 0x35522b);
+  bush.scale(1.1, 0.85, 1.1);
+  bush.translate(1.4, 0.46, 0.3);
+  return mergeGeometries([rock, bush]);
+}
+
+/**
+ * Minimal geometry merge for the two scenery kits above; all inputs are
+ * non-indexed and carry position/normal/color.
+ */
+function mergeGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let count = 0;
+  for (const part of parts) {
+    const pos = part.getAttribute('position');
+    if (!pos) continue;
+    count += pos.count;
+  }
+  const position = new Float32Array(count * 3);
+  const normal = new Float32Array(count * 3);
+  const color = new Float32Array(count * 3);
+  let offset = 0;
+  for (const part of parts) {
+    const pos = part.getAttribute('position') as THREE.BufferAttribute;
+    const nrm = part.getAttribute('normal') as THREE.BufferAttribute;
+    const col = part.getAttribute('color') as THREE.BufferAttribute;
+    position.set(pos.array as Float32Array, offset * 3);
+    normal.set(nrm.array as Float32Array, offset * 3);
+    color.set(col.array as Float32Array, offset * 3);
+    offset += pos.count;
+    part.dispose();
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}

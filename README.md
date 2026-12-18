@@ -1,17 +1,22 @@
 # HORIZON DRIVE
 
 Open-world 3D driving in the browser. A hand-built Blender sports coupe on a
-procedural 4 km² island: arcade-sim handling, day/night cycle with drifting
-clouds, traffic, drift scoring, a timed Horizon Sprint mode, procedural audio,
+procedural 4 km² island plus an infinite procedural **Endless Highway**:
+arcade-sim handling, day/night cycle with drifting clouds, two-way traffic on
+every route, drift scoring, a timed Horizon Sprint mode, procedural audio,
 and autosave.
 
 **Play live:** https://horizon-drive.wert-coder.workers.dev
 
 ![Title screen](docs/screenshots/title.jpg)
 
-| Horizon Sprint | Town | Sunset | Night |
-| --- | --- | --- | --- |
-| ![Horizon Sprint](docs/screenshots/sprint.jpg) | ![Town](docs/screenshots/town.jpg) | ![Sunset](docs/screenshots/sunset.jpg) | ![Night](docs/screenshots/night.jpg) |
+| Endless Highway | Horizon Sprint | Town |
+| --- | --- | --- |
+| ![Endless Highway](docs/screenshots/endless.jpg) | ![Horizon Sprint](docs/screenshots/sprint.jpg) | ![Town](docs/screenshots/town.jpg) |
+
+| Sunset | Night |
+| --- | --- |
+| ![Sunset](docs/screenshots/sunset.jpg) | ![Night](docs/screenshots/night.jpg) |
 
 ## Run
 
@@ -22,7 +27,8 @@ npm run build      # production bundle in dist/
 npm run preview    # serve the production build
 npm run qa         # headless smoke test + screenshots (needs a Chromium)
 npm run qa:sprint  # Horizon Sprint gate/timer/best-time test
-npm run qa:aaa     # acceptance checks: GLB, steering, crash, sprint
+npm run qa:aaa     # acceptance checks: GLB, steering, crash, traffic, sprint
+npm run qa:endless # Endless Highway streaming, traffic, crash, save/resume
 npm run qa:visual  # hero-state screenshot set for look review
 npm run qa:mobile  # touch controls on an emulated phone
 npm run deploy     # build + publish to Cloudflare Workers (live site)
@@ -68,14 +74,21 @@ the touch layer on a desktop browser.
 - 4 km × 4 km procedural terrain with a six-lane highway, mountain pass,
   town loop and a valley forest route, detail grain, grass/rock/sand variation
   and snow-dusted peaks
+- **Endless Highway**: infinite streamed six-lane freeway (chunked road
+  ribbons, guardrails, outer terrain tile ring, horizon skirt and a local
+  north-up minimap ribbon) with its own 72-car two-way traffic fleet, or
+  streamed from any point via the saved arc-length anchor
+- All 10 static routes populated: 72 two-way GLB coupes weighted across
+  loops, highway and connectors
 - Hand-modelled Blender hero car (clearcoat paint, glass canopy, forged wheels,
   brakes, carbon aero) with crash damage, brake/reverse lights and boost glow
 - Raycast-suspension car: 6-speed auto gearbox, boost, handbrake drift,
   planted speed-adaptive steering and grip, strong brakes/coast-down,
   terrain-aware grip, headlights that come on at dusk, skid marks, smoke
   and dust
-- Two-way AI traffic (44 GLB coupes) with lane discipline, close-up LOD and
-  collidable, recover-after-a-bump behaviour
+- Two-way AI traffic with lane discipline, close-up LOD and collidable,
+  recover-after-a-bump behaviour (72 coupes in the static world, 72 streaming
+  on the Endless Highway)
 - Deer herds and bird flocks that graze, bolt from the car and scatter at the
   horn; valley ranger station and fire lookout
 - Day/night cycle with procedural drifting clouds, sun, moon, stars, fog,
