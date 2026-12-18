@@ -6,8 +6,10 @@ top of v0.4.0 (infinite streamed Endless Highway, 72-car traffic on every
 static route, local endless minimap, endless save/resume, landscape-phone
 title layout), deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.4.0` (`e229d33`), live bundle
-`assets/index-Ms-G4PCC.js` + `assets/index-DzWPsRMs.css`.
+production. Release `v0.4.1` (`fc51a6f`); live game bundle
+`assets/index-Ms-G4PCC.js` + `assets/index-DzWPsRMs.css`, share card
+`/og.jpg` (1200×630, 123 kB, cached 1 day). Previous release `v0.4.0`
+(`e229d33`).
 **Last updated:** 2026-12-18.
 
 ## How to resume in a fresh session

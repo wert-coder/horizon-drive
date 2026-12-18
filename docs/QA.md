@@ -393,7 +393,9 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Crawler HTML | 200, `og:*` + `twitter:*` tags present, canonical matches `og:url` |
 | Share card | `public/og.jpg` generated from the title screen (menu chrome hidden) |
 | Regression | `qa:aaa` 19/19, `qa:endless` 12/12, `qa:mobile` 13/13 |
-| Live | pending deploy — verify `https://horizon-drive.wert-coder.workers.dev/og.jpg` and run `qa:preview` against production |
+| Live `qa:preview` | 21/21 checks against production; `/og.jpg` 200 `image/jpeg`, 1200×630, `cache-control: max-age=86400` |
+| Live crawler UAs | Twitterbot, Slackbot, Discordbot, facebookexternalhit all get 200 with OG/Twitter tags |
+| Live `qa:aaa` | 19/19 checks, 0 console issues |
 
 
 ## Reproduce manually
