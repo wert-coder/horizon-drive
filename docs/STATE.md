@@ -1,9 +1,10 @@
 # State — resume here
 
-**Phase:** Wave 5 "endless horizon" complete and integrated; v0.4.0 (infinite
-streamed Endless Highway, 72-car traffic on every static route, local endless
-minimap, endless save/resume, landscape-phone title layout) deployed to
-Cloudflare Workers. Live site:
+**Phase:** Wave 6 "shareable" complete and integrated; v0.4.1 (Open Graph /
+Twitter link previews with a generated 1200×630 share card, crawler QA) on
+top of v0.4.0 (infinite streamed Endless Highway, 72-car traffic on every
+static route, local endless minimap, endless save/resume, landscape-phone
+title layout), deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production. Release `v0.4.0` (`e229d33`), live bundle
 `assets/index-Ms-G4PCC.js` + `assets/index-DzWPsRMs.css`.
@@ -94,10 +95,14 @@ production. Release `v0.4.0` (`e229d33`), live bundle
 - Save: versioned, validated, autosave every 20 s, in-memory fallback;
   optional `endless` progress (`s`, lateral, anchor) is backward compatible
   with v1 saves and sanitized/clamped on load.
+- Link previews: Open Graph + Twitter `summary_large_image` metadata,
+  canonical URL, VideoGame JSON-LD, and a generated 1200×630 `public/og.jpg`
+  (title key art with the menu chrome hidden). `npm run og` regenerates it
+  against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
-  `qa:endless` (12 checks), `qa:mobile` (13 checks), `qa:visual` (18 shots)
-  all pass with 0 console issues; screenshots refreshed in
-  `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
+  `qa:endless` (12 checks), `qa:mobile` (13 checks), `qa:preview` (21 checks),
+  `qa:visual` (18 shots) all pass with 0 console issues; screenshots refreshed
+  in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
   `qa:aaa` passes against the live URL. Keep the deploy in sync after every
@@ -126,6 +131,12 @@ production. Release `v0.4.0` (`e229d33`), live bundle
 | Area | Delivered | Handoff |
 |------|-----------|---------|
 | orchestrator | infinite streamed Endless Highway (chunks, tiles, skirt, guardrails, 72-car fleet, local minimap), 72-car traffic across all 10 static routes, endless save/resume, title/pause entries, landscape-phone title compaction, `qa:endless` | `docs/handoffs/v0.4.0.md` |
+
+## Completed wave 6 (v0.4.1)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | Open Graph/Twitter link previews, 1200×630 generated share card, canonical + VideoGame JSON-LD, `/og.jpg` cache header, `npm run og`, `qa:preview` (21 checks) | `docs/handoffs/v0.4.1.md` |
 
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
@@ -181,7 +192,9 @@ npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
 npm run qa:endless # endless streaming, traffic, crash, save/resume
 npm run qa:mobile # touch controls on an emulated phone
+npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
+npm run og        # regenerate public/og.jpg from a local preview
 npm run deploy    # build + publish to Cloudflare Workers
 ./scripts/resume.sh --check
 ```

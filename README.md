@@ -31,6 +31,8 @@ npm run qa:aaa     # acceptance checks: GLB, steering, crash, traffic, sprint
 npm run qa:endless # Endless Highway streaming, traffic, crash, save/resume
 npm run qa:visual  # hero-state screenshot set for look review
 npm run qa:mobile  # touch controls on an emulated phone
+npm run qa:preview # Open Graph / Twitter card + share image checks
+npm run og         # regenerate the 1200×630 share card (needs preview)
 npm run deploy     # build + publish to Cloudflare Workers (live site)
 ```
 

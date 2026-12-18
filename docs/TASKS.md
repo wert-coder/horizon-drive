@@ -169,3 +169,11 @@ task changes state. Keep IDs stable.
 - [x] W5-09 Landscape-phone title compaction so all actions stay above the
       fold
 - [x] W5-10 Integration, docs, deploy v0.4.0
+
+## Wave 6 — shareable (v0.4.1)
+
+- [x] W6-01 Open Graph + Twitter card metadata, canonical URL and VideoGame
+      JSON-LD in `index.html`
+- [x] W6-02 Generated 1200×630 share card `public/og.jpg` with
+      `npm run og`; `/og.jpg` cache header in `public/_headers`
+- [x] W6-03 `npm run qa:preview` (21 checks), docs, deploy v0.4.1

@@ -384,6 +384,18 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 - Host under load drops to ~44–52 fps; the engine's adaptive render scale
   still steps down when a window stays under 48 fps.
 
+## Wave 6 verification — pass (v0.4.1 link previews)
+
+| Check | Result |
+|---|---|
+| Typecheck / build | pass |
+| `qa:preview` (local) | 21/21 checks, JPEG 1200×630, 120.3 kB |
+| Crawler HTML | 200, `og:*` + `twitter:*` tags present, canonical matches `og:url` |
+| Share card | `public/og.jpg` generated from the title screen (menu chrome hidden) |
+| Regression | `qa:aaa` 19/19, `qa:endless` 12/12, `qa:mobile` 13/13 |
+| Live | pending deploy — verify `https://horizon-drive.wert-coder.workers.dev/og.jpg` and run `qa:preview` against production |
+
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`

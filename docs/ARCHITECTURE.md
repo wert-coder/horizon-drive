@@ -84,6 +84,16 @@ player position/quaternion, timeOfDay, stats, and optional `endless`
 under `horizon-drive.settings.v1`; the Sprint best time lives under
 `horizon-drive.sprint.v1`. All are validated on load; corrupt data is ignored.
 
+## Link previews
+
+`index.html` carries Open Graph and Twitter `summary_large_image` metadata
+with absolute production URLs, a canonical link and VideoGame JSON-LD. The
+share card is `public/og.jpg` (1200×630, generated from the live title screen
+with the menu chrome hidden by `scripts/og-image.mjs`, `npm run og`).
+`scripts/qa-preview.mjs` (`npm run qa:preview`) crawls the page as a social
+bot, validates every tag, and fetches the image to check its type, dimensions
+and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
+
 ## Performance notes
 
 - Terrain: single displaced plane (~384² verts) + vertex colors + one 512²
