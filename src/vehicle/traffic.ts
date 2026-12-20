@@ -3,7 +3,7 @@ import type { Collider, RoadSpline, RoadQuery, WorldSampler } from '../core/type
 import { CAR_PAINTS, loadTrafficKit } from './car-model';
 import type { TrafficKit } from './car-model';
 
-const TRAFFIC_COUNT = 72;
+const TRAFFIC_COUNT = 96;
 const LOOK_AHEAD = 25;
 const PLAYER_RANGE = 42;
 /** Traffic farther than this from the player is hidden (beyond readable range). */
@@ -31,6 +31,13 @@ const PLAYER_HARD_GAP = 3.0;
 const TRAFFIC_FOLLOW_GAP = 4.8;
 const TRAFFIC_HARD_GAP = 4.0;
 
+/* NPC-NPC collision envelope (car half-extents + a small paint gap). */
+const NPC_HALF_LENGTH = 2.16;
+const NPC_HALF_WIDTH = 0.98;
+const NPC_CONTACT_LENGTH = NPC_HALF_LENGTH * 2 + 0.12;
+const NPC_CONTACT_WIDTH = NPC_HALF_WIDTH * 2 + 0.08;
+const NPC_RESOLVE_ITERATIONS = 3;
+
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -45,6 +52,8 @@ interface TrafficVisual {
   wheels: THREE.Mesh[];
   /** Toggle close-detail shadows / full wheels for far traffic. */
   setDetailed(detailed: boolean): void;
+  /** Hide the wheel meshes entirely beyond the readable LOD range. */
+  setWheelsVisible(visible: boolean): void;
   setBrakes(level: number): void;
   dispose(): void;
 }
@@ -130,6 +139,8 @@ export class TrafficSystem {
   private modelsRequested = false;
   private disposed = false;
   private randState = 0x9e3779b9;
+  /** NPC-NPC contacts resolved since start (QA/perf readback). */
+  private npcContacts = 0;
 
   private readonly point = new THREE.Vector3();
   private readonly tangent = new THREE.Vector3();
@@ -256,6 +267,12 @@ export class TrafficSystem {
         if (detailed !== car.detailed) {
           car.detailed = detailed;
           car.visual.setDetailed(detailed);
+          car.visual.setWheelsVisible(detailed);
+        }
+      } else {
+        const wheelsVisible = pDistSq < LOD_RANGE * LOD_RANGE;
+        for (let w = 0; w < car.fallbackWheels.length; w++) {
+          car.fallbackWheels[w].visible = wheelsVisible;
         }
       }
       if (pDistSq < PLAYER_RANGE * PLAYER_RANGE) {
@@ -400,6 +417,105 @@ export class TrafficSystem {
         for (let w = 0; w < wheels.length; w++) wheels[w].rotation.x = car.wheelSpin;
       }
     }
+
+    this.resolveCollisions();
+  }
+
+  /**
+   * Hard NPC-NPC separation. The follow logic above keeps same-lane cars
+   * apart in normal flow; this pass catches spawn overlaps, lane changes and
+   * opposing traffic that would otherwise interpenetrate. Cars are treated as
+   * oriented boxes, pushed back along their own spline and, when side-by-side,
+   * biased apart. Runs a few iterations so chain contacts settle without
+   * allocations.
+   */
+  private resolveCollisions(): void {
+    const cars = this.cars;
+    const n = cars.length;
+    if (n < 2) return;
+    const halfF = NPC_CONTACT_LENGTH * 0.5;
+    const halfL = NPC_CONTACT_WIDTH * 0.5;
+    const reach = NPC_CONTACT_LENGTH + 1.0;
+    const reachSq = reach * reach;
+
+    for (let iter = 0; iter < NPC_RESOLVE_ITERATIONS; iter++) {
+      let moved = false;
+      for (let i = 0; i < n; i++) {
+        const a = cars[i];
+        if (!a.group.visible) continue;
+        const ax = a.group.position.x;
+        const az = a.group.position.z;
+        for (let j = i + 1; j < n; j++) {
+          const b = cars[j];
+          if (!b.group.visible) continue;
+          const dx = b.group.position.x - ax;
+          const dz = b.group.position.z - az;
+          if (dx * dx + dz * dz > reachSq) continue;
+
+          const af = dx * a.fx + dz * a.fz;
+          const al = dx * a.rx + dz * a.rz;
+          if (Math.abs(af) >= halfF || Math.abs(al) >= halfL) continue;
+          const bf = dx * b.fx + dz * b.fz;
+          const bl = dx * b.rx + dz * b.rz;
+          if (Math.abs(bf) >= halfF || Math.abs(bl) >= halfL) continue;
+
+          const sameDir = a.fx * b.fx + a.fz * b.fz > 0.5;
+          if (sameDir) {
+            /* Rear car yields: push it back, nudge the leader forward, then
+               match speeds so the pair cannot tunnel on the next frame. */
+            const aIsRear = af > 0;
+            const rear = aIsRear ? a : b;
+            const front = aIsRear ? b : a;
+            const along = af > 0 ? af : -af;
+            const overlap = halfF * 2 - along;
+            if (overlap > 0) {
+              rear.s -= rear.dir * overlap * 0.55;
+              front.s += front.dir * overlap * 0.45;
+              if (rear.speed > front.speed) rear.speed = front.speed;
+              rear.bump = Math.max(rear.bump, 0.45);
+              front.bump = Math.max(front.bump, 0.2);
+              this.npcContacts++;
+              moved = true;
+            }
+            const lateral = Math.abs(al);
+            if (lateral < halfL) {
+              const side = al >= 0 ? 1 : -1;
+              const push = (halfL - lateral) * 0.55;
+              a.bias = clamp(a.bias - side * push, -1.7, 1.7);
+              b.bias = clamp(b.bias + side * push, -1.7, 1.7);
+              moved = true;
+            }
+          } else {
+            /* Opposing directions should never share a lane, but if a
+               junction / bias brings them together, both brake and steer
+               apart instead of passing through each other. */
+            const side = al >= 0 ? 1 : -1;
+            a.bias = clamp(a.bias - side * 0.75, -1.7, 1.7);
+            b.bias = clamp(b.bias + side * 0.75, -1.7, 1.7);
+            a.speed = Math.min(a.speed, 4.5);
+            b.speed = Math.min(b.speed, 4.5);
+            a.bump = Math.max(a.bump, 0.5);
+            b.bump = Math.max(b.bump, 0.5);
+            this.npcContacts++;
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+      for (let i = 0; i < n; i++) {
+        const car = cars[i];
+        if (!car.group.visible) continue;
+        if (car.spline.closed) {
+          if (car.spline.length > 0) {
+            car.s %= car.spline.length;
+            if (car.s < 0) car.s += car.spline.length;
+          }
+        } else {
+          car.s = clamp(car.s, 0, car.spline.length);
+        }
+        this.placeCar(car);
+      }
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -510,6 +626,9 @@ export class TrafficSystem {
           wheels[w].castShadow = isDetailed;
         }
       },
+      setWheelsVisible(visible: boolean): void {
+        for (let w = 0; w < wheels.length; w++) wheels[w].visible = visible;
+      },
       setBrakes(level: number): void {
         tailMat.emissiveIntensity = 0.7 + 3.6 * level;
       },
@@ -520,6 +639,7 @@ export class TrafficSystem {
     };
     car.group.add(root);
     car.fallback.visible = false;
+    car.visual.setWheelsVisible(detailed);
   }
 
   /* ---------------------------------------------------------------- */
@@ -596,8 +716,10 @@ export class TrafficSystem {
         } else {
           s = clamp(s, 0, spline.length);
         }
-        /* Keep mostly to the inner lanes; an occasional outer-lane car. */
-        const slot = perDir <= 1 ? 0 : ordinal % 2 === 0 ? (ordinal / 2) % Math.min(2, perDir) : perDir - 1;
+        /* Spread both directions across every lane so two-way traffic is
+           visible in all three highway lanes, not just the inside pair. */
+        const slot =
+          perDir <= 1 ? 0 : Math.floor(ordinal / 2) % perDir;
         const laneOffset = laneOffsetOf(spline, kind, slot);
         const laneBase = dir * laneOffset;
         const car = this.makeCar(carIndex, spline, kind, dir, s, laneBase, cruise, laneOffset);
@@ -884,8 +1006,15 @@ export class TrafficSystem {
   }
 
 
-  /** QA readback: totals, GLB visuals, visible cars and covered routes. */
-  getStats(): { cars: number; glb: number; visible: number; routes: number } {
+  /** QA readback: totals, GLB visuals, visible cars, covered routes, contacts. */
+  getStats(): {
+    cars: number;
+    glb: number;
+    visible: number;
+    routes: number;
+    contacts: number;
+    overlaps: number;
+  } {
     let glb = 0;
     let visible = 0;
     const routes = new Set<string>();
@@ -895,7 +1024,29 @@ export class TrafficSystem {
       if (c.group.visible) visible++;
       routes.add(c.spline.id);
     }
-    return { cars: this.cars.length, glb, visible, routes: routes.size };
+    let overlaps = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const a = this.cars[i];
+      if (!a.group.visible) continue;
+      for (let j = i + 1; j < this.cars.length; j++) {
+        const b = this.cars[j];
+        if (!b.group.visible) continue;
+        const dx = b.group.position.x - a.group.position.x;
+        const dz = b.group.position.z - a.group.position.z;
+        if (dx * dx + dz * dz > NPC_CONTACT_LENGTH * NPC_CONTACT_LENGTH) continue;
+        const af = dx * a.fx + dz * a.fz;
+        const al = dx * a.rx + dz * a.rz;
+        if (Math.abs(af) < NPC_HALF_LENGTH && Math.abs(al) < NPC_HALF_WIDTH) overlaps++;
+      }
+    }
+    return {
+      cars: this.cars.length,
+      glb,
+      visible,
+      routes: routes.size,
+      contacts: this.npcContacts,
+      overlaps,
+    };
   }
 
   dispose(): void {

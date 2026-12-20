@@ -177,3 +177,23 @@ task changes state. Keep IDs stable.
 - [x] W6-02 Generated 1200×630 share card `public/og.jpg` with
       `npm run og`; `/og.jpg` cache header in `public/_headers`
 - [x] W6-03 `npm run qa:preview` (21 checks), docs, deploy v0.4.1
+
+## Wave 7 — living highway (v0.5.0)
+
+- [x] W7-01 NPC-NPC hard collisions in the static fleet (oriented-box
+      contacts, rear yield, opposing brake/steer, 3 solver iterations)
+- [x] W7-02 NPC-NPC hard collisions on the endless highway with lane-aware
+      lateral bias; `npcContacts`/`overlaps` readbacks
+- [x] W7-03 Raise both fleets to 96 cars (endless: 48 forward / 48 backward,
+      16 per lane per direction) and spread static traffic across every lane
+- [x] W7-04 Endless lane-changing overtakes with gap checks, player-lane
+      exclusion and blind-spot merges that feed the collision resolver
+- [x] W7-05 Elevated viaducts every 1600 m: 13 m deck, box girder, piers,
+      lamps, signs, 4.6 m terrain dip, pose/collider/save integration
+- [x] W7-06 Seal outer terrain against the highway: conform `carveAt` to the
+      strip profile + 18 m, 64 m edge fade, `CARVE_REACH` 2600 m
+- [x] W7-07 Weathered asphalt texture pass + matching roughness map
+- [x] W7-08 Camera-space speed-wind streaks with boost tint and QA readback
+- [x] W7-09 `qa:endless` extended to 15 checks (96 cars two-way, NPC
+      contacts, bridge, wind); `qa:aaa` asserts 96 cars and zero overlaps
+- [x] W7-10 Integration, docs, deploy v0.5.0

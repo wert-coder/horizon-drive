@@ -1,16 +1,12 @@
 # State — resume here
 
-**Phase:** Wave 6 "shareable" complete and integrated; v0.4.1 (Open Graph /
-Twitter link previews with a generated 1200×630 share card, crawler QA) on
-top of v0.4.0 (infinite streamed Endless Highway, 72-car traffic on every
-static route, local endless minimap, endless save/resume, landscape-phone
-title layout), deployed to Cloudflare Workers. Live site:
-https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.4.1` (`fc51a6f`); live game bundle
-`assets/index-Ms-G4PCC.js` + `assets/index-DzWPsRMs.css`, share card
-`/og.jpg` (1200×630, 123 kB, cached 1 day). Previous release `v0.4.0`
-(`e229d33`).
-**Last updated:** 2026-12-18.
+**Phase:** Wave 7 "living highway" complete; v0.5.0 (real NPC-NPC
+collisions, 96-car two-way fleets, elevated viaducts, sealed outer terrain,
+weathered asphalt + roughness, camera-space speed wind), deployed to
+Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
+— QA green locally and against production. Release `v0.5.0`; live bundle
+recorded in `docs/QA.md`. Previous release `v0.4.1` (`fc51a6f`).
+**Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session
 
@@ -44,12 +40,23 @@ production. Release `v0.4.1` (`fc51a6f`); live game bundle
   curvature-integrated centreline at 3 m steps, 6 lanes / 20 m asphalt, 240 m
   road-space chunk pool (10 slots, 1.4 km ahead / 240 m behind), 25 outer
   terrain tiles (800 m, 2-tile radius), horizon skirt to 6.2 km, continuous
-  guardrails with dense circle colliders, 72-car two-way fleet (720 m behind /
-  980 m ahead), and a local north-up HUD minimap ribbon. The road is infinite
-  up to a 10,000 km save clamp; saves store `s`, lateral and a welded
-  centreline anchor so Continue resumes the identical road. Static world
-  (terrain/roads/props/wildlife/traffic/sprint gates) is hidden and its
+  guardrails with dense circle colliders, 96-car two-way fleet (48 + 48 over
+  720 m behind / 980 m ahead), and a local north-up HUD minimap ribbon. The
+  road is infinite up to a 10,000 km save clamp; saves store `s`, lateral and
+  a welded centreline anchor so Continue resumes the identical road. Static
+  world (terrain/roads/props/wildlife/traffic/sprint gates) is hidden and its
   colliders skipped while endless is active.
+- **Elevated viaducts**: deterministic periodic bridges every 1600 m (phase
+  760 m): 210 m ramps, 260 m deck, 13 m above grade, 1.75 m concrete box
+  girder with fascia + underside, twin-column piers every 34 m, deck lamps
+  every 64 m, highway signs on the approaches. The terrain strip and outer
+  tiles dip 4.6 m under the span; rails, colliders, traffic, pose, save and
+  `heightAt` all follow `bridgeLift`.
+- **Sealed terrain**: outer terrain tiles conform to the strip's actual
+  ground profile plus an 18 m safety margin (`carveAt`), fading over the last
+  64 m to the 330 m strip edge. Coarse tile triangles can no longer rise
+  through asphalt, fills, hillside cuts or bridge dips; `CARVE_REACH` 2600 m
+  covers every tile in the ring.
 - Driving feel: raycast-suspension car with ground-relative damping and
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
   countersteer, boost, terrain-aware grip, crash impacts that stop the car
@@ -64,14 +71,22 @@ production. Release `v0.4.1` (`fc51a6f`); live game bundle
   (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
   title orbit on the menu; radial speed blur + chromatic fringe + vignette
   ramping 0.03 @100 → 0.09 @200 → 0.13 @250 km/h, HUD speed arc/digits glow
-  and swell with speed.
-- Traffic: 72 GLB AI coupes across all 10 static routes (loops, highway and
+  and swell with speed. Camera-space speed-wind streaks (96 additive quads,
+  comet tails) fade in above 26 km/h, stretch with speed, warm under boost
+  and read on every camera mode.
+- Roads: procedural asphalt now carries tar seams, resurfacing patches,
+  branched hairline cracks and edge dust, with a matching roughness map that
+  darkens the polished wheel tracks for a sunlit sheen.
+- Traffic: 96 GLB AI coupes across all 10 static routes (loops, highway and
   open connectors, weighted by kind/length), alternating direction, lane
   centres derived from spline width (3 lanes each way on the highway), merged
   shared geometry with per-car paint, far-LOD wheels/shadows beyond 72 m,
   hidden beyond 1050 m; they follow splines, avoid the player, collide, yield
-  after a bump and recover. The endless highway runs its own 72-car fleet
-  with the same visuals and a faster follow model.
+  after a bump and recover. NPCs also collide with each other: oriented-box
+  contacts push the rear car back, match speeds, brake opposing traffic and
+  bias side-by-side pairs apart, with `overlaps` asserted at zero. The endless
+  highway runs its own 96-car fleet (48 forward / 48 backward) with the same
+  visuals, a faster follow model and lane-changing overtakes.
 - Wildlife: 6 deer herds (24 deer, doe/buck antlers) and 6 bird flocks (54
   birds) around forest/valley; graze → alert → flee from the car, scatter at
   the horn; dynamic colliders with low damage.
@@ -98,11 +113,12 @@ production. Release `v0.4.1` (`fc51a6f`); live game bundle
   optional `endless` progress (`s`, lateral, anchor) is backward compatible
   with v1 saves and sanitized/clamped on load.
 - Link previews: Open Graph + Twitter `summary_large_image` metadata,
-  canonical URL, VideoGame JSON-LD, and a generated 1200×630 `public/og.jpg`
+  canonical URL, VideoGame JSON-LD (copy updated in v0.5.0 for elevated
+  viaducts and the 96-car fleet), and a generated 1200×630 `public/og.jpg`
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
-  `qa:endless` (12 checks), `qa:mobile` (13 checks), `qa:preview` (21 checks),
+  `qa:endless` (15 checks), `qa:mobile` (13 checks), `qa:preview` (21 checks),
   `qa:visual` (18 shots) all pass with 0 console issues; screenshots refreshed
   in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
@@ -140,6 +156,12 @@ production. Release `v0.4.1` (`fc51a6f`); live game bundle
 |------|-----------|---------|
 | orchestrator | Open Graph/Twitter link previews, 1200×630 generated share card, canonical + VideoGame JSON-LD, `/og.jpg` cache header, `npm run og`, `qa:preview` (21 checks) | `docs/handoffs/v0.4.1.md` |
 
+## Completed wave 7 (v0.5.0)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | real NPC-NPC collisions (static + endless), 96-car two-way fleets with lane-changing overtakes, elevated viaducts with piers/lamps/signs, sealed outer terrain (18 m conform carve), weathered asphalt + roughness map, camera-space speed wind, `qa:endless` 15 checks | `docs/handoffs/v0.5.0.md` |
+
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
 integration, QA and commits.
@@ -149,10 +171,10 @@ integration, QA and commits.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
-4. Extend endless dressing: overpasses/exits, roadside signs, terrain
-   colliders if off-road driving is opened up.
-5. Tune traffic density/LOD against low-end phones now that touch play and
-   the endless fleet exist.
+4. Extend endless dressing: exits/rest stops, overhead gantries, distant
+   landmarks; keep terrain colliders in reserve until off-road driving opens.
+5. Tune traffic density/LOD against low-end phones now that the 96-car
+   fleets and bridges exist.
 6. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    ghost replay.
 
@@ -162,14 +184,14 @@ integration, QA and commits.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
-- Traffic is kinematic (one circle collider per car) and does not collide
-  with props or other traffic; the endless fleet uses the same model.
-- Endless terrain is scenery: trees/rocks on the outer tiles are visual only.
-  Continuous guardrails keep the car on the highway.
+- Traffic collides with other traffic and the player but not with props or
+  guardrails; guardrails keep the car on the endless highway.
+- Endless off-road terrain is scenery: trees/rocks on the outer tiles are
+  visual only, and continuous guardrails keep the car on the highway.
 - The endless minimap is a local north-up ribbon; it is not a full-world map.
-- Nature is chunk-instanced; draw calls sit ~215–330 with traffic, ~330–380
-  on the endless highway (2.1M triangles). FPS is 60 on the test machine,
-  44–52 on a heavily loaded host.
+- Nature is chunk-instanced; draw calls sit ~215–330 with traffic, ~470–510
+  on the endless highway with bridges and the 96-car fleet (2.1M triangles).
+  FPS is 60 on the test machine, 44–52 on a heavily loaded host.
 - Wildlife flee steering is straight-line (can clip trees during long chases).
 - Touch controls verified with synthetic pointer events and mobile emulation;
   physical iOS/Android pass still pending.

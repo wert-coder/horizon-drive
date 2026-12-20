@@ -540,6 +540,85 @@ function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasText
     fillWrapped(ctx, w, h, x, y, s, s);
   }
 
+  // Weathered pavement: tar-sealed seams, resurfacing patches, hairline
+  // cracks with short branches, and tyre dust along the outer edges.
+  const wearRnd = seededRandom(seed ^ 0x6b1f3c77);
+  for (let i = 0; i < 5; i++) {
+    const sx = w * (0.08 + wearRnd() * 0.84);
+    const sw = 1.4 + wearRnd() * 2.2;
+    ctx.fillStyle = `rgba(15,16,19,${(0.3 + wearRnd() * 0.22).toFixed(3)})`;
+    ctx.fillRect(sx, 0, sw, h);
+    ctx.fillStyle = 'rgba(128,132,138,0.09)';
+    ctx.fillRect(sx + sw * 0.24, 0, Math.max(0.6, sw * 0.28), h);
+  }
+  for (let i = 0; i < 4; i++) {
+    const pw = 130 + wearRnd() * 230;
+    const ph = 150 + wearRnd() * 280;
+    const px = wearRnd() * (w - pw);
+    const py = wearRnd() * h;
+    const light = wearRnd() < 0.5;
+    ctx.fillStyle = light ? 'rgba(154,154,146,0.055)' : 'rgba(12,13,16,0.1)';
+    fillWrapped(ctx, w, h, px, py, pw, ph);
+    ctx.strokeStyle = `rgba(12,13,15,${(0.24 + wearRnd() * 0.16).toFixed(3)})`;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(px, py, pw, ph);
+  }
+  const strokeWrapped = (pts: number[][], lineWidth: number, color: string): void => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const oy of [-h, 0, h]) {
+      ctx.beginPath();
+      for (let k = 0; k < pts.length; k++) {
+        const p = pts[k];
+        if (k === 0) ctx.moveTo(p[0], p[1] + oy);
+        else ctx.lineTo(p[0], p[1] + oy);
+      }
+      ctx.stroke();
+    }
+  };
+  for (let i = 0; i < 9; i++) {
+    let cx = 8 + wearRnd() * (w - 16);
+    let cy = wearRnd() * h;
+    const pts: number[][] = [[cx, cy]];
+    const steps = 6 + Math.floor(wearRnd() * 8);
+    const drift = (wearRnd() - 0.5) * 10;
+    for (let k = 0; k < steps; k++) {
+      cx = clamp(cx + drift + (wearRnd() - 0.5) * 44, 4, w - 4);
+      cy += 18 + wearRnd() * 44;
+      pts.push([cx, cy]);
+    }
+    strokeWrapped(
+      pts,
+      1 + wearRnd() * 1.4,
+      `rgba(13,14,17,${(0.3 + wearRnd() * 0.26).toFixed(3)})`,
+    );
+    if (wearRnd() < 0.62) {
+      const bi = 1 + Math.floor(wearRnd() * (pts.length - 1));
+      const bx = pts[bi][0];
+      const by = pts[bi][1];
+      const side = wearRnd() < 0.5 ? -1 : 1;
+      strokeWrapped(
+        [
+          [bx, by],
+          [clamp(bx + side * (18 + wearRnd() * 28), 2, w - 2), by + 14 + wearRnd() * 26],
+          [clamp(bx + side * (30 + wearRnd() * 42), 2, w - 2), by + 30 + wearRnd() * 38],
+        ],
+        0.9 + wearRnd(),
+        `rgba(13,14,17,${(0.2 + wearRnd() * 0.2).toFixed(3)})`,
+      );
+    }
+  }
+  const edgeDust = ctx.createLinearGradient(0, 0, w, 0);
+  edgeDust.addColorStop(0, 'rgba(108,95,72,0.24)');
+  edgeDust.addColorStop(0.055, 'rgba(108,95,72,0.07)');
+  edgeDust.addColorStop(0.5, 'rgba(108,95,72,0)');
+  edgeDust.addColorStop(0.945, 'rgba(108,95,72,0.07)');
+  edgeDust.addColorStop(1, 'rgba(108,95,72,0.24)');
+  ctx.fillStyle = edgeDust;
+  ctx.fillRect(0, 0, w, h);
+
   // Longitudinal wear streaks (tar lines, polished wheel paths).
   for (let i = 0; i < 150; i++) {
     const x = rnd() * w;
@@ -622,6 +701,60 @@ function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasText
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = ROAD_TEX_ANISOTROPY;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Matching asphalt roughness map: dark/high values mean dry, matte stone;
+ * lower values along the polished wheel tracks give a subtle sunlit sheen.
+ * V repeats every LANE_TILE_LENGTH m, matching the colour map.
+ */
+function createAsphaltRoughnessTexture(style: RoadStyle, width: number): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const seed = STYLE_SEEDS[style] ^ 0x2f6e2b1d;
+  ctx.fillStyle = '#d8d8d8';
+  ctx.fillRect(0, 0, size, size);
+  const mottle = createMottleCanvas(128, seed ^ 0x7b5c1a43);
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.globalAlpha = 0.3;
+  ctx.drawImage(mottle, 0, 0, size, size);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  const layout = laneLayoutOf(style, width);
+  const pxPerMeter = size / width;
+  const toX = (meters: number): number => (meters + width * 0.5) * pxPerMeter;
+  for (const center of layout.laneCenters) {
+    for (const side of [-1, 1]) {
+      const xm = center + side * 0.78;
+      const x0 = toX(xm - 0.36);
+      const x1 = toX(xm + 0.36);
+      const grad = ctx.createLinearGradient(x0, 0, x1, 0);
+      grad.addColorStop(0, 'rgba(95,95,95,0)');
+      grad.addColorStop(0.5, 'rgba(95,95,95,0.42)');
+      grad.addColorStop(1, 'rgba(95,95,95,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x0, 0, x1 - x0, size);
+    }
+  }
+  const rnd = seededRandom(seed ^ 0x19a3c5f1);
+  for (let i = 0; i < 900; i++) {
+    const v = 160 + rnd() * 80;
+    ctx.fillStyle = `rgba(${Math.round(v)},${Math.round(v)},${Math.round(v)},${(0.2 + rnd() * 0.25).toFixed(3)})`;
+    const s = 1 + rnd() * 2.2;
+    fillWrapped(ctx, size, size, rnd() * size, rnd() * size, s, s);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.name = `asphalt-rough-${style}-${width}`;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
@@ -998,6 +1131,7 @@ export class Roads implements RoadBlendQuery {
   private readonly trims: Trim[] = [];
   private readonly asphaltMaterials = new Map<string, THREE.MeshStandardMaterial>();
   private readonly asphaltTextures = new Map<string, THREE.CanvasTexture>();
+  private readonly asphaltRoughness = new Map<string, THREE.CanvasTexture>();
   private readonly gravelTexture: THREE.CanvasTexture;
   private readonly concreteTexture: THREE.CanvasTexture;
   private readonly shoulderMat: THREE.MeshStandardMaterial;
@@ -1055,6 +1189,11 @@ export class Roads implements RoadBlendQuery {
   /** Shared gravel shoulder material for procedural road shoulders. */
   get gravelMaterial(): THREE.MeshStandardMaterial {
     return this.shoulderMat;
+  }
+
+  /** Shared concrete material (curbs, bridge fascias and piers). */
+  get concreteMaterial(): THREE.MeshStandardMaterial {
+    return this.curbMat;
   }
 
   /**
@@ -1288,8 +1427,10 @@ export class Roads implements RoadBlendQuery {
     this.group.clear();
     for (const material of this.asphaltMaterials.values()) material.dispose();
     for (const texture of this.asphaltTextures.values()) texture.dispose();
+    for (const texture of this.asphaltRoughness.values()) texture.dispose();
     this.asphaltMaterials.clear();
     this.asphaltTextures.clear();
+    this.asphaltRoughness.clear();
     this.shoulderMat.dispose();
     this.curbMat.dispose();
     this.gravelTexture.dispose();
@@ -1754,9 +1895,12 @@ export class Roads implements RoadBlendQuery {
     if (material) return material;
     const texture = createAsphaltTexture(style, width);
     this.asphaltTextures.set(key, texture);
+    const roughness = createAsphaltRoughnessTexture(style, width);
+    this.asphaltRoughness.set(key, roughness);
     material = new THREE.MeshStandardMaterial({
       map: texture,
-      roughness: 0.84,
+      roughnessMap: roughness,
+      roughness: 1,
       metalness: 0,
     });
     material.name = `asphalt-${key}`;

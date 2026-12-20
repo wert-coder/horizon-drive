@@ -23,6 +23,7 @@ import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
 import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
+import { SpeedWind } from './fx/speed-wind';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -85,6 +86,7 @@ const carColliders: ColliderWorld = {
 
 const car = new Car(scene, world, roads, carColliders);
 const chase = new ChaseCamera(camera, car, world);
+const wind = new SpeedWind(scene, camera);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, world);
 const audio = new EngineAudio();
@@ -127,6 +129,8 @@ let stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
 let autosaveTimer = 20;
 let fps = 60;
 let titleOrbit = 0;
+let freeCamPos: THREE.Vector3 | null = null;
+let freeCamLook = new THREE.Vector3();
 
 const spawn = findSpawn();
 
@@ -447,6 +451,16 @@ engine.onFrame((dt) => {
     }
   }
 
+  if (freeCamPos) {
+    camera.position.copy(freeCamPos);
+    camera.lookAt(freeCamLook);
+  }
+
+  wind.update(
+    dt,
+    mode === 'playing' ? car.telemetry.speedKph : 0,
+    mode === 'playing' && car.telemetry.boosting,
+  );
   engine.render();
 });
 
@@ -464,6 +478,8 @@ declare global {
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
       endlessRoad(range?: number): number[];
+      freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
+      setObjectVisible(name: string, visible: boolean): number;
     };
   }
 }
@@ -493,6 +509,7 @@ window.__HD__ = {
     hasSave: save.hasSave(),
     sprint: sprint.getState(),
     endless: endless.getState(),
+    wind: wind.getState(),
     fov: +camera.fov.toFixed(1),
     renderScale: +engine.getRenderScale().toFixed(2),
     drawCalls: engine.getRenderInfo().calls,
@@ -536,6 +553,24 @@ window.__HD__ = {
     return endless.getState();
   },
   endlessProgress: () => endless.getProgress(),
+  freeCam: (pos, lookAt) => {
+    if (!pos || !lookAt) {
+      freeCamPos = null;
+      return;
+    }
+    freeCamPos = new THREE.Vector3(pos[0], pos[1], pos[2]);
+    freeCamLook = new THREE.Vector3(lookAt[0], lookAt[1], lookAt[2]);
+  },
+  setObjectVisible: (name, visible) => {
+    let count = 0;
+    scene.traverse((obj) => {
+      if (obj.name === name) {
+        obj.visible = visible;
+        count++;
+      }
+    });
+    return count;
+  },
   endlessRoad: (range = 800) => {
     const out: number[] = [];
     endless.fillMapPolyline(out, range);

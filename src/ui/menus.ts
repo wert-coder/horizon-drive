@@ -116,7 +116,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.4 &middot; ENDLESS HORIZON</span>
+        <span class="hd-title-foot-right">V0.5 &middot; ENDLESS HORIZON</span>
       </div>
     </section>
 

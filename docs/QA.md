@@ -398,6 +398,52 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Live `qa:aaa` | 19/19 checks, 0 console issues |
 
 
+## Wave 7 verification — pass (v0.5.0 living highway)
+
+| Check | Result |
+|---|---|
+| Typecheck / build | pass, 929.8 kB JS / 260.9 kB gzip |
+| `qa:aaa` | 19/19 checks, 0 console issues; static traffic 96/96 GLB, 10 routes, contacts observed, `overlaps: 0` |
+| `qa:endless` | 15/15 checks, 0 console issues |
+| `qa:mobile` | 13/13 checks, 0 console issues |
+| `qa:preview` | 21/21 checks |
+| `qa:smoke` / `qa:sprint` | pass / pass, 0 console issues |
+| `qa:visual` | 18 screenshots, 0 console issues |
+
+### Endless checks (`qa:endless`, v0.5.0)
+
+| Check | Result |
+|---|---|
+| Title offers Endless Highway | visible |
+| Entry pose + fleet | s=0, lateral 1.58, asphalt, 96 cars (48 forward / 48 backward, ~84 visible), 8 chunks, 25 tiles, 1600 rail colliders, 60 lamps, 4 signs |
+| Minimap mode | `.hd-map.is-endless`, `ENDLESS` badge |
+| W accelerates | ~77 km/h, s≈35, 0 damage |
+| Jump to s=6000 | asphalt, 96 cars, ~85 visible, 8 chunks, 25 tiles, 0 queued |
+| NPC overtakes + collisions | lane changes ~14, ≥1 contact, `overlaps: 0` |
+| Elevated bridge | deck lift 13 m at s=1090, 71 piers, 60 lamps, surface asphalt; grounded (0 m) at s=1500 |
+| Chunk recycling | s≈6370 while driving, 8 chunks, 25 tiles, 0 queued, 1600 rails |
+| Speed wind | active at ~74 km/h, opacity 0.26, length 4.4 m, 96 streaks |
+| Guardrail crash | 78 → 0.4 km/h, max lateral 9.54 m, damage 0% → 5%, wind fades to 0 |
+| R reset | speed 0, lateral 1.58, asphalt |
+| Pause entry hidden | 0 visible Endless buttons |
+| Save & Quit → Continue | s 419.5 saved, 420.0 resumed |
+| Restart Drive | static world, 96 cars / 10 routes, `overlaps: 0` |
+| Fresh title entry | s=0 |
+
+### Visual probes (free camera, headless)
+
+- Aerial sweeps at s = 0, 150, 400, 700, 880, 1080, 1260, 1500, 2400,
+  4800: no outer-terrain triangles above the highway, clean transitions at
+  the 330 m strip edge, ramp/deck/underside/piers/lamps/signs all read
+  correctly, terrain valley carved beneath the span.
+- Speed wind: visible streaks at ~100 km/h, denser/longer amber-tinted
+  streaks under boost (~152 km/h); fades out once stopped.
+- NPC contacts: repeated parked-at-s=6000 probes observe the first contact
+  within 9–18 s with 6–17 lane changes and `overlaps = 0`; static fleet
+  shows contacts after ~2 s at spawn with `overlaps = 0`.
+- Long drive probe: 96 cars, 83–85 visible at all samples, 60 fps headless
+  when the host is idle, draw calls ~460–500, no chunk or tile backlog.
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`

@@ -76,24 +76,33 @@ const startOk =
   s.endless.active === true &&
   s.surface === 'asphalt' &&
   Math.abs(s.endless.lateral - 1.58) < 0.15 &&
-  s.endless.cars >= 48 &&
-  s.endless.visibleCars >= 20 &&
+  s.endless.cars === 96 &&
+  s.endless.forwardCars >= 40 &&
+  s.endless.backwardCars >= 40 &&
+  s.endless.visibleCars >= 40 &&
   s.endless.chunks >= 6 &&
   s.endless.tiles >= 20 &&
   s.endless.railColliders > 0 &&
+  s.endless.lamps > 0 &&
+  s.endless.signs > 0 &&
+  s.wind.active === false &&
+  s.wind.opacity === 0 &&
   s.damage === 0;
 check(
-  'Endless Highway enters in the inner lane on asphalt',
+  'Endless Highway enters in the inner lane with a 96-car two-way fleet',
   startOk,
   JSON.stringify({
     world: s.world,
     surface: s.surface,
     lateral: s.endless.lateral,
     cars: s.endless.cars,
+    twoWay: `${s.endless.forwardCars}/${s.endless.backwardCars}`,
     visibleCars: s.endless.visibleCars,
     chunks: s.endless.chunks,
     tiles: s.endless.tiles,
     rails: s.endless.railColliders,
+    lamps: s.endless.lamps,
+    signs: s.endless.signs,
   }),
 );
 const mapOk = await page.evaluate(() => {
@@ -151,6 +160,68 @@ check(
   }),
 );
 
+// NPC-vs-NPC collisions: parked in-lane at 6000 blocks overtaking traffic, so
+// within a few seconds cars must swap lanes, make real contact, resolve it
+// with a brake/yield and never overlap or phase through each other.
+let trafficSeen = null;
+let maxOverlaps = 0;
+let maxContacts = 0;
+let maxChanges = 0;
+for (let t = 0; t < 36; t++) {
+  await sleep(500);
+  trafficSeen = await snap();
+  maxOverlaps = Math.max(maxOverlaps, trafficSeen.endless.overlaps);
+  maxContacts = Math.max(maxContacts, trafficSeen.endless.npcContacts);
+  maxChanges = Math.max(maxChanges, trafficSeen.endless.npcLaneChanges);
+  if (trafficSeen.endless.npcContacts > 0 && trafficSeen.endless.npcLaneChanges > 0) break;
+}
+check(
+  'NPC traffic changes lanes and resolves real NPC-NPC contacts without overlap',
+  trafficSeen.endless.cars === 96 &&
+    maxContacts >= 1 &&
+    maxChanges >= 1 &&
+    maxOverlaps === 0 &&
+    trafficSeen.endless.overlaps === 0,
+  JSON.stringify({
+    contacts: trafficSeen.endless.npcContacts,
+    laneChanges: trafficSeen.endless.npcLaneChanges,
+    maxOverlaps,
+    visibleCars: trafficSeen.endless.visibleCars,
+  }),
+);
+
+// Elevated bridges: a jump onto the deck must put the player 13 m above the
+// grounded centreline with concrete piers underneath, and back to grade past
+// the span. The road stays continuous asphalt throughout.
+await page.evaluate(() => window.__HD__.endlessJump(1090, 1.583));
+await sleep(900);
+const deck = await snap();
+await page.evaluate(() => window.__HD__.endlessJump(1500, 1.583));
+await sleep(700);
+const grade = await snap();
+const bridgeOk =
+  deck.world === 'endless' &&
+  deck.surface === 'asphalt' &&
+  Math.abs(deck.endless.s - 1090) < 3 &&
+  Math.abs(deck.endless.bridgeLift - 13) < 0.2 &&
+  deck.endless.piers >= 24 &&
+  deck.endless.lamps >= 10 &&
+  deck.damage === 0 &&
+  grade.world === 'endless' &&
+  grade.surface === 'asphalt' &&
+  Math.abs(grade.endless.bridgeLift) < 0.05;
+check(
+  'elevated bridge deck carries the highway on piers and returns to grade',
+  bridgeOk,
+  JSON.stringify({
+    deckLift: deck.endless.bridgeLift,
+    piers: deck.endless.piers,
+    lamps: deck.endless.lamps,
+    gradeLift: grade.endless.bridgeLift,
+    surface: deck.surface,
+  }),
+);
+
 // Long stream: keep moving so the chunk/tile pools recycle across a boundary.
 await page.evaluate(() => window.__HD__.endlessJump(6180));
 await sleep(700);
@@ -181,6 +252,21 @@ check(
   }),
 );
 
+// Speed cue: sustained high speed must drive the camera-space wind streaks
+// up to readable opacity/length, then let them fade once the car slows down.
+const windOk =
+  long.speedKph > 55 &&
+  long.wind.active === true &&
+  long.wind.streaks === 96 &&
+  long.wind.opacity >= 0.08 &&
+  long.wind.length >= 2.0 &&
+  Math.abs(long.wind.speedKph - long.speedKph) < 8;
+check(
+  'speed wind streaks build with speed',
+  windOk,
+  JSON.stringify(long.wind),
+);
+
 // Guardrail crash: drive up to speed, then steer hard into an active rail
 // section; the car must lose speed and never tunnel through the rail line.
 await page.evaluate(() => window.__HD__.endlessJump(360));
@@ -207,7 +293,9 @@ const crashOk =
   maxSpeed > 40 &&
   crash.speedKph < 12 &&
   maxLat < 12 &&
-  crash.damage > crashBefore.damage + 0.004;
+  crash.damage > crashBefore.damage + 0.004 &&
+  crash.wind.active === false &&
+  crash.wind.opacity < 0.03;
 check(
   'guardrail crash stops the car without tunneling',
   crashOk,
@@ -216,6 +304,7 @@ check(
     endSpeed: crash.speedKph.toFixed(1),
     maxLat: maxLat.toFixed(2),
     damage: `${(crashBefore.damage * 100).toFixed(0)}% → ${(crash.damage * 100).toFixed(0)}%`,
+    wind: crash.wind.opacity,
   }),
 );
 
@@ -276,10 +365,11 @@ const backOk =
   back.mode === 'playing' &&
   back.world === 'static' &&
   back.endless.active === false &&
-  back.traffic.cars >= 60 &&
+  back.traffic.cars === 96 &&
   back.traffic.glb === back.traffic.cars &&
   back.traffic.visible > 0 &&
   back.traffic.routes >= 8 &&
+  back.traffic.overlaps === 0 &&
   back.sprint.gateCount === 10;
 check(
   'Restart Drive returns to the populated static world',

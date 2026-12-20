@@ -134,10 +134,11 @@ await page
 s = await snap();
 check(
   'two-way traffic fleet active',
-  s.traffic.cars >= 60 &&
+  s.traffic.cars === 96 &&
     s.traffic.glb === s.traffic.cars &&
     s.traffic.visible > 0 &&
-    s.traffic.routes >= 8,
+    s.traffic.routes >= 8 &&
+    s.traffic.overlaps === 0,
   JSON.stringify(s.traffic),
 );
 const roads = await page.evaluate(() =>

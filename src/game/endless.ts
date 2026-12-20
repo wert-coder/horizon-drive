@@ -62,7 +62,7 @@ const ROAD_SMOOTH = 0.045;
 /** Arc window that can contain the nearest road point for the car / camera. */
 const ROAD_QUERY_METERS = 170;
 
-const TRAFFIC_CARS = 72;
+const TRAFFIC_CARS = 96;
 const TRAFFIC_BEHIND = 720;
 const TRAFFIC_AHEAD = 980;
 const TRAFFIC_SPAN = TRAFFIC_BEHIND + TRAFFIC_AHEAD;
@@ -82,10 +82,42 @@ const TRAFFIC_CLEAR_BEHIND = 95;
 const TRAFFIC_CLEAR_AHEAD = 25;
 const TRAFFIC_BUMP_RADIUS = 2.9;
 const TRAFFIC_BUMP_TIME = 1.1;
+/** NPC-NPC collision envelope along the centreline / across lanes. */
+const NPC_CONTACT_LENGTH = 4.5;
+const NPC_CONTACT_WIDTH = 2.04;
+const NPC_RESOLVE_ITERATIONS = 3;
 
 const COLLIDER_SPACING = 2.4;
 const COLLIDER_RADIUS = 1.4;
 const RAIL_POST_SPACING = 12;
+
+/* Elevated bridge sections: smooth ramps up to a concrete viaduct deck.
+ * Every value is a pure function of arc length so streaming / saving / QA
+ * jumps rebuild identical bridges anywhere. */
+const BRIDGE_PERIOD = 1600;
+const BRIDGE_PHASE = 760;
+const BRIDGE_RAMP = 210;
+const BRIDGE_DECK = 260;
+const BRIDGE_SPAN = BRIDGE_RAMP * 2 + BRIDGE_DECK;
+const BRIDGE_HEIGHT = 13;
+const BRIDGE_DEPTH = 1.75;
+const BRIDGE_HALF_SPAN = ROAD_HALF + 2.35;
+const BRIDGE_DIP = 4.6;
+const PIER_SPACING = 34;
+const PIER_CAPACITY = 36;
+
+/* Roadside dressing: lamp masts + highway signs (instanced, deterministic). */
+const LAMP_SPACING = 64;
+const LAMP_CAPACITY = 12;
+const SIGN_SPACING = 280;
+const SIGN_CAPACITY = 3;
+
+/* Gentle NPC lane changes so two-way traffic overtakes naturally. */
+const LANE_CHANGE_RATE = 2.6;
+const LANE_LOOK_AHEAD = 58;
+const LANE_CLEAR_BEHIND = 6;
+const LANE_CLEAR_AHEAD = 15;
+const LANE_PLAYER_CLEAR = 55;
 
 const MAX_SAVE_S = 10_000_000;
 const WORLD_SIZE = 40_000_000;
@@ -94,8 +126,8 @@ const WORLD_SIZE = 40_000_000;
 const SAMPLE_BEHIND = Math.max(STRIP_BEHIND + 240, TRAFFIC_BEHIND + 180);
 const SAMPLE_AHEAD = Math.max(STRIP_AHEAD + 360, TRAFFIC_AHEAD + 180);
 
-/** Outer tile carve: only cells near the player need the (costly) road scan. */
-const CARVE_REACH = 1000;
+/** Outer tile carve: every tile in the ring conforms under the road strip. */
+const CARVE_REACH = 2600;
 const TILE_CARVE_RANGE = 896;
 const TILE_HINT_SPAN = Math.ceil((TILE_SIZE * 0.71 + STRIP_HALF + 80) / STEP);
 
@@ -181,6 +213,24 @@ function roadCurvature(s: number): number {
   );
 }
 
+/** Signed bridge lift (meters above the grounded centreline) at arc length s. */
+function bridgeLift(s: number): number {
+  const d = (((s - BRIDGE_PHASE) % BRIDGE_PERIOD) + BRIDGE_PERIOD) % BRIDGE_PERIOD;
+  if (d >= BRIDGE_SPAN) return 0;
+  if (d < BRIDGE_RAMP) return BRIDGE_HEIGHT * smoothstep(0, BRIDGE_RAMP, d);
+  if (d < BRIDGE_RAMP + BRIDGE_DECK) return BRIDGE_HEIGHT;
+  return BRIDGE_HEIGHT * (1 - smoothstep(BRIDGE_RAMP + BRIDGE_DECK, BRIDGE_SPAN, d));
+}
+
+/** Valley pressed into the terrain strip beneath a bridge deck. */
+function bridgeDip(s: number, lateral: number): number {
+  const lift = bridgeLift(s);
+  if (lift <= 0.1) return 0;
+  const depth = BRIDGE_DIP * smoothstep(0, 5.5, lift);
+  const fade = 1 - smoothstep(26, 92, lateral);
+  return depth * fade;
+}
+
 // ------------------------------------------------------------------- palette
 
 const GRASS_DARK = new THREE.Color(0x33512a);
@@ -250,6 +300,11 @@ interface StripSlot {
   shoulder: THREE.Mesh;
   rail: THREE.Mesh;
   posts: THREE.InstancedMesh;
+  bridge: THREE.Mesh;
+  piers: THREE.InstancedMesh;
+  lampPosts: THREE.InstancedMesh;
+  lampHeads: THREE.InstancedMesh;
+  signs: THREE.InstancedMesh;
   trees: THREE.InstancedMesh;
   bushes: THREE.InstancedMesh;
   railColliders: Collider[];
@@ -278,6 +333,9 @@ interface EndlessCar {
   wheels: THREE.Mesh[];
   s: number;
   lane: number;
+  laneSlot: number;
+  laneTarget: number;
+  laneCooldown: number;
   dir: 1 | -1;
   cruise: number;
   speed: number;
@@ -314,9 +372,20 @@ export interface EndlessState {
   tiles: number;
   queuedTiles: number;
   cars: number;
+  forwardCars: number;
+  backwardCars: number;
   glbCars: number;
   visibleCars: number;
+  npcContacts: number;
+  npcLaneChanges: number;
+  overlaps: number;
   railColliders: number;
+  /** Signed bridge lift at the player (m above grounded centreline). */
+  bridgeLift: number;
+  /** Visible bridge infrastructure counts (QA / perf readback). */
+  piers: number;
+  lamps: number;
+  signs: number;
 }
 
 // --------------------------------------------------------------------- class
@@ -341,6 +410,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private readonly treeGeo: THREE.BufferGeometry;
   private readonly bushGeo: THREE.BufferGeometry;
   private readonly postGeo: THREE.BoxGeometry;
+  private readonly bridgeMat: THREE.MeshStandardMaterial;
+  private readonly fixtureMat: THREE.MeshStandardMaterial;
+  private readonly lampGlowMat: THREE.MeshStandardMaterial;
+  private readonly unitBoxGeo: THREE.BoxGeometry;
+  private readonly lampPostGeo: THREE.BufferGeometry;
+  private readonly lampHeadGeo: THREE.BoxGeometry;
+  private readonly signGeo: THREE.BufferGeometry;
 
   private samples: CenterSample[] = [];
   private firstIndex = 0;
@@ -374,6 +450,10 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private trafficReady = false;
   private modelsRequested = false;
   private randState = 0x51ed270b;
+  /** NPC-NPC contacts resolved since start (QA/perf readback). */
+  private npcContacts = 0;
+  /** NPC overtaking lane changes signalled since start (QA readback). */
+  private npcLaneChanges = 0;
 
   private readonly trafficStaticMat: THREE.MeshStandardMaterial;
   private readonly trafficHeadMat: THREE.MeshStandardMaterial;
@@ -432,6 +512,31 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.treeGeo = buildTreeGeometry();
     this.bushGeo = buildBushGeometry();
     this.postGeo = new THREE.BoxGeometry(0.12, 0.74, 0.12);
+
+    this.bridgeMat = roads.concreteMaterial.clone();
+    this.bridgeMat.name = 'endless-bridge';
+    this.bridgeMat.side = THREE.DoubleSide;
+    this.bridgeMat.color.setHex(0xcfccc2);
+    this.bridgeMat.roughness = 0.89;
+    this.fixtureMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.5,
+      metalness: 0.3,
+    });
+    this.fixtureMat.name = 'endless-roadside';
+    this.lampGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xfff3d6,
+      emissive: 0xffd79a,
+      emissiveIntensity: 0.9,
+      roughness: 0.32,
+      metalness: 0,
+    });
+    this.lampGlowMat.name = 'endless-lamp-glow';
+    this.unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.lampPostGeo = buildLampPostGeometry();
+    this.lampHeadGeo = new THREE.BoxGeometry(0.62, 0.16, 0.34);
+    this.lampHeadGeo.translate(1.46, 8.98, 0);
+    this.signGeo = buildSignGeometry();
 
     this.trafficStaticMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -505,6 +610,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const startX = smp.x;
     const startY = smp.y;
     const startZ = smp.z;
+    const startLift = bridgeLift(startS);
     const startTx = smp.tx;
     const startTz = smp.tz;
     const startRx = smp.rx;
@@ -519,7 +625,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return {
       position: new THREE.Vector3(
         startX + startRx * lat,
-        startY + ROAD_LIFT,
+        startY + startLift + ROAD_LIFT,
         startZ + startRz * lat,
       ),
       yaw: Math.atan2(startTx, startTz),
@@ -545,7 +651,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return {
       position: new THREE.Vector3(
         smp.x + smp.rx * lat,
-        smp.y + ROAD_LIFT,
+        smp.y + bridgeLift(this.playerS) + ROAD_LIFT,
         smp.z + smp.rz * lat,
       ),
       yaw: Math.atan2(smp.tx, smp.tz),
@@ -602,7 +708,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return {
       position: new THREE.Vector3(
         x + rx * this.playerLat,
-        y + ROAD_LIFT,
+        y + bridgeLift(this.playerS) + ROAD_LIFT,
         z + rz * this.playerLat,
       ),
       yaw: Math.atan2(tx, tz),
@@ -652,14 +758,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   heightAt(x: number, z: number): number {
     this.nearestRoad(x, z, ROAD_QUERY_METERS);
     const d = this.nrDist;
-    if (d <= ROAD_HALF) return this.nrY + ROAD_LIFT;
+    /* Deck lift only applies over the bridge carriageway itself; terrain
+       beneath the viaduct drops away so the span reads as truly elevated. */
+    const lift = d <= SHOULDER_OUTER ? bridgeLift(this.nrS) : 0;
+    if (d <= ROAD_HALF) return this.nrY + lift + ROAD_LIFT;
     if (d <= ROAD_HALF + 0.6) {
       return (
         this.nrY +
+        lift +
         lerp(ROAD_LIFT, SHOULDER_LIFT, smoothstep(ROAD_HALF, ROAD_HALF + 0.6, d))
       );
     }
-    if (d <= SHOULDER_OUTER) return this.nrY + SHOULDER_LIFT;
+    if (d <= SHOULDER_OUTER) return this.nrY + lift + SHOULDER_LIFT;
     if (d <= FLAT_DIST) {
       const t = smoothstep(SHOULDER_OUTER, SHOULDER_OUTER + 1.2, d);
       if (d <= SHOULDER_OUTER + 1.2) {
@@ -1016,6 +1126,62 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       posts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       group.add(posts);
 
+      const bridgeGeo = new THREE.BufferGeometry();
+      const bPos = new Float32Array(roadRows * 6 * 3);
+      const bUv = new Float32Array(roadRows * 6 * 2);
+      const bIdx: number[] = [];
+      for (let i = 0; i < roadRows - 1; i++) {
+        for (let face = 0; face < 3; face++) {
+          const a = i * 6 + face * 2;
+          const b = a + 1;
+          const c = a + 6;
+          const d = c + 1;
+          bIdx.push(a, c, b, b, c, d);
+        }
+      }
+      bridgeGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+      bridgeGeo.setAttribute('uv', new THREE.BufferAttribute(bUv, 2));
+      bridgeGeo.setIndex(bIdx);
+      const bridge = new THREE.Mesh(bridgeGeo, this.bridgeMat);
+      bridge.name = 'endless-bridge';
+      bridge.castShadow = false;
+      bridge.receiveShadow = true;
+      bridge.matrixAutoUpdate = false;
+      bridge.updateMatrix();
+      group.add(bridge);
+
+      const piers = new THREE.InstancedMesh(this.unitBoxGeo, this.bridgeMat, PIER_CAPACITY);
+      piers.name = 'endless-bridge-piers';
+      piers.castShadow = true;
+      piers.receiveShadow = true;
+      piers.frustumCulled = false;
+      piers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(piers);
+
+      const lampPosts = new THREE.InstancedMesh(this.lampPostGeo, this.fixtureMat, LAMP_CAPACITY);
+      lampPosts.name = 'endless-lamp-posts';
+      lampPosts.castShadow = true;
+      lampPosts.receiveShadow = false;
+      lampPosts.frustumCulled = false;
+      lampPosts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(lampPosts);
+
+      const lampHeads = new THREE.InstancedMesh(this.lampHeadGeo, this.lampGlowMat, LAMP_CAPACITY);
+      lampHeads.name = 'endless-lamp-heads';
+      lampHeads.castShadow = false;
+      lampHeads.receiveShadow = false;
+      lampHeads.frustumCulled = false;
+      lampHeads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(lampHeads);
+
+      const signs = new THREE.InstancedMesh(this.signGeo, this.fixtureMat, SIGN_CAPACITY);
+      signs.name = 'endless-signs';
+      signs.castShadow = true;
+      signs.receiveShadow = false;
+      signs.frustumCulled = false;
+      signs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      group.add(signs);
+
       const trees = new THREE.InstancedMesh(this.treeGeo, this.treeMat, treesCap);
       trees.name = 'endless-trees';
       trees.castShadow = true;
@@ -1038,8 +1204,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         terrain,
         road,
         shoulder,
-        rail,
+        rail: rail,
         posts,
+        bridge,
+        piers,
+        lampPosts,
+        lampHeads,
+        signs,
         trees,
         bushes,
         railColliders: [],
@@ -1137,7 +1308,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
-      const y = smp.y + ROAD_LIFT;
+      const y = smp.y + bridgeLift(s) + ROAD_LIFT;
       rPos.setXYZ(i * 2, smp.x - smp.rx * ROAD_HALF, y, smp.z - smp.rz * ROAD_HALF);
       rPos.setXYZ(i * 2 + 1, smp.x + smp.rx * ROAD_HALF, y, smp.z + smp.rz * ROAD_HALF);
       const v = s / 12;
@@ -1157,7 +1328,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
-      const y = smp.y + SHOULDER_LIFT;
+      const y = smp.y + bridgeLift(s) + SHOULDER_LIFT;
       for (let k = 0; k < 4; k++) {
         const lat = offs[k];
         const idx = i * 4 + k;
@@ -1189,6 +1360,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       for (let i = 0; i < roadRows; i++) {
         const s = startS + i * STEP;
         this.sampleAt(s, smp);
+        const lift = bridgeLift(s);
         for (let k = 0; k < 4; k++) {
           const side = k < 2 ? -1 : 1;
           const top = k % 2 === 1;
@@ -1197,7 +1369,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           railPos.setXYZ(
             idx,
             smp.x + smp.rx * lat,
-            smp.y + (top ? 0.84 : 0.46),
+            smp.y + lift + (top ? 0.84 : 0.46),
             smp.z + smp.rz * lat,
           );
         }
@@ -1219,7 +1391,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           const z = smp.z + smp.rz * lat;
           this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
           this.matrixScratch.compose(
-            this.posScratch.set(x, smp.y + 0.37, z),
+            this.posScratch.set(x, smp.y + bridgeLift(s) + 0.37, z),
             this.quatScratch,
             this.scaleScratch.set(1, 1, 1),
           );
@@ -1238,7 +1410,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           const z = smp.z + smp.rz * lat;
           slot.railColliders.push({
             x,
-            y: smp.y,
+            y: smp.y + bridgeLift(s),
             z,
             radius: COLLIDER_RADIUS,
             height: 1.05,
@@ -1252,6 +1424,137 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         }
       }
     }
+
+    // --- bridge deck: concrete fascia + underside --------------------------
+    // Buried beneath the verge when grounded; rises smoothly with the ramps
+    // into a thick concrete box girder under the elevated pavement.
+    const bridgeGeo = slot.bridge.geometry;
+    const bPos = bridgeGeo.getAttribute('position') as THREE.BufferAttribute;
+    const bUv = bridgeGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < roadRows; i++) {
+      const s = startS + i * STEP;
+      this.sampleAt(s, smp);
+      const lift = bridgeLift(s);
+      const emerge = smoothstep(0, 0.6, lift);
+      const topY = smp.y + lift + 0.02 - (1 - emerge) * 1.1;
+      const botY = topY - BRIDGE_DEPTH;
+      const base = i * 6;
+      const write = (off: number, lat: number, y: number): void => {
+        bPos.setXYZ(off, smp.x + smp.rx * lat, y, smp.z + smp.rz * lat);
+        bUv.setXY(off, lat / 4, s / 6);
+      };
+      write(base, -BRIDGE_HALF_SPAN, topY);
+      write(base + 1, -BRIDGE_HALF_SPAN, botY);
+      write(base + 2, -BRIDGE_HALF_SPAN, botY);
+      write(base + 3, BRIDGE_HALF_SPAN, botY);
+      write(base + 4, BRIDGE_HALF_SPAN, botY);
+      write(base + 5, BRIDGE_HALF_SPAN, topY);
+    }
+    bPos.needsUpdate = true;
+    bUv.needsUpdate = true;
+    bridgeGeo.computeVertexNormals();
+    bridgeGeo.computeBoundingSphere();
+
+    // --- bridge piers: twin columns + cap beam every 34 m ----------------
+    let pierCount = 0;
+    const pierFirst =
+      Math.ceil((startS - 20) / PIER_SPACING) * PIER_SPACING + 20;
+    for (
+      let s = pierFirst;
+      s < startS + CHUNK_LEN - 2 && pierCount <= PIER_CAPACITY - 3;
+      s += PIER_SPACING
+    ) {
+      if (s < startS) continue;
+      const lift = bridgeLift(s);
+      if (lift < 0.9) continue;
+      this.sampleAt(s, smp);
+      const topY = smp.y + lift + 0.02;
+      const botY = topY - BRIDGE_DEPTH;
+      const capH = 1.0;
+      this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
+      this.matrixScratch.compose(
+        this.posScratch.set(smp.x, botY - capH * 0.5, smp.z),
+        this.quatScratch,
+        this.scaleScratch.set(14.4, capH, 2.1),
+      );
+      slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
+      for (const side of [-1, 1]) {
+        const lat = side * 5.4;
+        const cx = smp.x + smp.rx * lat;
+        const cz = smp.z + smp.rz * lat;
+        const groundY = this.stripHeight(smp, lat, cx, cz);
+        const topCol = botY - capH;
+        const height = topCol - groundY;
+        if (height < 0.6) continue;
+        this.matrixScratch.compose(
+          this.posScratch.set(cx, groundY + height * 0.5, cz),
+          this.quatScratch,
+          this.scaleScratch.set(1.7, height, 1.9),
+        );
+        slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
+      }
+    }
+    slot.piers.count = pierCount;
+    slot.piers.instanceMatrix.needsUpdate = true;
+
+    // --- lamp masts along both verges -------------------------------------
+    let lampCount = 0;
+    for (const side of [-1, 1]) {
+      const offset = side > 0 ? 22 : 54;
+      let s = Math.ceil((startS - offset) / LAMP_SPACING) * LAMP_SPACING + offset;
+      if (s < startS) s += LAMP_SPACING;
+      for (; s < startS + CHUNK_LEN && lampCount < LAMP_CAPACITY; s += LAMP_SPACING) {
+        this.sampleAt(s, smp);
+        const lift = bridgeLift(s);
+        const onBridge = lift > 0.45;
+        const lat = side * (SHOULDER_OUTER + (onBridge ? 0.45 : 2.6));
+        const x = smp.x + smp.rx * lat;
+        const z = smp.z + smp.rz * lat;
+        const baseY = onBridge
+          ? smp.y + lift + SHOULDER_LIFT
+          : this.stripHeight(smp, lat, x, z);
+        const yaw = smp.heading + (side > 0 ? Math.PI : 0);
+        this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+        this.matrixScratch.compose(
+          this.posScratch.set(x, baseY, z),
+          this.quatScratch,
+          this.scaleScratch.set(1, 1, 1),
+        );
+        slot.lampPosts.setMatrixAt(lampCount, this.matrixScratch);
+        slot.lampHeads.setMatrixAt(lampCount, this.matrixScratch);
+        lampCount++;
+      }
+    }
+    slot.lampPosts.count = lampCount;
+    slot.lampHeads.count = lampCount;
+    slot.lampPosts.instanceMatrix.needsUpdate = true;
+    slot.lampHeads.instanceMatrix.needsUpdate = true;
+
+    // --- highway signs (green boards on twin posts) -----------------------
+    let signCount = 0;
+    const signFirst = Math.ceil((startS - 40) / SIGN_SPACING) * SIGN_SPACING + 40;
+    for (let s = signFirst; s < startS + CHUNK_LEN && signCount < SIGN_CAPACITY; s += SIGN_SPACING) {
+      if (s < startS || bridgeLift(s) > 0.05) continue;
+      const ordinal = Math.round((s - 40) / SIGN_SPACING);
+      const side = ordinal % 2 === 0 ? -1 : 1;
+      this.sampleAt(s, smp);
+      const lat = side * (SHOULDER_OUTER + 3.1);
+      const x = smp.x + smp.rx * lat;
+      const z = smp.z + smp.rz * lat;
+      const groundY = this.stripHeight(smp, lat, x, z);
+      this.quatScratch.setFromAxisAngle(
+        this.pointScratch.set(0, 1, 0),
+        smp.heading + (side > 0 ? Math.PI : 0),
+      );
+      this.matrixScratch.compose(
+        this.posScratch.set(x, groundY, z),
+        this.quatScratch,
+        this.scaleScratch.set(1, 1, 1),
+      );
+      slot.signs.setMatrixAt(signCount++, this.matrixScratch);
+    }
+    slot.signs.count = signCount;
+    slot.signs.instanceMatrix.needsUpdate = true;
 
     // --- trees -------------------------------------------------------------
     const treeCount = this.placeInstances(
@@ -1284,6 +1587,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const base = landHeight(x, z);
     const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
     let h = base + (smp.y - base) * w;
+    h -= bridgeDip(smp.s, d);
     if (d <= ROAD_HALF + 0.9) {
       h -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
     }
@@ -1515,8 +1819,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   /**
-   * Lower the coarse outer terrain under the high-resolution road strip so it
-   * never pokes through the verge. Fades to zero at the strip edge.
+   * Sink the coarse outer terrain beneath the detailed road strip so it never
+   * pokes through fills, hillside cuts, bridge dips or bridge decks. The
+   * outer surface is conformed to the strip's actual ground profile plus a
+   * safety margin, fading to zero at the strip edge; without this, the coarse
+   * 20 m tile grid reads as ghost ground floating through the corridor.
    */
   private carveAt(
     x: number,
@@ -1529,8 +1836,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const dz = z - pz;
     if (dx * dx + dz * dz > CARVE_REACH * CARVE_REACH) return 0;
     this.nearestRoad(x, z, TILE_HINT_SPAN * STEP, hintS);
-    if (this.nrDist > STRIP_HALF) return 0;
-    return 4 * (1 - smoothstep(STRIP_HALF - 70, STRIP_HALF - 6, this.nrDist));
+    const d = this.nrDist;
+    if (d > STRIP_HALF) return 0;
+    const base = landHeight(x, z);
+    const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
+    let stripGround = base + (this.nrY - base) * w;
+    stripGround -= bridgeDip(this.nrS, d);
+    if (d <= ROAD_HALF + 0.9) {
+      stripGround -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
+    }
+    const need = Math.max(0, base - stripGround) + 18;
+    const fade = 1 - smoothstep(STRIP_HALF - 64, STRIP_HALF, d);
+    return need * fade;
   }
 
   // ------------------------------------------------------------- horizon ring
@@ -1598,12 +1915,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       this.trafficReady = true;
     }
     const span = TRAFFIC_SPAN;
+    this.npcContacts = 0;
+    this.npcLaneChanges = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
-      const lane = LANES[(i >> 1) % LANES.length] * dir;
+      const slot = (i >> 1) % LANES.length;
+      const lane = LANES[slot] * dir;
       car.dir = dir;
+      car.laneSlot = slot;
       car.lane = lane;
+      car.laneTarget = lane;
+      car.laneCooldown = 0.8 + this.rand() * 4.5;
       car.s =
         this.playerS - TRAFFIC_BEHIND + (i / this.cars.length) * span + (this.rand() - 0.5) * 10;
       car.cruise = dir > 0 ? lerp(28, 39, this.rand()) : lerp(26, 37, this.rand());
@@ -1634,12 +1957,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private clearPlayerLane(): void {
     const n = this.cars.length;
     if (n === 0) return;
-    const shift = ((TRAFFIC_SPAN * 6) / n) * 0.6;
     for (const car of this.cars) {
-      if (Math.abs(car.lane - this.playerLat) <= 2.6) {
+      if (
+        Math.abs(car.lane - this.playerLat) <= 2.6 ||
+        Math.abs(car.laneTarget - this.playerLat) <= 2.6
+      ) {
         const ahead = (car.s - this.playerS) * car.dir;
-        if (ahead >= -TRAFFIC_CLEAR_BEHIND && ahead <= TRAFFIC_CLEAR_AHEAD) {
-          car.s -= car.dir * shift;
+        if (ahead > -TRAFFIC_CLEAR_BEHIND && ahead < TRAFFIC_CLEAR_AHEAD) {
+          /* Push cars ahead forward and cars behind backward — never through
+             the player — so the clear window stays populated but safe. */
+          if (ahead >= 0) {
+            car.s = this.playerS + car.dir * (TRAFFIC_CLEAR_AHEAD + 8);
+          } else {
+            car.s = this.playerS - car.dir * (TRAFFIC_CLEAR_BEHIND + 10);
+          }
         }
       }
       this.placeCar(car);
@@ -1685,6 +2016,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         wheels,
         s: 0,
         lane: 0,
+        laneSlot: 0,
+        laneTarget: 0,
+        laneCooldown: 0,
         dir: 1,
         cruise: 30,
         speed: 30,
@@ -1861,6 +2195,75 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         car.speed = car.cruise;
       }
 
+      /* Overtaking: if blocked ahead, signal into a clear adjacent lane when
+         one has a safe gap. Lane changes keep both directions reading as
+         populated two-way traffic and feed real merge scenarios to the
+         pairwise collision resolver below. */
+      if (car.bump <= 0) {
+        car.laneCooldown -= step;
+        if (car.laneCooldown <= 0) {
+          let blocked = false;
+          for (let j = 0; j < this.cars.length; j++) {
+            if (j === i) continue;
+            const other = this.cars[j];
+            if (other.dir !== car.dir) continue;
+            const ahead = (other.s - car.s) * car.dir;
+            if (ahead <= 0 || ahead > LANE_LOOK_AHEAD) continue;
+            if (Math.abs(other.lane - car.lane) > 2.3) continue;
+            if (ahead < 24 || other.speed < car.cruise - 1.2) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) {
+            const first = ((car.index + ((this.rand() * 2) | 0)) & 1) === 0 ? -1 : 1;
+            let changed = false;
+            for (let k = 0; k < 2; k++) {
+              const slot = car.laneSlot + (k === 0 ? first : -first);
+              if (slot < 0 || slot >= LANES.length) continue;
+              const target = LANES[slot] * car.dir;
+              let clear = true;
+              if (
+                Math.abs(this.playerS - car.s) < LANE_PLAYER_CLEAR &&
+                Math.abs(this.playerLat - target) < 3.1
+              ) {
+                continue;
+              }
+              for (let j = 0; j < this.cars.length; j++) {
+                if (j === i) continue;
+                const other = this.cars[j];
+                if (other.dir !== car.dir) continue;
+                const ahead = (other.s - car.s) * car.dir;
+                if (ahead < -LANE_CLEAR_BEHIND || ahead > LANE_CLEAR_AHEAD) continue;
+                /* Cars directly alongside sit in the blind spot: the merge is
+                   allowed, and the hard collision resolver below turns it into
+                   a real sideswipe contact, brake and yield instead of a
+                   ghost pass-through. */
+                if (ahead >= -5.5 && ahead <= 5.5) continue;
+                if (Math.abs(other.lane - target) < 2.45) {
+                  clear = false;
+                  break;
+                }
+              }
+              if (!clear) continue;
+              car.laneSlot = slot;
+              car.laneTarget = target;
+              car.laneCooldown = 3 + this.rand() * 3.2;
+              this.npcLaneChanges++;
+              changed = true;
+              break;
+            }
+            if (!changed) car.laneCooldown = 0.85;
+          } else {
+            car.laneCooldown = 1.1 + this.rand() * 1.9;
+          }
+        }
+      }
+      const laneRate = LANE_CHANGE_RATE * step;
+      const laneDelta = car.laneTarget - car.lane;
+      if (Math.abs(laneDelta) <= laneRate) car.lane = car.laneTarget;
+      else car.lane += laneRate * Math.sign(laneDelta);
+
       this.placeCar(car);
 
       const dx = car.group.position.x - px;
@@ -1908,18 +2311,85 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         }
       }
     }
+
+    this.resolveTrafficCollisions();
+  }
+
+  /**
+   * Hard NPC-NPC separation on the endless road. Same-direction cars are
+   * separated along the centreline, with the rear car yielding and matching
+   * the leader's speed. Opposing directions occupy mirrored lanes, but a
+   * lane overlap is still pushed apart and braked rather than ignored.
+   * Allocation-free, run after the per-car update so the streamed world and
+   * colliders always agree with the visible car positions.
+   */
+  private resolveTrafficCollisions(): void {
+    const n = this.cars.length;
+    if (n < 2) return;
+    const halfF = NPC_CONTACT_LENGTH * 0.5;
+    const halfW = NPC_CONTACT_WIDTH * 0.5;
+    for (let iter = 0; iter < NPC_RESOLVE_ITERATIONS; iter++) {
+      let moved = false;
+      for (let i = 0; i < n; i++) {
+        const a = this.cars[i];
+        if (!a.group.visible) continue;
+        for (let j = i + 1; j < n; j++) {
+          const b = this.cars[j];
+          if (!b.group.visible) continue;
+          const laneGap = Math.abs(b.lane - a.lane);
+          if (laneGap >= halfW * 2) continue;
+          const ds = (b.s - a.s) * a.dir;
+          if (Math.abs(ds) >= halfF * 2) continue;
+          if (a.dir === b.dir) {
+            const overlap = halfF * 2 - Math.abs(ds);
+            const ahead = ds > 0 ? b : a;
+            const behind = ds > 0 ? a : b;
+            behind.s -= behind.dir * overlap * 0.55;
+            ahead.s += ahead.dir * overlap * 0.45;
+            if (behind.speed > ahead.speed) behind.speed = ahead.speed;
+            behind.bump = Math.max(behind.bump, 0.45);
+            ahead.bump = Math.max(ahead.bump, 0.2);
+            this.npcContacts++;
+            moved = true;
+          } else {
+            /* Mirrored lanes should keep these apart; if a recycled car
+               lands across the centreline, brake both and push lanes apart
+               (within the carriageway) instead of phasing through. */
+            const side = b.lane >= a.lane ? 1 : -1;
+            a.lane = clamp(a.lane - side * 0.35, -ROAD_HALF + 1.1, ROAD_HALF - 1.1);
+            b.lane = clamp(b.lane + side * 0.35, -ROAD_HALF + 1.1, ROAD_HALF - 1.1);
+            a.speed = Math.min(a.speed, 4);
+            b.speed = Math.min(b.speed, 4);
+            a.bump = Math.max(a.bump, 0.5);
+            b.bump = Math.max(b.bump, 0.5);
+            this.npcContacts++;
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+      for (let i = 0; i < n; i++) {
+        const car = this.cars[i];
+        if (car.group.visible) this.placeCar(car);
+      }
+    }
   }
 
   private placeCar(car: EndlessCar): void {
     const smp = this.sampleAt(car.s, this.sampleOut);
+    const lift = bridgeLift(car.s);
     const x = smp.x + smp.rx * car.lane;
     const z = smp.z + smp.rz * car.lane;
-    const y = smp.y + ROAD_LIFT;
+    const y = smp.y + lift + ROAD_LIFT;
     car.group.position.set(x, y, z);
     const yaw = Math.atan2(smp.tx * car.dir, smp.tz * car.dir);
-    const ahead = this.sampleAt(car.s + car.dir * 1.5, this.neighborAhead);
-    const behind = this.sampleAt(car.s - car.dir * 1.5, this.neighborBehind);
-    const pitch = clamp(Math.atan2(behind.y - ahead.y, 3) * 0.65, -0.2, 0.2);
+    const aheadS = car.s + car.dir * 1.5;
+    const behindS = car.s - car.dir * 1.5;
+    const ahead = this.sampleAt(aheadS, this.neighborAhead);
+    const behind = this.sampleAt(behindS, this.neighborBehind);
+    const aheadY = ahead.y + bridgeLift(aheadS);
+    const behindY = behind.y + bridgeLift(behindS);
+    const pitch = clamp(Math.atan2(behindY - aheadY, 3) * 0.65, -0.2, 0.2);
     car.group.rotation.set(pitch, yaw, 0, 'YXZ');
     const col = car.collider;
     col.x = x;
@@ -1997,16 +2467,37 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   getState(): EndlessState {
     let glb = 0;
     let visible = 0;
+    let forwardCars = 0;
+    let backwardCars = 0;
     let railColliders = 0;
+    let piers = 0;
+    let lamps = 0;
+    let signs = 0;
     for (const car of this.cars) {
       if (car.visual) glb++;
       if (car.group.visible) visible++;
+      if (car.dir > 0) forwardCars++;
+      else backwardCars++;
     }
     let chunks = 0;
     for (const slot of this.stripSlots) {
       if (slot.group.visible) {
         chunks++;
         railColliders += slot.railColliders.length;
+        piers += slot.piers.count;
+        lamps += slot.lampPosts.count;
+        signs += slot.signs.count;
+      }
+    }
+    let overlaps = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const a = this.cars[i];
+      if (!a.group.visible) continue;
+      for (let j = i + 1; j < this.cars.length; j++) {
+        const b = this.cars[j];
+        if (!b.group.visible || a.dir !== b.dir) continue;
+        if (Math.abs(b.lane - a.lane) >= NPC_CONTACT_WIDTH) continue;
+        if (Math.abs((b.s - a.s) * a.dir) < NPC_CONTACT_LENGTH) overlaps++;
       }
     }
     return {
@@ -2019,9 +2510,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       tiles: this.tiles.size,
       queuedTiles: this.tileQueue.length,
       cars: this.cars.length,
+      forwardCars,
+      backwardCars,
       glbCars: glb,
       visibleCars: visible,
+      npcContacts: this.npcContacts,
+      npcLaneChanges: this.npcLaneChanges,
+      overlaps,
       railColliders,
+      bridgeLift: Math.round(bridgeLift(this.playerS) * 100) / 100,
+      piers,
+      lamps,
+      signs,
     };
   }
 
@@ -2096,6 +2596,48 @@ function buildBushGeometry(): THREE.BufferGeometry {
   bush.scale(1.1, 0.85, 1.1);
   bush.translate(1.4, 0.46, 0.3);
   return mergeGeometries([rock, bush]);
+}
+
+function buildLampPostGeometry(): THREE.BufferGeometry {
+  const base = colorGeo(new THREE.BoxGeometry(0.46, 0.5, 0.46), 0x3a4047);
+  base.translate(0, 0.25, 0);
+  const pole = colorGeo(new THREE.BoxGeometry(0.16, 9.2, 0.16), 0x4a525b);
+  pole.translate(0, 4.6, 0);
+  const arm = colorGeo(new THREE.BoxGeometry(1.78, 0.12, 0.12), 0x4a525b);
+  arm.translate(0.82, 9.08, 0);
+  const brace = colorGeo(new THREE.BoxGeometry(0.92, 0.08, 0.08), 0x3f464e);
+  brace.rotateZ(0.62);
+  brace.translate(0.36, 8.5, 0);
+  return mergeGeometries([base, pole, arm, brace]);
+}
+
+function buildSignGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const sx of [-0.95, 0.95]) {
+    const post = colorGeo(new THREE.BoxGeometry(0.14, 3.5, 0.14), 0x697078);
+    post.translate(sx, 1.75, 0);
+    parts.push(post);
+  }
+  const panel = colorGeo(new THREE.BoxGeometry(2.6, 1.25, 0.09), 0x1c6b3d);
+  panel.translate(0, 3.05, -0.02);
+  parts.push(panel);
+  for (const sy of [-0.6, 0.6]) {
+    const edge = colorGeo(new THREE.BoxGeometry(2.68, 0.09, 0.1), 0xe9e7dd);
+    edge.translate(0, 3.05 + sy, -0.02);
+    parts.push(edge);
+  }
+  for (const sx of [-1.3, 1.3]) {
+    const edge = colorGeo(new THREE.BoxGeometry(0.09, 1.25, 0.1), 0xe9e7dd);
+    edge.translate(sx, 3.05, -0.02);
+    parts.push(edge);
+  }
+  const lineA = colorGeo(new THREE.BoxGeometry(1.55, 0.16, 0.11), 0xe9e7dd);
+  lineA.translate(-0.3, 3.3, -0.02);
+  parts.push(lineA);
+  const lineB = colorGeo(new THREE.BoxGeometry(1.05, 0.13, 0.11), 0xe9e7dd);
+  lineB.translate(-0.55, 2.92, -0.02);
+  parts.push(lineB);
+  return mergeGeometries(parts);
 }
 
 /**
