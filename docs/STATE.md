@@ -5,9 +5,10 @@ two-way fleets, elevated viaducts, sealed outer terrain, weathered asphalt
 + roughness, subtle peripheral camera-space speed wind, touch-first mobile
 layout), deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.5.2`; desktop shell of the release is `v0.5.1`
-(`6d38a49`), core `v0.5.0` (`e04bc37`). Live bundle and Worker version are
-recorded in `docs/QA.md` after deploy.
+production. Release `v0.5.2` (`95905ad`); live game bundle
+`assets/index-DNzYspiE.js` + `assets/index-CXd47ovG.css`, Worker version
+`34ea1f8f-0be7-4a58-b381-ca29eadded6c`. Previous release `v0.5.1`
+(`6d38a49`).
 **Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session

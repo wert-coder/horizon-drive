@@ -478,6 +478,7 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Scrim | soft bottom gradient keeps controls legible over bright road and paint |
 | `qa:mobile` | 19/19 checks, 0 console issues |
 | Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:smoke` / `qa:sprint` pass, `qa:preview` 21/21, `qa:visual` pass — 0 console issues |
+| Live (production) | `qa:mobile` 19/19, `qa:aaa` 19/19, `qa:endless` 15/15, `qa:preview` 21/21, 0 console issues; live phone screenshots at 390×844 and 844×390 match the local look. Bundle `assets/index-DNzYspiE.js` + `assets/index-CXd47ovG.css`, Worker version `34ea1f8f-0be7-4a58-b381-ca29eadded6c` |
 
 ## Reproduce manually
 
