@@ -317,8 +317,18 @@ export class ChaseCamera {
     vz: number,
     steer: number,
   ): void {
-    const back = (far ? FAR_BACK : CHASE_BACK) + sp * (far ? FAR_BACK_SPEED : CHASE_BACK_SPEED);
-    const height = (far ? FAR_HEIGHT : CHASE_HEIGHT) + sp * (far ? FAR_HEIGHT_SPEED : CHASE_HEIGHT_SPEED);
+    /* Narrow portrait screens crop the horizontal view hard, so the car
+     * fills the width and crowds the touch controls. Widen the whole chase
+     * rig proportionally (boom, height and look-ahead) to frame it a little
+     * smaller on phones while keeping the same on-screen position. */
+    const aspect = this.camera.aspect;
+    const portrait = aspect > 0 && aspect < 1 ? 1 - aspect : 0;
+    const frame = 1 + portrait * 0.42;
+    const back =
+      ((far ? FAR_BACK : CHASE_BACK) + sp * (far ? FAR_BACK_SPEED : CHASE_BACK_SPEED)) * frame;
+    const height =
+      ((far ? FAR_HEIGHT : CHASE_HEIGHT) + sp * (far ? FAR_HEIGHT_SPEED : CHASE_HEIGHT_SPEED)) *
+      (1 + portrait * 0.16);
     const sy = Math.sin(this.camYaw);
     const cy = Math.cos(this.camYaw);
     this.desired.set(px - sy * back, py + height, pz - cy * back);
@@ -332,14 +342,14 @@ export class ChaseCamera {
     /* Keep the car locked to the same screen position at every speed:
      * look-ahead must not grow with velocity, or the car sinks toward the
      * bottom edge and reads as if it is being dragged backwards. */
-    const ahead = reach + clamp(vF, 0, 75) * 0.02;
+    const ahead = (reach + clamp(vF, 0, 75) * 0.02) * frame;
     // vSide and rx/rz are the car's LEFT axis; positive steer is left. Look
     // into the corner so the camera leads the turn instead of cancelling it.
     const shift = clamp(
       vSide * 0.12 + steer * (2.4 + sp * 1.2),
       -4.5,
       4.5,
-    );
+    ) * frame;
     this.lookTarget.set(
       px + fx * ahead + rx * shift,
       py + (far ? 1.15 : 1.1),

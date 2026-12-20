@@ -465,6 +465,20 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Live (production) | 114 km/h → 0.18 / 4.4 m; 129 km/h boost → 0.25 / 5.5 m; live screenshots confirm only faint edge streaks, centre clear |
 | `qa:endless` (local + live) | 15/15 both, wind check updated to 64 streaks and opacity ≥ 0.06 |
 
+### v0.5.2 follow-up — mobile UI + touch controls
+
+| Check | Result |
+|---|---|
+| Touch layout | steering bottom-left; BRAKE + GAS bottom-right with a BOOST / DRIFT / HORN row above; camera + pause under the status pill |
+| Touch QA geometry (844×390) | 9 buttons, zero pairwise overlaps, none off-screen, min target 39px, utility row clear of the speedometer |
+| Portrait (390×844, 360×640) | title actions + touch legend fit; no touch overlaps; speedometer 112px; camera/pause y92–136; controls clear the edges |
+| Tablet (768×1024) | all menus and controls fit; no overlaps |
+| Camera framing | portrait chase/far rig scales boom, height and look-ahead by aspect; car frames smaller between thumbs; landscape unchanged |
+| Touch menus | title swaps keyboard legend for touch legend; pause shows TOUCH CONTROLS (steer/gas/brake/drift/boost/horn) and drops ESC-to-resume; keyboard hints/cheats hidden |
+| Scrim | soft bottom gradient keeps controls legible over bright road and paint |
+| `qa:mobile` | 19/19 checks, 0 console issues |
+| Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:smoke` / `qa:sprint` pass, `qa:preview` 21/21, `qa:visual` pass — 0 console issues |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`

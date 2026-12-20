@@ -103,7 +103,7 @@ const MENU_HTML = `
           </button>
         </nav>
 
-        <div class="hd-legend hd-reveal" style="--d: 320ms" aria-label="Controls">
+        <div class="hd-legend hd-legend-desktop hd-reveal" style="--d: 320ms" aria-label="Controls">
           <span class="hd-legend-item"><kbd>WASD</kbd>DRIVE</span>
           <span class="hd-legend-item"><kbd>X</kbd>DRIFT</span>
           <span class="hd-legend-item"><kbd>SHIFT</kbd>BOOST</span>
@@ -111,6 +111,14 @@ const MENU_HTML = `
           <span class="hd-legend-item"><kbd>C</kbd>CAMERA</span>
           <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
           <span class="hd-legend-item"><kbd>ESC</kbd>PAUSE</span>
+        </div>
+        <div class="hd-legend hd-legend-touch" aria-label="Touch controls">
+          <span class="hd-legend-item"><kbd>&#9664; &#9654;</kbd>STEER</span>
+          <span class="hd-legend-item"><kbd>GAS</kbd>THROTTLE</span>
+          <span class="hd-legend-item"><kbd>BRAKE</kbd>SLOW</span>
+          <span class="hd-legend-item"><kbd>DRIFT</kbd>HANDBRAKE</span>
+          <span class="hd-legend-item"><kbd>BOOST</kbd>NITRO</span>
+          <span class="hd-legend-item"><kbd>HORN</kbd>HORN</span>
         </div>
       </div>
 
@@ -130,7 +138,7 @@ const MENU_HTML = `
             <h2 class="hd-pause-title">PAUSED</h2>
             <p class="hd-pause-sub">Catch your breath. Your run is saved automatically.</p>
 
-            <div class="hd-cheats" aria-label="Controls">
+            <div class="hd-cheats hd-cheats-desktop" aria-label="Controls">
               <span class="hd-cheats-title">CONTROLS</span>
               <div class="hd-cheats-grid">
                 <span><kbd>WASD</kbd>DRIVE</span>
@@ -142,6 +150,17 @@ const MENU_HTML = `
                 <span><kbd>R</kbd>RESET</span>
                 <span><kbd>M</kbd>MUTE</span>
                 <span><kbd>ESC</kbd>RESUME</span>
+              </div>
+            </div>
+            <div class="hd-cheats hd-cheats-touch" aria-label="Touch controls">
+              <span class="hd-cheats-title">TOUCH CONTROLS</span>
+              <div class="hd-cheats-grid">
+                <span><kbd>&#9664; &#9654;</kbd>STEER</span>
+                <span><kbd>GAS</kbd>THROTTLE</span>
+                <span><kbd>BRAKE</kbd>SLOW</span>
+                <span><kbd>DRIFT</kbd>HANDBRAKE</span>
+                <span><kbd>BOOST</kbd>NITRO</span>
+                <span><kbd>HORN</kbd>HORN</span>
               </div>
             </div>
           </div>

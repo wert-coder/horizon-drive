@@ -1,13 +1,13 @@
 # State — resume here
 
-**Phase:** Wave 7 "living highway" v0.5.1 (real NPC-NPC collisions, 96-car
+**Phase:** Wave 8 "mobile polish" v0.5.2 (real NPC-NPC collisions, 96-car
 two-way fleets, elevated viaducts, sealed outer terrain, weathered asphalt
-+ roughness, subtle peripheral camera-space speed wind), deployed to
-Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.1` (`6d38a49`);
-live game bundle `assets/index-Cio5iVaj.js` + `assets/index-DzWPsRMs.css`,
-Worker version `423c72da-04d4-4bf5-af28-354b8da441b5`. Previous release
-`v0.5.0` (`e04bc37`).
++ roughness, subtle peripheral camera-space speed wind, touch-first mobile
+layout), deployed to Cloudflare Workers. Live site:
+https://horizon-drive.wert-coder.workers.dev — QA green locally and against
+production. Release `v0.5.2`; desktop shell of the release is `v0.5.1`
+(`6d38a49`), core `v0.5.0` (`e04bc37`). Live bundle and Worker version are
+recorded in `docs/QA.md` after deploy.
 **Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session
@@ -94,8 +94,13 @@ Worker version `423c72da-04d4-4bf5-af28-354b8da441b5`. Previous release
   the horn; dynamic colliders with low damage.
 - Controls: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
   C camera, T sprint, R reset, M mute, Esc pause; gamepad stick + RT/LT +
-  A/B/X/Start; on-screen touch pedals, steering, drift, boost, horn, camera
-  and pause on phones (`?touch=1` forces the layer).
+  A/B/X/Start; touch controls on phones/tablets (`?touch=1` forces the
+  layer): steering bottom-left, BRAKE + GAS bottom-right with a BOOST /
+  DRIFT / HORN row above them, camera + pause under the top-left status
+  pill, and a soft bottom scrim for legibility. Touch devices get touch
+  legends / control tips instead of keyboard hints, and narrow portrait
+  screens pull the chase camera rig back proportionally so the car sits
+  smaller between the thumbs.
 - Horizon Sprint: 10 glowing gates on the highway loop, live timer, next-gate
   arrow, beacon, finish card, T retry, best time persisted under
   `horizon-drive.sprint.v1`.
@@ -120,9 +125,11 @@ Worker version `423c72da-04d4-4bf5-af28-354b8da441b5`. Previous release
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
-  `qa:endless` (15 checks), `qa:mobile` (13 checks), `qa:preview` (21 checks),
-  `qa:visual` (18 shots) all pass with 0 console issues; screenshots refreshed
-  in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
+  `qa:endless` (15 checks), `qa:mobile` (19 checks, incl. touch layout
+  overlap / target size / speedo clearance / menu hint swaps), `qa:preview`
+  (21 checks), `qa:visual` (18 shots) all pass with 0 console issues;
+  screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in
+  `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
   `qa:aaa` passes against the live URL. Keep the deploy in sync after every

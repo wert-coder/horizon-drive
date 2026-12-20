@@ -2794,12 +2794,78 @@
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
+   Touch-aware menus (class set by TouchControls whenever touch is enabled)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.hd-legend-touch,
+.hd-cheats-touch {
+  display: none;
+}
+
+body.hd-touch-enabled .hd-legend-desktop,
+body.hd-touch-enabled .hd-cheats-desktop,
+body.hd-touch-enabled .hd-hint,
+body.hd-touch-enabled .hd-pause-foot {
+  display: none;
+}
+
+body.hd-touch-enabled .hd-legend-touch {
+  display: flex;
+  margin-top: 20px;
+}
+
+body.hd-touch-enabled .hd-legend-item {
+  font-size: 8.5px;
+  letter-spacing: 0.13em;
+}
+
+body.hd-touch-enabled .hd-legend-touch kbd,
+body.hd-touch-enabled .hd-cheats-touch kbd {
+  font-size: 8px;
+}
+
+body.hd-touch-enabled .hd-cheats-touch {
+  display: block;
+  margin-top: 18px;
+  padding-top: 14px;
+}
+
+body.hd-touch-enabled .hd-cheats-touch .hd-cheats-grid > span {
+  font-size: 9px;
+}
+
+body.hd-touch-enabled .hd-title-content {
+  width: min(460px, 100%);
+}
+
+body.hd-touch-enabled .hd-title .hd-actions {
+  width: min(420px, 100%);
+}
+
+body.hd-touch-enabled .hd-title-footer {
+  font-size: 8px;
+  letter-spacing: 0.18em;
+}
+
+body.hd-touch-enabled .hd-pause-card {
+  gap: 20px;
+}
+
+/* Short landscape phones drop the legend for vertical room (same as desktop). */
+@media (max-height: 520px) and (orientation: landscape) {
+  body.hd-touch-enabled .hd-title .hd-legend-touch {
+    display: none;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
    Touch controls (phones / tablets)
    ══════════════════════════════════════════════════════════════════════════ */
 
 .hd-touch {
   --ht-accent: #ff6a3d;
   --ht-cyan: #4dd8ff;
+  --ht-speedo: clamp(104px, 25vh, 132px);
   position: fixed;
   inset: 0;
   z-index: 6;
@@ -2815,6 +2881,30 @@
 
 .hd-touch.is-enabled {
   display: block;
+}
+
+/* Soft bottom scrim keeps the thumb controls readable over bright asphalt
+   and the car's paint without touching the render path. */
+.hd-touch::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 30%;
+  background: linear-gradient(
+    0deg,
+    rgba(2, 4, 8, 0.34) 0%,
+    rgba(2, 4, 8, 0.14) 52%,
+    transparent 100%
+  );
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.hd-touch.is-live::before {
+  opacity: 1;
 }
 
 .hd-touch .hd-tbtn {
@@ -2899,16 +2989,16 @@
 /* Steering pads — bottom-left */
 .hd-touch-steer {
   position: absolute;
-  left: calc(env(safe-area-inset-left, 0px) + 14px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  left: calc(env(safe-area-inset-left, 0px) + 16px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
   display: flex;
   align-items: flex-end;
-  gap: 12px;
+  gap: clamp(8px, 1.4vh, 12px);
 }
 
 .hd-touch .hd-tbtn-steer {
-  width: clamp(66px, 18vh, 84px);
-  height: clamp(66px, 18vh, 84px);
+  width: clamp(60px, 15.5vh, 76px);
+  height: clamp(60px, 15.5vh, 76px);
   border-radius: 50%;
 }
 
@@ -2917,40 +3007,47 @@
   height: 44%;
 }
 
-/* Pedals — bottom-right: aux column, brake, gas */
+/* Pedals — bottom-right: aux row above a brake + gas pair */
 .hd-touch-pedals {
   position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 14px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  right: calc(env(safe-area-inset-right, 0px) + 16px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
   display: flex;
+  flex-direction: column;
   align-items: flex-end;
   gap: 9px;
 }
 
+.hd-touch-pedals-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 .hd-touch-aux {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  gap: 7px;
 }
 
 .hd-touch .hd-tbtn-aux {
-  width: 54px;
-  height: clamp(38px, 10.5vh, 46px);
-  border-radius: 14px;
-  font-size: 8px;
-  letter-spacing: 0.1em;
+  width: clamp(48px, 12vw, 56px);
+  height: clamp(38px, 10vh, 44px);
+  border-radius: 13px;
+  font-size: 8.5px;
+  letter-spacing: 0.09em;
 }
 
 .hd-touch .hd-tbtn-brake {
-  width: clamp(56px, 15vh, 68px);
-  height: clamp(56px, 15vh, 68px);
+  width: clamp(52px, 13.5vh, 64px);
+  height: clamp(52px, 13.5vh, 64px);
   border-radius: 50%;
   font-size: 8.5px;
 }
 
 .hd-touch .hd-tbtn-gas {
-  width: clamp(78px, 22vh, 100px);
-  height: clamp(78px, 22vh, 100px);
+  width: clamp(74px, 20vh, 92px);
+  height: clamp(74px, 20vh, 92px);
   border-radius: 50%;
   border-color: rgba(255, 106, 61, 0.5);
   background: radial-gradient(circle at 50% 28%, rgba(64, 30, 18, 0.82), rgba(10, 8, 7, 0.7));
@@ -2958,13 +3055,14 @@
   letter-spacing: 0.16em;
 }
 
-/* Utility buttons — right edge, under the relocated speedometer */
+/* Utility buttons — a compact row under the top-left status pill, clear of
+   the speedometer on the right and the toast lane at the top. */
 .hd-touch-top {
   position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 12px);
-  top: 40%;
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  top: calc(env(safe-area-inset-top, 0px) + 92px);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 8px;
 }
 
@@ -2995,7 +3093,15 @@ body.hd-touch-live .hd-hint {
 }
 
 body.hd-touch-live .hd-root {
-  --hd-speedo: clamp(104px, 27vh, 140px);
+  --hd-speedo: clamp(104px, 25vh, 132px);
+}
+
+@media (max-width: 600px) and (orientation: portrait) {
+  body.hd-touch-live .hd-root,
+  .hd-touch {
+    --hd-speedo: 112px;
+    --ht-speedo: 112px;
+  }
 }
 
 body.hd-touch-live .hd-br {
@@ -3006,6 +3112,9 @@ body.hd-touch-live .hd-br {
 }
 
 body.hd-touch-live .hd-damage {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
   width: 118px;
   padding: 5px 8px 6px;
   gap: 3px;
@@ -3017,13 +3126,13 @@ body.hd-touch-live .hd-damage-top {
 
 body.hd-touch-live .hd-toasts {
   bottom: auto;
-  top: calc(var(--hd-pad) + env(safe-area-inset-top, 0px) + 6px);
+  top: calc(env(safe-area-inset-top, 0px) + 158px);
 }
 
-/* Keep HUD hints out of the way on smaller touch screens. */
+/* Keep the pill labels legible on smaller touch screens. */
 @media (max-width: 860px) {
   .hd-touch .hd-tbtn-aux {
-    font-size: 7.5px;
+    font-size: 8px;
   }
 }
 

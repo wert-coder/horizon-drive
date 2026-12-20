@@ -50,8 +50,10 @@ export class TouchControls {
           <button type="button" class="hd-tbtn hd-tbtn-aux hd-tbtn-drift" data-touch="drift" aria-label="Handbrake drift">DRIFT</button>
           <button type="button" class="hd-tbtn hd-tbtn-aux hd-tbtn-horn" data-touch="horn" aria-label="Horn">HORN</button>
         </div>
-        <button type="button" class="hd-tbtn hd-tbtn-brake" data-touch="brake" aria-label="Brake"><span>BRAKE</span></button>
-        <button type="button" class="hd-tbtn hd-tbtn-gas" data-touch="gas" aria-label="Accelerate"><span>GAS</span></button>
+        <div class="hd-touch-pedals-row">
+          <button type="button" class="hd-tbtn hd-tbtn-brake" data-touch="brake" aria-label="Brake"><span>BRAKE</span></button>
+          <button type="button" class="hd-tbtn hd-tbtn-gas" data-touch="gas" aria-label="Accelerate"><span>GAS</span></button>
+        </div>
       </div>
       <div class="hd-touch-top">
         <button type="button" class="hd-tbtn hd-tbtn-round" data-tap="camera" aria-label="Camera">${CAM_ICON}</button>
@@ -147,6 +149,7 @@ export class TouchControls {
   private refresh(): void {
     this.root.classList.toggle('is-enabled', this.enabled);
     this.root.classList.toggle('is-live', this.active);
+    document.body.classList.toggle('hd-touch-enabled', this.enabled);
     document.body.classList.toggle('hd-touch-live', this.active);
   }
 

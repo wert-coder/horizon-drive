@@ -197,3 +197,15 @@ task changes state. Keep IDs stable.
 - [x] W7-09 `qa:endless` extended to 15 checks (96 cars two-way, NPC
       contacts, bridge, wind); `qa:aaa` asserts 96 cars and zero overlaps
 - [x] W7-10 Integration, docs, deploy v0.5.0
+
+## Wave 8 — mobile polish (v0.5.2)
+
+- [x] W8-01 Touch control layout overhaul: steering bottom-left, brake + gas
+      bottom-right, aux row above, camera + pause under the status pill,
+      bottom scrim
+- [x] W8-02 Touch-aware menus: touch legend on title, TOUCH CONTROLS on
+      pause, keyboard hints/cheats hidden via `hd-touch-enabled`
+- [x] W8-03 Portrait chase-camera framing pull-back proportional to aspect;
+      landscape unchanged
+- [x] W8-04 `qa:mobile` extended to 19 checks (layout overlaps, targets,
+      speedo clearance, touch hint swaps); docs, deploy v0.5.2
