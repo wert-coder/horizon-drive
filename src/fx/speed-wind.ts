@@ -2,19 +2,23 @@ import * as THREE from 'three';
 
 /**
  * Speed wind: memory-less camera-space wind streaks that stream past the
- * edge of the view and stretch with speed/boost. Lines live in camera space
+ * edges of the view and stretch with speed/boost. Lines live in camera space
  * (so they automatically match the chase / far / hood camera), wrap in a
  * bounded volume behind the near plane and are allocation-free per frame.
- * They give an immediate visual read of speed on top of the radial blur,
- * which is only enabled on the high quality tier.
+ *
+ * A radial shader mask keeps the effect out of the middle of the screen: the
+ * streaks read as air rushing past the car instead of an overlay converging
+ * on the vanishing point. Spawn points also sit in an annulus for the same
+ * reason.
  */
 
-const STREAK_COUNT = 96;
+const STREAK_COUNT = 64;
 const DEPTH = 46;
 const NEAR_Z = -1.4;
 /** Angular half-width of each streak: constant screen-space thickness. */
-const WIDTH_ANGLE = 0.0028;
+const WIDTH_ANGLE = 0.0016;
 const MIN_SPEED = 26;
+const MAX_OPACITY = 0.32;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -34,7 +38,9 @@ export class SpeedWind {
   private readonly mesh: THREE.Mesh;
   private readonly geo: THREE.BufferGeometry;
   private readonly pos: THREE.BufferAttribute;
-  private readonly material: THREE.MeshBasicMaterial;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly tint: THREE.Color;
+  private readonly camera: THREE.PerspectiveCamera;
 
   private readonly sx = new Float32Array(STREAK_COUNT);
   private readonly sy = new Float32Array(STREAK_COUNT);
@@ -47,7 +53,8 @@ export class SpeedWind {
   private active = false;
   private speedKph = 0;
 
-  constructor(scene: THREE.Scene, camera: THREE.Camera) {
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+    this.camera = camera;
     this.group.name = 'speed-wind';
     const vertCount = STREAK_COUNT * 6;
     const positions = new Float32Array(vertCount * 3);
@@ -77,10 +84,38 @@ export class SpeedWind {
     this.geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     this.geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, -24), 60);
 
-    this.material = new THREE.MeshBasicMaterial({
-      vertexColors: true,
+    this.tint = new THREE.Color(0.82, 0.92, 1.0);
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        uOpacity: { value: 0 },
+        uAspect: { value: camera.aspect > 0 ? camera.aspect : 1.78 },
+        uTint: { value: this.tint },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 color;
+        varying vec3 vColor;
+        varying vec2 vNdc;
+        void main() {
+          vColor = color;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          vNdc = gl_Position.xy / gl_Position.w;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        uniform float uAspect;
+        uniform vec3 uTint;
+        varying vec3 vColor;
+        varying vec2 vNdc;
+        void main() {
+          float r = length(vec2(vNdc.x * uAspect, vNdc.y));
+          float mask = smoothstep(0.34, 0.62, r);
+          vec3 c = vColor * uTint * uOpacity * mask;
+          gl_FragColor = vec4(c, 1.0);
+        }
+      `,
       transparent: true,
-      opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       depthTest: false,
@@ -110,26 +145,28 @@ export class SpeedWind {
     const sp = Math.max(0, Number.isFinite(speedKph) ? speedKph : 0);
     this.speedKph = sp;
     const over = Math.max(0, sp - MIN_SPEED);
-    const speedNorm = clamp(over / 170, 0, 1) * (boosting ? 1.3 : 1);
+    const speedNorm = clamp(over / 170, 0, 1) * (boosting ? 1.22 : 1);
     const targetOpacity =
-      clamp(over / 150, 0, 1) * 0.64 * (boosting ? 1.22 : 1);
+      clamp(over / 150, 0, 1) * MAX_OPACITY * (boosting ? 1.18 : 1);
 
     const k = 1 - Math.exp(-5.5 * step);
     this.opacity += (targetOpacity - this.opacity) * k;
-    const targetLen = speedNorm > 0 ? lerp(1.6, 9.2, clamp(speedNorm, 0, 1)) : 1.6;
+    const targetLen = speedNorm > 0 ? lerp(1.6, 7.2, clamp(speedNorm, 0, 1)) : 1.6;
     this.length += (targetLen - this.length) * k;
 
-    const active = this.opacity > 0.012 && speedNorm > 0.01;
+    const active = this.opacity > 0.008 && speedNorm > 0.01;
     this.active = active;
     this.mesh.visible = active;
-    this.material.opacity = this.opacity;
+    this.material.uniforms.uOpacity.value = this.opacity;
+    this.material.uniforms.uAspect.value =
+      this.camera.aspect > 0 ? this.camera.aspect : 1.78;
     if (!active) return;
 
-    // Cool white wind normally; warm amber edge during boost.
+    // Cool white wind normally; warm edge during boost.
     const tr = boosting ? 1.0 : 0.82;
-    const tg = boosting ? 0.84 : 0.92;
-    const tb = boosting ? 0.64 : 1.0;
-    const c = this.material.color;
+    const tg = boosting ? 0.9 : 0.92;
+    const tb = boosting ? 0.76 : 1.0;
+    const c = this.tint;
     c.r += (tr - c.r) * k;
     c.g += (tg - c.g) * k;
     c.b += (tb - c.b) * k;
@@ -207,7 +244,9 @@ export class SpeedWind {
   }
 
   private resetStreak(i: number, initial: boolean, z = 0): void {
-    const r = 0.14 + Math.sqrt(this.rand()) * 0.86;
+    // Annulus spawn: no streak is born on the vanishing point, so the mask
+    // never has to hide a bright head in the middle of the view.
+    const r = 0.42 + Math.sqrt(this.rand()) * 0.58;
     const a = this.rand() * Math.PI * 2;
     this.sx[i] = Math.cos(a) * r * 13.5;
     this.sy[i] = Math.sin(a) * r * 8.2;

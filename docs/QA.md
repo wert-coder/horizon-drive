@@ -423,7 +423,7 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | NPC overtakes + collisions | lane changes ~14, ≥1 contact, `overlaps: 0` |
 | Elevated bridge | deck lift 13 m at s=1090, 71 piers, 60 lamps, surface asphalt; grounded (0 m) at s=1500 |
 | Chunk recycling | s≈6370 while driving, 8 chunks, 25 tiles, 0 queued, 1600 rails |
-| Speed wind | active at ~74 km/h, opacity 0.26, length 4.4 m, 96 streaks |
+| Speed wind | active at ~74 km/h, opacity 0.13, length 3.6 m, 64 streaks |
 | Guardrail crash | 78 → 0.4 km/h, max lateral 9.54 m, damage 0% → 5%, wind fades to 0 |
 | R reset | speed 0, lateral 1.58, asphalt |
 | Pause entry hidden | 0 visible Endless buttons |
@@ -437,8 +437,10 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
   4800: no outer-terrain triangles above the highway, clean transitions at
   the 330 m strip edge, ramp/deck/underside/piers/lamps/signs all read
   correctly, terrain valley carved beneath the span.
-- Speed wind: visible streaks at ~100 km/h, denser/longer amber-tinted
-  streaks under boost (~152 km/h); fades out once stopped.
+- Speed wind (v0.5.1): peripheral streaks at ~113 km/h (opacity 0.18,
+  length 4.4 m) that stay out of the centre and off the car; subtle warm
+  tint under boost; fades out once stopped. Before the fix, 96 brighter
+  lines converged on the vanishing point and read as an overlay.
 - NPC contacts: repeated parked-at-s=6000 probes observe the first contact
   within 9–18 s with 6–17 lane changes and `overlaps = 0`; static fleet
   shows contacts after ~2 s at spawn with `overlaps = 0`.
@@ -450,6 +452,17 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
   four points around the loop are clean as well.
 - Link-preview copy on the live site now reads "elevated viaducts, 96-car
   traffic" (page description, OG, Twitter, JSON-LD); share card unchanged.
+
+### v0.5.1 follow-up — speed wind tone-down
+
+| Check | Result |
+|---|---|
+| Geometry | 64 streaks spawned in a 42–100% radius annulus (no heads at the vanishing point) |
+| Screen mask | shader `smoothstep(0.34, 0.62, r)` on aspect-corrected NDC keeps the centre and the car clear |
+| Intensity | max opacity 0.64 → 0.32 (boost ×1.18, amber tint), width 0.0028 → 0.0016, max length 9.2 → 7.2 m |
+| Measured | 74 km/h → opacity 0.13, length 3.6 m; 113 km/h → 0.18, 4.4 m; 119 km/h boost → 0.22, 5.1 m |
+| Screenshots | on/off pairs at 113 and 119 km/h show only faint peripheral streaks; centre/car unpolluted |
+| `qa:endless` (local) | 15/15, wind check updated to 64 streaks and opacity ≥ 0.06 |
 
 ## Reproduce manually
 

@@ -257,8 +257,8 @@ check(
 const windOk =
   long.speedKph > 55 &&
   long.wind.active === true &&
-  long.wind.streaks === 96 &&
-  long.wind.opacity >= 0.08 &&
+  long.wind.streaks === 64 &&
+  long.wind.opacity >= 0.06 &&
   long.wind.length >= 2.0 &&
   Math.abs(long.wind.speedKph - long.speedKph) < 8;
 check(

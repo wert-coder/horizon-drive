@@ -1,13 +1,12 @@
 # State — resume here
 
-**Phase:** Wave 7 "living highway" complete; v0.5.0 (real NPC-NPC
-collisions, 96-car two-way fleets, elevated viaducts, sealed outer terrain,
-weathered asphalt + roughness, camera-space speed wind), deployed to
+**Phase:** Wave 7 "living highway" v0.5.1 (real NPC-NPC collisions, 96-car
+two-way fleets, elevated viaducts, sealed outer terrain, weathered asphalt
++ roughness, subtle peripheral camera-space speed wind), deployed to
 Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.0` (`e04bc37`);
-live game bundle `assets/index-7_JWKiLE.js` + `assets/index-DzWPsRMs.css`,
-Worker version `148d919f-3a6f-402c-84e7-6c5547f74d94`. Previous release
-`v0.4.1` (`fc51a6f`).
+— QA green locally and against production. Release `v0.5.0` (`e04bc37`,
+`148d919f-3a6f-402c-84e7-6c5547f74d94`); v0.5.1 tones down the speed wind
+(see `docs/QA.md`). Previous feature release `v0.4.1` (`fc51a6f`).
 **Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session
@@ -73,9 +72,9 @@ Worker version `148d919f-3a6f-402c-84e7-6c5547f74d94`. Previous release
   (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
   title orbit on the menu; radial speed blur + chromatic fringe + vignette
   ramping 0.03 @100 → 0.09 @200 → 0.13 @250 km/h, HUD speed arc/digits glow
-  and swell with speed. Camera-space speed-wind streaks (96 additive quads,
-  comet tails) fade in above 26 km/h, stretch with speed, warm under boost
-  and read on every camera mode.
+  and swell with speed. Camera-space speed-wind streaks (64 additive quads,
+  radial screen mask keeps the centre clear, comet tails) fade in above
+  26 km/h, stretch with speed, warm under boost and read on every camera mode.
 - Roads: procedural asphalt now carries tar seams, resurfacing patches,
   branched hairline cracks and edge dust, with a matching roughness map that
   darkens the polished wheel tracks for a sunlit sheen.
