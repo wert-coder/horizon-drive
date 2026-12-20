@@ -4,9 +4,10 @@
 two-way fleets, elevated viaducts, sealed outer terrain, weathered asphalt
 + roughness, subtle peripheral camera-space speed wind), deployed to
 Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.0` (`e04bc37`,
-`148d919f-3a6f-402c-84e7-6c5547f74d94`); v0.5.1 tones down the speed wind
-(see `docs/QA.md`). Previous feature release `v0.4.1` (`fc51a6f`).
+— QA green locally and against production. Release `v0.5.1` (`6d38a49`);
+live game bundle `assets/index-Cio5iVaj.js` + `assets/index-DzWPsRMs.css`,
+Worker version `423c72da-04d4-4bf5-af28-354b8da441b5`. Previous release
+`v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session

@@ -409,7 +409,7 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | `qa:preview` | 21/21 checks |
 | `qa:smoke` / `qa:sprint` | pass / pass, 0 console issues |
 | `qa:visual` | 18 screenshots, 0 console issues |
-| Live (production) | `qa:endless` 15/15, `qa:aaa` 19/19, `qa:mobile` 13/13, `qa:preview` 21/21, 0 console issues; bundle `index-7_JWKiLE.js`, Worker version `148d919f-3a6f-402c-84e7-6c5547f74d94` |
+| Live (production) | `qa:endless` 15/15, `qa:aaa` 19/19, `qa:mobile` 13/13, `qa:preview` 21/21, 0 console issues; bundle `index-Cio5iVaj.js` (v0.5.1), Worker version `423c72da-04d4-4bf5-af28-354b8da441b5` |
 
 ### Endless checks (`qa:endless`, v0.5.0)
 
@@ -462,7 +462,8 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Intensity | max opacity 0.64 → 0.32 (boost ×1.18, amber tint), width 0.0028 → 0.0016, max length 9.2 → 7.2 m |
 | Measured | 74 km/h → opacity 0.13, length 3.6 m; 113 km/h → 0.18, 4.4 m; 119 km/h boost → 0.22, 5.1 m |
 | Screenshots | on/off pairs at 113 and 119 km/h show only faint peripheral streaks; centre/car unpolluted |
-| `qa:endless` (local) | 15/15, wind check updated to 64 streaks and opacity ≥ 0.06 |
+| Live (production) | 114 km/h → 0.18 / 4.4 m; 129 km/h boost → 0.25 / 5.5 m; live screenshots confirm only faint edge streaks, centre clear |
+| `qa:endless` (local + live) | 15/15 both, wind check updated to 64 streaks and opacity ≥ 0.06 |
 
 ## Reproduce manually
 
