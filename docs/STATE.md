@@ -4,8 +4,10 @@
 collisions, 96-car two-way fleets, elevated viaducts, sealed outer terrain,
 weathered asphalt + roughness, camera-space speed wind), deployed to
 Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.0`; live bundle
-recorded in `docs/QA.md`. Previous release `v0.4.1` (`fc51a6f`).
+— QA green locally and against production. Release `v0.5.0` (`e04bc37`);
+live game bundle `assets/index-7_JWKiLE.js` + `assets/index-DzWPsRMs.css`,
+Worker version `148d919f-3a6f-402c-84e7-6c5547f74d94`. Previous release
+`v0.4.1` (`fc51a6f`).
 **Last updated:** 2026-12-20.
 
 ## How to resume in a fresh session

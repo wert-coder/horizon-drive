@@ -409,6 +409,7 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | `qa:preview` | 21/21 checks |
 | `qa:smoke` / `qa:sprint` | pass / pass, 0 console issues |
 | `qa:visual` | 18 screenshots, 0 console issues |
+| Live (production) | `qa:endless` 15/15, `qa:aaa` 19/19, `qa:mobile` 13/13, `qa:preview` 21/21, 0 console issues; bundle `index-7_JWKiLE.js`, Worker version `148d919f-3a6f-402c-84e7-6c5547f74d94` |
 
 ### Endless checks (`qa:endless`, v0.5.0)
 
@@ -443,6 +444,12 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
   shows contacts after ~2 s at spawn with `overlaps = 0`.
 - Long drive probe: 96 cars, 83–85 visible at all samples, 60 fps headless
   when the host is idle, draw calls ~460–500, no chunk or tile backlog.
+- Live production probes: free-camera aerial views at s = 0, 700, 1080,
+  2400 and 6000 show no terrain above the highway, the viaduct deck/piers
+  intact, and `overlaps: 0` with 96 cars; static-highway aerial views at
+  four points around the loop are clean as well.
+- Link-preview copy on the live site now reads "elevated viaducts, 96-car
+  traffic" (page description, OG, Twitter, JSON-LD); share card unchanged.
 
 ## Reproduce manually
 
