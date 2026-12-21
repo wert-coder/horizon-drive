@@ -70,6 +70,9 @@ const world: WorldSampler = {
   surfaceAt(x, z) {
     return endless.active ? endless.surfaceAt(x, z) : terrain.surfaceAt(x, z);
   },
+  reliefAt(x, z) {
+    return endless.active ? endless.heightAt(x, z) : terrain.baseHeightAt(x, z);
+  },
 };
 
 // Static props + dynamic traffic + grazing deer colliders. While the endless
@@ -395,14 +398,20 @@ engine.onFrame((dt) => {
   audio.setHorn(mode === 'playing' && input.controls.horn);
 
   if (mode === 'playing') {
-    car.update(dt, input.controls);
+    /* World and fleet move first, then the player resolves against the
+       colliders for this frame. This keeps solid traffic truly solid: a car
+       can no longer advance into the player after the player has already
+       been pushed out for the frame. */
     if (endless.active) {
-      endless.update(dt, car.telemetry.position);
+      endless.update(dt, car.telemetry.position, car.telemetry.forward);
     } else {
       sprint.update(dt, car.telemetry);
-      if (trafficEnabled) traffic.update(dt, car.telemetry.position);
+      if (trafficEnabled) {
+        traffic.update(dt, car.telemetry.position, car.telemetry.forward);
+      }
       wildlife.update(dt, car.telemetry.position, input.controls.horn);
     }
+    car.update(dt, input.controls);
     sky.update(dt, car.telemetry.position);
     chase.update(dt);
 
@@ -481,6 +490,9 @@ declare global {
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
       endlessRoad(range?: number): number[];
+      trafficCars(): Array<{ x: number; z: number; yaw: number; speed: number; stun: number }>;
+      physics(): { x: number; y: number; z: number; yaw: number };
+      mapDebug(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
@@ -498,6 +510,7 @@ window.__HD__ = {
     speedKph: +car.telemetry.speedKph.toFixed(1),
     heading: +Math.atan2(car.telemetry.forward.x, car.telemetry.forward.z).toFixed(3),
     damage: +(car.telemetry.damage ?? 0).toFixed(3),
+    crashHold: +car.getCrashHold().toFixed(2),
     carModel: car.usesGlb,
     gear: car.telemetry.gear,
     rpm: +car.telemetry.rpm.toFixed(2),
@@ -578,6 +591,7 @@ window.__HD__ = {
   setTrafficEnabled: (enabled) => {
     trafficEnabled = !!enabled;
     traffic.group.visible = trafficEnabled && !endless.active;
+    endless.setTrafficEnabled(trafficEnabled);
     return trafficEnabled;
   },
   endlessRoad: (range = 800) => {
@@ -585,6 +599,12 @@ window.__HD__ = {
     endless.fillMapPolyline(out, range);
     return out;
   },
+  trafficCars: () => {
+    if (endless.active) return endless.mapTrafficState();
+    return traffic.mapTrafficState();
+  },
+  physics: () => car.getPhysicsState(),
+  mapDebug: () => hud.getMapDebug(),
   roadPoints: () =>
     roads.splines.map((s) => ({
       id: s.id,

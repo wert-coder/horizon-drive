@@ -517,6 +517,24 @@ Measured on the static highway arc with `qa:handling` (traffic paused via
 | Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:smoke` / `qa:sprint` / `qa:visual` (18 shots) pass, 0 console issues |
 | Live (production) | `qa:handling` 9/9 (0–100 4.51 s, tap 6.5° / 3.2 m / 0.03 slip, full lock 14.4° / 0.05 slip / 100→119, 180 km/h 5.4°, brake 1.74 s, drift catches to 0 slip), `qa:aaa` 19/19, `qa:endless` 15/15, `qa:mobile` 19/19, `qa:preview` 21/21, 0 console issues. Bundle `assets/index-BOSvT4Ib.js` + `assets/index-CXd47ovG.css`, Worker version `2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4` |
 
+### v0.5.4 — solid traffic, crash pause, terrain seams & minimap
+
+User request: fix map and terrain generation and crash logic, make every car
+solid, and pause for a moment before riding off when crashed.
+
+| Area | Result |
+|---|---|
+| Traffic colliders | Static and endless cars now expose an oriented box (`halfLength 2.12`, `halfWidth 0.98`, `yaw`); the player body is two 1.0 m circles offset ±1.12 m, resolved against the box in up to five passes per physics step |
+| Exact-pose solidity | Static head-on: max physics penetration 0.076 m on at most one sampled frame (a third car in the same pile-up); endless oncoming: 0.000 m over the whole contact |
+| Crash hold | Solid impacts ≥ 1.6 m/s set `crashHold = 0.42 + 0.72·intensity` s; measured 0.54–0.62 s. Controls neutral, inward velocity killed, yaw/velocity damped, brake lights lit, render pose snapped to the resolved physics pose |
+| Pause then resume | Static head-on: < 3 km/h for the hold, > 8 km/h at 0.88–1.0 s after contact; endless rear-end probe recovered 11.7 m / 58 km/h after reversing and steering around the car |
+| NPC stun | 1.10–1.15 s observed at contact (static head-on and endless oncoming); stunned cars hold 0 speed and hard-brake, then resume cruise |
+| NPC-NPC separation | Same-direction contacts separate with a 5 cm margin and 4 iterations; `qa:endless` now reports `maxOverlaps: 0` with real contacts and lane changes |
+| Terrain streaming | Driving across the s=6240 strip boundary queued and rebuilt all 25 outer tiles (`tileRebuilds` 8 → 25, `queuedTiles` 0, `tiles` 25, `chunks` 8) with no stale trench; edge normals are recomputed from the shared surface function and the skirt follows the corridor ground. Clean aerial/oblique screenshots show continuous shading |
+| Minimap | Static map draws a 160×160 hillshaded relief raster under the roads; `__HD__.mapDebug()` reports `relief: true`, `scaleMetres: 150`, `mapWidth: 185`, `scaleBarPx: 39.64` (150/700 × 185). Endless ribbon adds relief, circle-clipped two-tone traffic dots and the same exact scale bar |
+| QA | Local: `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:handling` 9/9, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:visual` pass; 0 console issues. `qa:endless` now samples wind on the clean acceleration run (the long straight run can end on a curve), and `qa:handling`'s drift window is 0.8 s so the exit guardrail does not contaminate the catch test |
+| Live (production) | PENDING |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`

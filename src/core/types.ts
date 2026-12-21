@@ -10,6 +10,8 @@ export interface WorldSampler {
   heightAt(x: number, z: number): number;
   normalAt(x: number, z: number, out?: THREE.Vector3): THREE.Vector3;
   surfaceAt(x: number, z: number): SurfaceType;
+  /** Cheap terrain-only height for the minimap relief basemap (no road blend). */
+  reliefAt?(x: number, z: number): number;
 }
 
 export interface RoadSample {
@@ -51,9 +53,18 @@ export interface Collider {
   x: number;
   y: number;
   z: number;
+  /** Bounding radius used by broad-phase queries. */
   radius: number;
   height: number;
   kind: ColliderKind;
+  /**
+   * Optional oriented footprint (half extents in meters, yaw around +Y).
+   * Traffic cars set these so the player resolves against the real car box
+   * instead of a single oversized circle. Omitted = circular collider.
+   */
+  halfLength?: number;
+  halfWidth?: number;
+  yaw?: number;
 }
 
 export interface ColliderWorld {

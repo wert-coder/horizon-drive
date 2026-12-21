@@ -18,12 +18,20 @@ const WHEEL_RADIUS = 0.33;
 const FALLBACK_WHEEL_RADIUS = 0.3;
 const HEADLIGHT_LEVEL = 0.3;
 
-/* Dynamic collider presented to the player car. */
-const TRAFFIC_COLLIDER_RADIUS = 1.35;
+/* Dynamic collider presented to the player car: an oriented car-sized box.
+ * `radius` is its bounding radius for broad-phase queries. */
+const TRAFFIC_HALF_LENGTH = 2.12;
+const TRAFFIC_HALF_WIDTH = 0.98;
+const TRAFFIC_COLLIDER_RADIUS = Math.hypot(TRAFFIC_HALF_LENGTH, TRAFFIC_HALF_WIDTH);
 const TRAFFIC_COLLIDER_HEIGHT = 1.45;
-const CONTACT_RADIUS = 2.75;
+const CONTACT_RADIUS = 3.8;
 const BUMP_TIME = 1.1;
 const BUMP_SPEED = 3.5;
+/** Seconds a car stays planted after a real collision before driving off. */
+const TRAFFIC_STUN_TIME = 1.15;
+/* Player footprint approximation used to detect contact from the NPC side. */
+const PLAYER_CIRCLE_RADIUS = 1.0;
+const PLAYER_CIRCLE_OFFSET = 1.12;
 
 /* Following gaps (center-to-center, meters). */
 const PLAYER_STOP_GAP = 3.2;
@@ -115,6 +123,8 @@ interface TrafficCar {
   rz: number;
   collider: Collider;
   bump: number;
+  /** Post-collision plant timer (controls locked until it expires). */
+  stun: number;
 }
 
 /**
@@ -144,6 +154,9 @@ export class TrafficSystem {
 
   private readonly point = new THREE.Vector3();
   private readonly tangent = new THREE.Vector3();
+  private hitPen = 0;
+  private hitNx = 0;
+  private hitNz = 0;
 
   /* Fallback template resources (owned; disposed once). */
   private readonly bodyGeo: THREE.BoxGeometry;
@@ -224,7 +237,7 @@ export class TrafficSystem {
     scene.add(this.group);
   }
 
-  update(dt: number, playerPos: THREE.Vector3): void {
+  update(dt: number, playerPos: THREE.Vector3, playerForward?: THREE.Vector3): void {
     if (this.disposed) return;
     if (!this.initialized) this.tryInit(playerPos);
     if (this.cars.length === 0) return;
@@ -233,6 +246,16 @@ export class TrafficSystem {
     if (step <= 0) return;
     const px = playerPos && Number.isFinite(playerPos.x) ? playerPos.x : 0;
     const pz = playerPos && Number.isFinite(playerPos.z) ? playerPos.z : 0;
+    let pfx = playerForward && Number.isFinite(playerForward.x) ? playerForward.x : 0;
+    let pfz = playerForward && Number.isFinite(playerForward.z) ? playerForward.z : 1;
+    const pfLen = Math.hypot(pfx, pfz);
+    if (pfLen > 1e-4) {
+      pfx /= pfLen;
+      pfz /= pfLen;
+    } else {
+      pfx = 0;
+      pfz = 1;
+    }
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
@@ -279,8 +302,29 @@ export class TrafficSystem {
         const ahead = pdx * fx + pdz * fz;
         const lateral = pdx * rx + pdz * rz;
         const absLat = Math.abs(lateral);
-        if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
-          car.bump = BUMP_TIME;
+        if (pDistSq < 100) {
+          const pen = this.detectPlayerContact(car, px, pz, pfx, pfz);
+          if (pen > 0) {
+            /* Real bodywork contact: plant this car, then shove it clear
+               along its own spline/lane so the two cars separate. */
+            car.stun = Math.max(car.stun, TRAFFIC_STUN_TIME);
+            car.bump = Math.max(car.bump, 0.35);
+            const nfx = this.hitNx * fx + this.hitNz * fz;
+            const nrx = this.hitNx * rx + this.hitNz * rz;
+            const shove = Math.min(0.8, pen * 0.55 + 0.04);
+            if (Math.abs(nfx) >= Math.abs(nrx)) {
+              car.s -= car.dir * (nfx >= 0 ? 1 : -1) * shove;
+            } else {
+              car.bias = clamp(
+                car.bias - (nrx >= 0 ? 1 : -1) * shove,
+                -biasLimit,
+                biasLimit,
+              );
+            }
+            this.placeCar(car);
+          } else if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
+            car.bump = BUMP_TIME;
+          }
         }
         if (ahead > 0 && ahead < PLAYER_RANGE && absLat < playerFollowLat) {
           /* Speed from which BRAKE can still stop within (ahead - stopGap). */
@@ -288,7 +332,9 @@ export class TrafficSystem {
           const vAllow = gap > 0 ? Math.sqrt(2 * PLANNING_DECEL * gap) : 0;
           if (vAllow < target) target = vAllow;
         }
-        if (ahead > -1 && ahead < 18 && absLat < playerFollowLat) {
+        /* Bias aside for a player alongside/ahead, and also for a faster
+           player closing from behind so the car yields instead of blocking. */
+        if (ahead > -30 && ahead < 18 && absLat < playerFollowLat) {
           biasTarget = (lateral >= 0 ? -1 : 1) * biasLimit;
         }
         if (ahead > 0.6 && absLat < playerHardLat) {
@@ -298,9 +344,14 @@ export class TrafficSystem {
         }
       }
 
-      /* Struck/yield reaction: slow and brake after contact, keep the lane so
-         the player can steer around, then resume cruise once clear. */
-      if (car.bump > 0) {
+      /* Struck/yield reaction: after a real hit the car is planted briefly
+         (zero drive, hard brake), then resumes cruise once clear. */
+      const planted = car.stun > 0;
+      if (planted) {
+        car.stun = Math.max(0, car.stun - step);
+        target = 0;
+        biasTarget = 0;
+      } else if (car.bump > 0) {
         if (target > BUMP_SPEED) target = BUMP_SPEED;
         car.bump = Math.max(0, car.bump - step);
       }
@@ -362,7 +413,7 @@ export class TrafficSystem {
       if (!Number.isFinite(car.speed)) car.speed = 0;
       car.speed = Math.max(0, car.speed);
       if (target < car.speed) {
-        car.speed = Math.max(target, car.speed - BRAKE * step);
+        car.speed = Math.max(target, car.speed - (planted ? BRAKE * 2.0 : BRAKE) * step);
       } else {
         car.speed = Math.min(target, car.speed + ACCEL * step);
       }
@@ -397,6 +448,7 @@ export class TrafficSystem {
 
       /* Brake / tail lamps. */
       const braking =
+        planted ||
         car.bump > 0 ||
         target < car.speed - 0.15 ||
         car.speed < car.cruise * 0.86;
@@ -419,6 +471,73 @@ export class TrafficSystem {
     }
 
     this.resolveCollisions();
+  }
+
+  /**
+   * Deepest overlap between the player's two-circle footprint and this car's
+   * oriented box. Writes the box -> player contact normal into hitNx/hitNz
+   * and returns penetration depth (0 = no contact). Allocation-free.
+   */
+  private detectPlayerContact(
+    car: TrafficCar,
+    px: number,
+    pz: number,
+    pfx: number,
+    pfz: number,
+  ): number {
+    const cfx = car.fx;
+    const cfz = car.fz;
+    const crx = car.rx;
+    const crz = car.rz;
+    const cx = car.group.position.x;
+    const cz = car.group.position.z;
+    let best = 0;
+    let bestNx = 0;
+    let bestNz = 0;
+    for (let end = -1; end <= 1; end += 2) {
+      const qx = px + pfx * PLAYER_CIRCLE_OFFSET * end;
+      const qz = pz + pfz * PLAYER_CIRCLE_OFFSET * end;
+      const dx = qx - cx;
+      const dz = qz - cz;
+      const localF = dx * cfx + dz * cfz;
+      const localR = dx * crx + dz * crz;
+      const nearF = clamp(localF, -TRAFFIC_HALF_LENGTH, TRAFFIC_HALF_LENGTH);
+      const nearR = clamp(localR, -TRAFFIC_HALF_WIDTH, TRAFFIC_HALF_WIDTH);
+      const dF = localF - nearF;
+      const dR = localR - nearR;
+      const d2 = dF * dF + dR * dR;
+      let pen: number;
+      let nF: number;
+      let nR: number;
+      if (d2 > 1e-8) {
+        const dist = Math.sqrt(d2);
+        if (dist >= PLAYER_CIRCLE_RADIUS) continue;
+        pen = PLAYER_CIRCLE_RADIUS - dist;
+        nF = dF / dist;
+        nR = dR / dist;
+      } else {
+        const faceF = TRAFFIC_HALF_LENGTH - Math.abs(localF);
+        const faceR = TRAFFIC_HALF_WIDTH - Math.abs(localR);
+        if (faceF < faceR) {
+          nF = localF >= 0 ? 1 : -1;
+          nR = 0;
+          pen = faceF + PLAYER_CIRCLE_RADIUS;
+        } else {
+          nF = 0;
+          nR = localR >= 0 ? 1 : -1;
+          pen = faceR + PLAYER_CIRCLE_RADIUS;
+        }
+      }
+      if (pen > best) {
+        best = pen;
+        bestNx = nF * cfx + nR * crx;
+        bestNz = nF * cfz + nR * crz;
+      }
+    }
+    this.hitPen = best;
+    this.hitNx = bestNx;
+    this.hitNz = bestNz;
+    return best;
   }
 
   /**
@@ -472,6 +591,8 @@ export class TrafficSystem {
               rear.s -= rear.dir * overlap * 0.55;
               front.s += front.dir * overlap * 0.45;
               if (rear.speed > front.speed) rear.speed = front.speed;
+              rear.stun = Math.max(rear.stun, 0.9);
+              front.stun = Math.max(front.stun, 0.35);
               rear.bump = Math.max(rear.bump, 0.45);
               front.bump = Math.max(front.bump, 0.2);
               this.npcContacts++;
@@ -487,13 +608,21 @@ export class TrafficSystem {
             }
           } else {
             /* Opposing directions should never share a lane, but if a
-               junction / bias brings them together, both brake and steer
-               apart instead of passing through each other. */
+               junction / bias brings them together, separate them on both
+               axes (never just brake and let them overlap). */
             const side = al >= 0 ? 1 : -1;
             a.bias = clamp(a.bias - side * 0.75, -1.7, 1.7);
             b.bias = clamp(b.bias + side * 0.75, -1.7, 1.7);
+            const alongOverlap = halfF * 2 - Math.abs(af);
+            if (alongOverlap > 0) {
+              const sgn = af >= 0 ? -1 : 1;
+              a.s += sgn * a.dir * alongOverlap * 0.5;
+              b.s += sgn * b.dir * alongOverlap * 0.5;
+            }
             a.speed = Math.min(a.speed, 4.5);
             b.speed = Math.min(b.speed, 4.5);
+            a.stun = Math.max(a.stun, 0.85);
+            b.stun = Math.max(b.stun, 0.85);
             a.bump = Math.max(a.bump, 0.5);
             b.bump = Math.max(b.bump, 0.5);
             this.npcContacts++;
@@ -841,8 +970,12 @@ export class TrafficSystem {
         radius: TRAFFIC_COLLIDER_RADIUS,
         height: TRAFFIC_COLLIDER_HEIGHT,
         kind: 'traffic',
+        halfLength: TRAFFIC_HALF_LENGTH,
+        halfWidth: TRAFFIC_HALF_WIDTH,
+        yaw: 0,
       },
       bump: 0,
+      stun: 0,
     };
     this.placeCar(car);
     return car;
@@ -880,9 +1013,11 @@ export class TrafficSystem {
     col.x = x;
     col.y = y;
     col.z = z;
+    col.yaw = Math.atan2(car.fx, car.fz);
     if (!Number.isFinite(car.bump)) car.bump = 0;
+    if (!Number.isFinite(car.stun)) car.stun = 0;
 
-    const yaw = Math.atan2(car.fx, car.fz);
+    const yaw = col.yaw;
     const hAhead = this.world.heightAt(
       x + car.fx * 1.4,
       z + car.fz * 1.4,
@@ -1006,6 +1141,29 @@ export class TrafficSystem {
   }
 
 
+  /** QA/debug readback of the live fleet (positions, headings, stun state). */
+  mapTrafficState(): Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    speed: number;
+    stun: number;
+  }> {
+    const out: Array<{ x: number; z: number; yaw: number; speed: number; stun: number }> = [];
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (!car.group.visible) continue;
+      out.push({
+        x: car.collider.x,
+        z: car.collider.z,
+        yaw: car.collider.yaw ?? 0,
+        speed: car.speed,
+        stun: car.stun,
+      });
+    }
+    return out;
+  }
+
   /** QA readback: totals, GLB visuals, visible cars, covered routes, contacts. */
   getStats(): {
     cars: number;
@@ -1013,15 +1171,18 @@ export class TrafficSystem {
     visible: number;
     routes: number;
     contacts: number;
+    stunned: number;
     overlaps: number;
   } {
     let glb = 0;
     let visible = 0;
+    let stunned = 0;
     const routes = new Set<string>();
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.visual) glb++;
       if (c.group.visible) visible++;
+      if (c.stun > 0) stunned++;
       routes.add(c.spline.id);
     }
     let overlaps = 0;
@@ -1045,6 +1206,7 @@ export class TrafficSystem {
       visible,
       routes: routes.size,
       contacts: this.npcContacts,
+      stunned,
       overlaps,
     };
   }

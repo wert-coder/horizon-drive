@@ -224,3 +224,22 @@ task changes state. Keep IDs stable.
       within ~0.5 s of release
 - [x] W9-04 `qa:handling` 9 checks + `__HD__.setTrafficEnabled` QA hook;
       `qa:smoke` drift stage uses a short handbrake flick; docs, deploy v0.5.3
+
+## Wave 10 — solid traffic, crash hold, terrain & map (v0.5.4)
+
+- [x] W10-01 Oriented traffic colliders (`halfLength 2.12`, `halfWidth 0.98`,
+      yaw) on static + endless fleets; player body = two 1.0 m circles offset
+      ±1.12 m; up to five contact passes so pile-ups cannot leave overlap
+- [x] W10-02 Crash hold: impacts ≥ 1.6 m/s plant the car for
+      0.42 + 0.72·intensity s with neutral controls, damped velocity/yaw,
+      brake lights and a physics-snapped render pose; `crashHold` telemetry
+- [x] W10-03 NPC stun after real contact (1.15 s static/endless, 0.9/0.35 s
+      NPC-NPC rear/front, 0.85 s opposing) and 5 cm same-direction separation
+      margin; no persistent NPC-NPC overlaps
+- [x] W10-04 Endless streaming: rebuild outer tiles when a strip chunk is
+      added/removed, weld edge normals from the shared surface function,
+      corridor-following skirt, `tileRebuilds` telemetry; no stale trenches
+- [x] W10-05 Minimap: 160×160 hillshaded relief basemap, exact nice-value
+      scale bar, clamped crop/focused arrow, endless relief + decluttered
+      traffic dots, `__HD__.mapDebug()`; `qa:endless`/`qa:handling` updated;
+      docs, deploy v0.5.4

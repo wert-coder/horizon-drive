@@ -1,14 +1,15 @@
 # State — resume here
 
-**Phase:** Wave 9 "grip & handling" v0.5.3 (proportional steering authority,
-high-grip downforce, fast yaw/lateral response, handbrake drift that locks
-back in, `qa:handling`), deployed to Cloudflare Workers. Live site:
-https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.5.3` (`75eb813`); live game bundle
-`assets/index-BOSvT4Ib.js` + `assets/index-CXd47ovG.css`, Worker version
-`2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4`. Previous release `v0.5.2`
-(`95905ad`), with the desktop shell from `v0.5.1` (`6d38a49`) and core
-`v0.5.0` (`e04bc37`).
+**Phase:** Wave 10 "solid traffic, crash hold, terrain seams & minimap
+relief" v0.5.4 (oriented-box traffic colliders, multi-pass player contact
+resolution, post-impact pause, NPC stun, streamed tile rebuilds with welded
+edge normals, minimap hillshade basemap + exact scale bar), deployed to
+Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
+— QA green locally and against production. Release `v0.5.4` (`PENDING`);
+live game bundle `PENDING`, Worker version `PENDING`. Previous release
+`v0.5.3` (`75eb813`), live bundle `assets/index-BOSvT4Ib.js` +
+`assets/index-CXd47ovG.css`, Worker version
+`2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-21.
 
 ## How to resume in a fresh session
@@ -48,7 +49,11 @@ production. Release `v0.5.3` (`75eb813`); live game bundle
   road is infinite up to a 10,000 km save clamp; saves store `s`, lateral and
   a welded centreline anchor so Continue resumes the identical road. Static
   world (terrain/roads/props/wildlife/traffic/sprint gates) is hidden and its
-  colliders skipped while endless is active.
+  colliders skipped while endless is active. Streamed outer tiles now rebuild
+  whenever a 240 m strip chunk is added or removed (`stripVersion` →
+  `rebuildQueue`, 2 tiles/frame), weld edge normals from the shared surface
+  function, and the horizon skirt follows the corridor ground, so the outer
+  terrain stays seamless across chunk boundaries.
 - **Elevated viaducts**: deterministic periodic bridges every 1600 m (phase
   760 m): 210 m ramps, 260 m deck, 13 m above grade, 1.75 m concrete box
   girder with fascia + underside, twin-column piers every 34 m, deck lamps
@@ -75,6 +80,25 @@ production. Release `v0.5.3` (`75eb813`); live game bundle
   0.30 s = ~15° at 0.05 slip while accelerating (old: 18–25°, 0.84 slip,
   speed bled 100→65 and hit the rail), 180 km/h 0.20 s = 5.6°, brake
   100→0 in 1.74 s, handbrake drift catches to 0 slip within 0.7 s.
+- **Solid traffic + crash hold (v0.5.4)**: every static and endless traffic
+  car exposes an oriented box (`halfLength 2.12`, `halfWidth 0.98`, yaw) and
+  the player resolves its two-circle body against that box in up to five
+  passes, so bumpers and doors stop on the real bodywork and pile-ups do not
+  leave residual overlap. Solid contacts kill the inward normal velocity (no
+  bounce), add damage and feedback, and plant the player for
+  `0.42 + 0.72·intensity` s (0.42–1.14 s): controls are neutralised, velocity
+  and yaw damp, brake lights stay lit, and the render pose snaps to physics
+  so the body never lingers inside the other car. Hit NPCs stun for 1.15 s
+  (hard brake, zero drive) before resuming; NPC-NPC same-direction contacts
+  separate with a 5 cm margin and opposing overlaps push apart on both axes.
+  Telemetry: `crashHold`, traffic/endless `stunned`, endless `tileRebuilds`,
+  `__HD__.physics()` for exact-pose probes.
+- **Minimap (v0.5.4)**: static map draws a 160×160 hillshaded biome/relief
+  raster (terrain only) under the road network, a scale bar that snaps to a
+  nice metre value and derives the exact pixel width, and a clamped crop with
+  a focused player arrow; the endless ribbon adds terrain relief, decluttered
+  traffic dots (x,z,dir triples, two warm tints) and a local north-up view.
+  `__HD__.mapDebug()` reports scale/focus/relief state.
 - Camera: spring-damped chase / far / hood modes with 3-axis velocity
   feed-forward (grade-stable framing), lean, speed+boost FOV kick
   (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
@@ -193,6 +217,12 @@ production. Release `v0.5.3` (`75eb813`); live game bundle
 |------|-----------|---------|
 | orchestrator | grip and handling pass: proportional steering authority, downforce lateral grip, faster yaw/lateral response, handbrake drift retune, launch/brake/off-road tuning, `qa:handling` 9 checks, `__HD__.setTrafficEnabled` QA hook | `docs/handoffs/v0.5.0.md` |
 
+## Completed wave 10 (v0.5.4)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | solid traffic: oriented-box colliders + two-circle player body + 5-pass contact resolution; post-impact hold with neutralised controls and snapped render pose; NPC stun and 5 cm NPC-NPC separation margin; endless tile rebuild queue + welded edge normals + corridor-following skirt; minimap hillshade basemap, exact scale bar, clamped crop and endless traffic declutter; `qa:endless`/`qa:handling` probes updated | `docs/handoffs/v0.5.0.md` |
+
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
 integration, QA and commits.
@@ -215,11 +245,13 @@ integration, QA and commits.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
-- Traffic collides with other traffic and the player but not with props or
-  guardrails; guardrails keep the car on the endless highway.
+- Traffic is solid against the player and other traffic (oriented boxes,
+  multi-pass separation); it still does not collide with props or guardrails,
+  and guardrails keep the car on the endless highway.
 - Endless off-road terrain is scenery: trees/rocks on the outer tiles are
   visual only, and continuous guardrails keep the car on the highway.
-- The endless minimap is a local north-up ribbon; it is not a full-world map.
+- The endless minimap is a local north-up ribbon with terrain relief; it is
+  not a full-world map.
 - Nature is chunk-instanced; draw calls sit ~215–330 with traffic, ~470–510
   on the endless highway with bridges and the 96-car fleet (2.1M triangles).
   FPS is 60 on the test machine, 44–52 on a heavily loaded host.

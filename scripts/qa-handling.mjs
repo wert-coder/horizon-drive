@@ -274,9 +274,9 @@ check(
 );
 
 // Handbrake drift: it should rotate, then catch again when X is released.
-// The window stops at 0.9 s: the car is left pointing at the corner exit and
-// would leave the carriageway if held straight any longer.
-r = await run({ speed: 70, steerMs: 300, postMs: 900, handbrake: true, bias: -2 });
+// The window stops at 0.8 s: the car is left pointing at the corner exit and
+// reaches the guardrail if held straight any longer.
+r = await run({ speed: 70, steerMs: 300, postMs: 800, handbrake: true, bias: -2 });
 const driftSeen = r.driftSeen;
 const caught = r.at(0.7);
 check(

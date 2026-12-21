@@ -252,19 +252,20 @@ check(
   }),
 );
 
-// Speed cue: sustained high speed must drive the camera-space wind streaks
-// up to readable opacity/length, then let them fade once the car slows down.
+// Speed cue: the sustained acceleration run must drive the camera-space wind
+// streaks up to readable opacity/length (sampled while still at speed; the
+// long straight-line run above may end on a curve or against traffic).
 const windOk =
-  long.speedKph > 55 &&
-  long.wind.active === true &&
-  long.wind.streaks === 64 &&
-  long.wind.opacity >= 0.06 &&
-  long.wind.length >= 2.0 &&
-  Math.abs(long.wind.speedKph - long.speedKph) < 8;
+  drive.speedKph > 55 &&
+  drive.wind.active === true &&
+  drive.wind.streaks === 64 &&
+  drive.wind.opacity >= 0.06 &&
+  drive.wind.length >= 2.0 &&
+  Math.abs(drive.wind.speedKph - drive.speedKph) < 8;
 check(
   'speed wind streaks build with speed',
   windOk,
-  JSON.stringify(long.wind),
+  JSON.stringify(drive.wind),
 );
 
 // Guardrail crash: drive up to speed, then steer hard into an active rail

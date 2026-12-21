@@ -38,6 +38,10 @@ const MAP_INTERVAL_MS = 40;
 const TEXT_INTERVAL_MS = 180;
 const MAP_VIEW_METERS = 700;
 const MAP_WORLD_RES = 2048;
+/** Coarse terrain raster resolution for the minimap relief basemap. */
+const MAP_RELIEF_RES = 160;
+/** Nice scale-bar lengths in metres (picked to suit the map width). */
+const MAP_SCALE_STEPS = [50, 100, 150, 200, 250, 300, 400, 500];
 const HINT_MS = 12_000;
 const DRIFT_LINGER_MS = 1500;
 const TOAST_HOLD_MS = 1500;
@@ -51,7 +55,7 @@ const FONT_STACK =
 export interface EndlessMapSource {
   /** World x,z pairs of the centreline around the player. */
   fillMapPolyline(out: number[], range: number): void;
-  /** World x,z pairs of live traffic. */
+  /** World x,z,dir triples of live traffic. */
   fillMapTraffic(out: number[]): void;
 }
 
@@ -70,6 +74,15 @@ function clamp01(value: number): number {
 
 function finiteOr(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function smooth01(edge0: number, edge1: number, value: number): number {
+  const t = clamp01((value - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+function mixChannel(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 function formatClock(timeOfDay: number): string {
@@ -199,6 +212,10 @@ export class HUD {
   private mapScale = 0;
   private mapWorldSize = 0;
   private mapSplineCount = -1;
+  private mapScaleMetres = 0;
+  private mapScaleBarPx = 0;
+  private mapFocusX = 0;
+  private mapFocusZ = 0;
   private endlessMap: EndlessMapSource | null = null;
   private readonly endlessRoad: number[] = [];
   private readonly endlessTraffic: number[] = [];
@@ -319,6 +336,29 @@ export class HUD {
     this.endlessMap = source;
     this.mapEl.classList.toggle('is-endless', source !== null);
     if (!source) this.mapSplineCount = -1;
+  }
+
+  /** QA readback: scale-bar accuracy and basemap/relief presence. */
+  getMapDebug(): {
+    viewMetres: number;
+    scaleMetres: number;
+    scaleBarPx: number;
+    mapWidth: number;
+    relief: boolean;
+    endless: boolean;
+    focusX: number;
+    focusZ: number;
+  } {
+    return {
+      viewMetres: MAP_VIEW_METERS,
+      scaleMetres: this.mapScaleMetres,
+      scaleBarPx: +this.mapScaleBarPx.toFixed(2),
+      mapWidth: +this.mapW.toFixed(1),
+      relief: this.mapImage !== null,
+      endless: this.endlessMap !== null,
+      focusX: +this.mapFocusX.toFixed(1),
+      focusZ: +this.mapFocusZ.toFixed(1),
+    };
   }
 
   setVisible(visible: boolean): void {
@@ -865,6 +905,92 @@ export class HUD {
     this.mapSplineCount = -1;
   }
 
+  /**
+   * Hillshaded biome raster for the static world map. Sampled on a coarse grid
+   * (reliefAt = terrain only, no road blending) then upscaled with smoothing,
+   * so it stays a one-off ~30 ms build instead of touching the frame budget.
+   */
+  private buildReliefCanvas(size: number): HTMLCanvasElement | null {
+    const n = MAP_RELIEF_RES;
+    const canvas = document.createElement('canvas');
+    canvas.width = n;
+    canvas.height = n;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const heights = new Float32Array(n * n);
+    const step = size / (n - 1);
+    const half = size / 2;
+    const reliefAt = this.world.reliefAt;
+    for (let r = 0; r < n; r += 1) {
+      const z = -half + r * step;
+      for (let c = 0; c < n; c += 1) {
+        const x = -half + c * step;
+        heights[r * n + c] = reliefAt
+          ? reliefAt.call(this.world, x, z)
+          : this.world.heightAt(x, z);
+      }
+    }
+
+    const image = ctx.createImageData(n, n);
+    const data = image.data;
+    // Light from the north-west, matching the map's upper-left readability.
+    const lx = -0.5;
+    const ly = 0.66;
+    const lz = -0.56;
+    for (let r = 0; r < n; r += 1) {
+      const z = -half + r * step;
+      for (let c = 0; c < n; c += 1) {
+        const i = r * n + c;
+        const x = -half + c * step;
+        const h = heights[i];
+        const hl = heights[r * n + (c > 0 ? c - 1 : c)];
+        const hr = heights[r * n + (c < n - 1 ? c + 1 : c)];
+        const hd = heights[(r > 0 ? r - 1 : r) * n + c];
+        const hu = heights[(r < n - 1 ? r + 1 : r) * n + c];
+        let nx = (hl - hr) / (2 * step);
+        let nz = (hd - hu) / (2 * step);
+        const len = Math.hypot(nx, 1, nz);
+        nx /= len;
+        nz /= len;
+        const ny = 1 / len;
+        const slope = 1 - ny;
+        const shade = 0.6 + 0.62 * Math.max(0, nx * lx + ny * ly + nz * lz);
+
+        // Dry pasture vs. lush grass, driven by a cheap broad sine patchwork.
+        const patch =
+          0.5 +
+          0.5 *
+            Math.sin(x * 0.0039 + z * 0.0023) *
+            Math.cos(x * 0.0019 - z * 0.0031);
+        let cr = mixChannel(44, 102, patch * 0.78);
+        let cg = mixChannel(72, 96, patch * 0.78);
+        let cb = mixChannel(48, 62, patch * 0.78);
+        // Steep faces turn to rock; low basins pick up sand; high peaks snow.
+        const rock = smooth01(0.24, 0.62, slope);
+        cr = mixChannel(cr, 96, rock);
+        cg = mixChannel(cg, 91, rock);
+        cb = mixChannel(cb, 82, rock);
+        const sand = 1 - smooth01(-11, -5, h);
+        cr = mixChannel(cr, 128, sand * 0.9);
+        cg = mixChannel(cg, 114, sand * 0.9);
+        cb = mixChannel(cb, 86, sand * 0.9);
+        const snow = smooth01(88, 140, h);
+        cr = mixChannel(cr, 205, snow * 0.9);
+        cg = mixChannel(cg, 212, snow * 0.9);
+        cb = mixChannel(cb, 218, snow * 0.9);
+
+        const o = i * 4;
+        data[o] = Math.max(0, Math.min(255, cr * shade));
+        data[o + 1] = Math.max(0, Math.min(255, cg * shade));
+        data[o + 2] = Math.max(0, Math.min(255, cb * shade));
+        data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvas;
+  }
+
   private rebuildMapImage(): void {
     const size = Math.max(1, this.world.size || 4000);
     if (
@@ -892,6 +1018,29 @@ export class HUD {
     bg.addColorStop(1, '#04080e');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, res, res);
+
+    /* Terrain relief: a soft hillshaded biome raster under the road network,
+       so the map reads as a place instead of a void. Built once per world. */
+    const relief = this.buildReliefCanvas(size);
+    if (relief) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(relief, 0, 0, res, res);
+      // Navy grade keeps the terrain dark enough for bright HUD chrome.
+      ctx.fillStyle = 'rgba(6, 15, 26, 0.36)';
+      ctx.fillRect(0, 0, res, res);
+      const edge = ctx.createRadialGradient(
+        res / 2,
+        res / 2,
+        res * 0.3,
+        res / 2,
+        res / 2,
+        res * 0.74,
+      );
+      edge.addColorStop(0, 'rgba(4, 8, 14, 0)');
+      edge.addColorStop(1, 'rgba(4, 8, 14, 0.62)');
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, res, res);
+    }
 
     // World-space grid: 100 m minor, 500 m major.
     const half = size / 2;
@@ -1024,8 +1173,15 @@ export class HUD {
     ctx.fillStyle = ACCENT;
     ctx.fill();
 
-    // Scale bar.
-    const barW = Math.round(w * 0.28);
+    // Scale bar: pick a nice round distance, then derive its exact pixel
+    // length from the map scale so the label and the drawn bar always agree.
+    const targetW = w * 0.28;
+    let metres = MAP_SCALE_STEPS[0];
+    for (let i = 0; i < MAP_SCALE_STEPS.length; i += 1) {
+      const candidate = MAP_SCALE_STEPS[i];
+      if (candidate * (w / MAP_VIEW_METERS) <= targetW * 1.02) metres = candidate;
+    }
+    const barW = (metres * w) / MAP_VIEW_METERS;
     const barY = h - 19;
     const barX = cx - barW / 2;
     ctx.strokeStyle = 'rgba(245, 247, 252, 0.5)';
@@ -1038,10 +1194,11 @@ export class HUD {
     ctx.moveTo(barX + barW, barY - 3);
     ctx.lineTo(barX + barW, barY + 2);
     ctx.stroke();
-    const metres = Math.round((MAP_VIEW_METERS * barW) / w / 10) * 10;
     ctx.font = `600 7.5px ${FONT_STACK}`;
     ctx.fillStyle = 'rgba(245, 247, 252, 0.55)';
     ctx.fillText(`${metres} M`, cx, barY - 8);
+    this.mapScaleMetres = metres;
+    this.mapScaleBarPx = barW;
 
     this.mapChrome = canvas;
   }
@@ -1081,16 +1238,25 @@ export class HUD {
       }
       const crop = MAP_VIEW_METERS * this.mapScale;
       const offset = this.mapWorldSize / 2;
-      const sx = (px + offset) * this.mapScale - crop / 2;
-      const sy = (pz + offset) * this.mapScale - crop / 2;
+      const maxS = Math.max(0, image.width - crop);
+      const sx = Math.max(0, Math.min(maxS, (px + offset) * this.mapScale - crop / 2));
+      const sy = Math.max(0, Math.min(maxS, (pz + offset) * this.mapScale - crop / 2));
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(image, sx, sy, crop, crop, 0, 0, w, h);
+      // World position at the centre of the (clamped) crop, so the player
+      // arrow slides off-centre near the world edge instead of the map
+      // stretching or showing blank pixels.
+      this.mapFocusX = (sx + crop / 2) / this.mapScale - offset;
+      this.mapFocusZ = (sy + crop / 2) / this.mapScale - offset;
     }
 
     // Player arrow. North is world -Z, so screen up is -Z.
     const heading = Math.atan2(fx, -fz);
+    const pxPerM = w / MAP_VIEW_METERS;
+    const arrowX = cx + (px - this.mapFocusX) * pxPerM;
+    const arrowY = cy + (pz - this.mapFocusZ) * pxPerM;
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(arrowX, arrowY);
     ctx.rotate(heading);
 
     // Heading cone.
@@ -1148,6 +1314,8 @@ export class HUD {
     const cx = w / 2;
     const cy = h / 2;
     const scale = w / MAP_VIEW_METERS;
+    this.mapFocusX = px;
+    this.mapFocusZ = pz;
 
     // Soft ground grid, 100 m cells anchored to the world.
     const grid = 100 * scale;
@@ -1197,16 +1365,21 @@ export class HUD {
       ctx.setLineDash([]);
     }
 
+    // Live traffic: small warm dots (x,z,dir triples) so the ribbon stays the
+    // dominant read instead of being buried under oversized markers.
     source.fillMapTraffic(this.endlessTraffic);
     const cars = this.endlessTraffic;
-    if (cars.length >= 2) {
-      ctx.fillStyle = '#ffb46e';
-      for (let i = 0; i < cars.length; i += 2) {
+    if (cars.length >= 3) {
+      const r2 = (Math.min(w, h) / 2 - 4) * (Math.min(w, h) / 2 - 4);
+      for (let i = 0; i < cars.length; i += 3) {
         const x = cx + (cars[i] - px) * scale;
         const y = cy + (cars[i + 1] - pz) * scale;
-        if (x < -6 || x > w + 6 || y < -6 || y > h + 6) continue;
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy > r2) continue;
+        ctx.fillStyle = cars[i + 2] > 0 ? 'rgba(255, 196, 122, 0.88)' : 'rgba(255, 138, 106, 0.88)';
         ctx.beginPath();
-        ctx.arc(x, y, 2.1, 0, TAU);
+        ctx.arc(x, y, 1.35, 0, TAU);
         ctx.fill();
       }
     }
