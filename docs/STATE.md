@@ -5,8 +5,9 @@ relief" v0.5.4 (oriented-box traffic colliders, multi-pass player contact
 resolution, post-impact pause, NPC stun, streamed tile rebuilds with welded
 edge normals, minimap hillshade basemap + exact scale bar), deployed to
 Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.4` (`PENDING`);
-live game bundle `PENDING`, Worker version `PENDING`. Previous release
+— QA green locally and against production. Release `v0.5.4` (`955c926`);
+live game bundle `assets/index-CrN-GfFp.js` + `assets/index-CXd47ovG.css`,
+Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
 `v0.5.3` (`75eb813`), live bundle `assets/index-BOSvT4Ib.js` +
 `assets/index-CXd47ovG.css`, Worker version
 `2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4`. Core `v0.5.0` (`e04bc37`).

@@ -533,7 +533,7 @@ solid, and pause for a moment before riding off when crashed.
 | Terrain streaming | Driving across the s=6240 strip boundary queued and rebuilt all 25 outer tiles (`tileRebuilds` 8 → 25, `queuedTiles` 0, `tiles` 25, `chunks` 8) with no stale trench; edge normals are recomputed from the shared surface function and the skirt follows the corridor ground. Clean aerial/oblique screenshots show continuous shading |
 | Minimap | Static map draws a 160×160 hillshaded relief raster under the roads; `__HD__.mapDebug()` reports `relief: true`, `scaleMetres: 150`, `mapWidth: 185`, `scaleBarPx: 39.64` (150/700 × 185). Endless ribbon adds relief, circle-clipped two-tone traffic dots and the same exact scale bar |
 | QA | Local: `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:handling` 9/9, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:visual` pass; 0 console issues. `qa:endless` now samples wind on the clean acceleration run (the long straight run can end on a curve), and `qa:handling`'s drift window is 0.8 s so the exit guardrail does not contaminate the catch test |
-| Live (production) | PENDING |
+| Live (production) | Bundle `assets/index-CrN-GfFp.js` + `assets/index-CXd47ovG.css`, Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. `qa:aaa` 19/19, `qa:endless` 15/15, `qa:handling` 9/9, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:visual` pass; 0 console issues |
 
 ## Reproduce manually
 
