@@ -515,6 +515,7 @@ Measured on the static highway arc with `qa:handling` (traffic paused via
 | `qa:handling` | 9/9 checks, 0 console issues (3 consecutive runs) |
 | `qa:smoke` drift stage | 2.0 s run-up + 0.35 s right handbrake flick stays on asphalt; 04-drift shows drift smoke/score; 05-boost stays clear of trees |
 | Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:smoke` / `qa:sprint` / `qa:visual` (18 shots) pass, 0 console issues |
+| Live (production) | `qa:handling` 9/9 (0–100 4.51 s, tap 6.5° / 3.2 m / 0.03 slip, full lock 14.4° / 0.05 slip / 100→119, 180 km/h 5.4°, brake 1.74 s, drift catches to 0 slip), `qa:aaa` 19/19, `qa:endless` 15/15, `qa:mobile` 19/19, `qa:preview` 21/21, 0 console issues. Bundle `assets/index-BOSvT4Ib.js` + `assets/index-CXd47ovG.css`, Worker version `2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4` |
 
 ## Reproduce manually
 

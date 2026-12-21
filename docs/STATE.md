@@ -4,10 +4,11 @@
 high-grip downforce, fast yaw/lateral response, handbrake drift that locks
 back in, `qa:handling`), deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.5.3`; live game bundle and Worker version are
-recorded in `docs/QA.md` after deploy. Previous release `v0.5.2` (`95905ad`),
-with the desktop shell from `v0.5.1` (`6d38a49`) and core `v0.5.0`
-(`e04bc37`).
+production. Release `v0.5.3` (`75eb813`); live game bundle
+`assets/index-BOSvT4Ib.js` + `assets/index-CXd47ovG.css`, Worker version
+`2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4`. Previous release `v0.5.2`
+(`95905ad`), with the desktop shell from `v0.5.1` (`6d38a49`) and core
+`v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-21.
 
 ## How to resume in a fresh session
