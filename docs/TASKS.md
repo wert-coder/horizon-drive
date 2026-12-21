@@ -209,3 +209,18 @@ task changes state. Keep IDs stable.
       landscape unchanged
 - [x] W8-04 `qa:mobile` extended to 19 checks (layout overlaps, targets,
       speedo clearance, touch hint swaps); docs, deploy v0.5.2
+
+## Wave 9 — grip & handling (v0.5.3)
+
+- [x] W9-01 Proportional steering authority: yaw limit scales with
+      `|steerAngle| / maxSteer` so taps make tidy corrections while full
+      lock reaches the grip limit; 24/s yaw response, 6/s idle yaw damping
+      below 5% lock, crisp 24/26 wheel ramp and 11/18/16 input ramp
+- [x] W9-02 Grip: 25 m/s² lateral grip + 5 m/s² downforce up to 30 at 70 m/s
+      (2.6–3.1 g), 20/s lateral bleed, 7.6 traction cap, 15 m/s² brakes,
+      off-road drag 0.72, surface grip dirt 0.85 / grass 0.77 / sand 0.65
+- [x] W9-03 Handbrake retune (0.55× lateral rate, 0.72× limit, 1.95× yaw,
+      20 response) and lift-off yaw ×0.98 — dramatic slide that catches
+      within ~0.5 s of release
+- [x] W9-04 `qa:handling` 9 checks + `__HD__.setTrafficEnabled` QA hook;
+      `qa:smoke` drift stage uses a short handbrake flick; docs, deploy v0.5.3

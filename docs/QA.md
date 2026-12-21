@@ -480,12 +480,48 @@ strong radial blur + chromatic fringe on trees/guardrails, a larger glowing
 | Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:smoke` / `qa:sprint` pass, `qa:preview` 21/21, `qa:visual` pass — 0 console issues |
 | Live (production) | `qa:mobile` 19/19, `qa:aaa` 19/19, `qa:endless` 15/15, `qa:preview` 21/21, 0 console issues; live phone screenshots at 390×844 and 844×390 match the local look. Bundle `assets/index-DNzYspiE.js` + `assets/index-CXd47ovG.css`, Worker version `34ea1f8f-0be7-4a58-b381-ca29eadded6c` |
 
+### v0.5.3 follow-up — grip & handling
+
+User feedback: the car felt too slippery; better grip and handling overall.
+
+| Area | v0.5.2 | v0.5.3 |
+|---|---|---|
+| Lateral grip (asphalt) | 22 m/s² (2.24 g) flat | 25 m/s² + 5·clamp(v/70) downforce = 25–30 m/s² (2.6–3.1 g) |
+| Lateral slide bleed | 14 /s | 20 /s |
+| Steering authority | full yaw limit at any wheel angle | yaw limit ∝ `|steerAngle| / maxSteer` (part-lock gives proportionally less lateral g) |
+| Yaw response / idle damping | 18 /s, 2.0 /s | 24 /s, 6.0 /s below 5% lock |
+| Max yaw rate | 3.3 rad/s | 3.6 rad/s |
+| Keyboard/touch steer ramp | 7 press / 11 release / 12 reverse | 11 press / 18 release / 16 reverse |
+| Wheel steer ramp (`Car`) | 17 / 14 | 24 / 26 |
+| Lift-off yaw | ×0.92 | ×0.98 (still tucks in) |
+| Handbrake | 0.30× lateral rate, 0.62× limit, 2.8× yaw, 17 response | 0.55× lateral rate, 0.72× limit, 1.95× yaw, 20 response |
+| Launch traction cap | 6.7 m/s² | 7.6 m/s² |
+| Brakes | 13.5 m/s² | 15.0 m/s² |
+| Off-road | drag 0.9; dirt 0.80 / grass 0.68 / sand 0.55 | drag 0.72; dirt 0.85 / grass 0.77 / sand 0.65 |
+
+Measured on the static highway arc with `qa:handling` (traffic paused via
+`__HD__.setTrafficEnabled(false)`, headless Chromium, 4 consecutive passes):
+
+| Check | Result |
+|---|---|
+| 0–100 km/h | 4.43–4.50 s (threshold < 4.7 s) |
+| 100 km/h, 0.15 s tap | 6.6–8.3°, 3.2–4.1 m lateral, slip ≤ 0.04, 100→118 km/h |
+| 100 km/h, 0.30 s full lock | 14.1–15.0°, slip 0.05, 99→119 km/h, no damage, stays on asphalt |
+| Steering release | settles within 0.1° between +0.25 s and +0.5 s |
+| 180 km/h, 0.20 s | 5.4–6.4°, slip ≤ 0.03, 179→187 km/h, no damage |
+| 100–0 km/h brake | 1.74–1.76 s, slip 0 (threshold < 2.4 s) |
+| Handbrake + steer 0.30 s at 70 km/h | `drifting` true, maxSlip 0.36–0.41, caught to ≤ 0.1 slip by +0.7 s (~34–36°), on asphalt, 0 damage |
+| Same probe on v0.5.2 (worktree, live build) | 0.15 s tap = 18.0° / 7.7 m / 0.07 slip; 0.30 s hold = 24.9° at +0.5 s, 0.84 slip, 100→65 km/h, guardrail hits on 4 of 5 attempts; lift-off hold = 25.6°, 0.91 slip, 99→42 km/h |
+| `qa:handling` | 9/9 checks, 0 console issues (3 consecutive runs) |
+| `qa:smoke` drift stage | 2.0 s run-up + 0.35 s right handbrake flick stays on asphalt; 04-drift shows drift smoke/score; 05-boost stays clear of trees |
+| Local suite | `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:smoke` / `qa:sprint` / `qa:visual` (18 shots) pass, 0 console issues |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
-   `npm run qa:mobile`, `npm run qa:visual` (need `playwright-core`; set
-   `CHROME_PATH` if no Chromium is found).
+   `npm run qa:mobile`, `npm run qa:handling`, `npm run qa:visual` (need
+   `playwright-core`; set `CHROME_PATH` if no Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

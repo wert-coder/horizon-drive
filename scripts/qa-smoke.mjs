@@ -83,13 +83,14 @@ await shot('02-driving');
 console.log('start', JSON.stringify(await state()));
 
 await page.keyboard.down('KeyW');
-await sleep(3200);
+await sleep(2000);
 await shot('03-accelerating');
-await page.keyboard.down('KeyA');
-await sleep(900);
-await page.keyboard.up('KeyA');
+// Short handbrake flick to the right: reads as a real on-road drift with
+// tyre smoke and drift score, and leaves the car pointing down the road.
+await page.keyboard.down('KeyD');
 await page.keyboard.down('KeyX');
-await sleep(800);
+await sleep(350);
+await page.keyboard.up('KeyD');
 await page.keyboard.up('KeyX');
 await shot('04-drift');
 console.log('drift', JSON.stringify(await state()));

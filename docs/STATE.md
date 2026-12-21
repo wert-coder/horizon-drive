@@ -1,15 +1,14 @@
 # State — resume here
 
-**Phase:** Wave 8 "mobile polish" v0.5.2 (real NPC-NPC collisions, 96-car
-two-way fleets, elevated viaducts, sealed outer terrain, weathered asphalt
-+ roughness, subtle peripheral camera-space speed wind, touch-first mobile
-layout), deployed to Cloudflare Workers. Live site:
+**Phase:** Wave 9 "grip & handling" v0.5.3 (proportional steering authority,
+high-grip downforce, fast yaw/lateral response, handbrake drift that locks
+back in, `qa:handling`), deployed to Cloudflare Workers. Live site:
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production. Release `v0.5.2` (`95905ad`); live game bundle
-`assets/index-DNzYspiE.js` + `assets/index-CXd47ovG.css`, Worker version
-`34ea1f8f-0be7-4a58-b381-ca29eadded6c`. Previous release `v0.5.1`
-(`6d38a49`).
-**Last updated:** 2026-12-20.
+production. Release `v0.5.3`; live game bundle and Worker version are
+recorded in `docs/QA.md` after deploy. Previous release `v0.5.2` (`95905ad`),
+with the desktop shell from `v0.5.1` (`6d38a49`) and core `v0.5.0`
+(`e04bc37`).
+**Last updated:** 2026-12-21.
 
 ## How to resume in a fresh session
 
@@ -64,11 +63,17 @@ production. Release `v0.5.2` (`95905ad`); live game bundle
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
   countersteer, boost, terrain-aware grip, crash impacts that stop the car
   (no bounce) with damage, camera shake, HUD crash banner, audio crash,
-  smoke/dust, skid marks. Handling pass v0.3.2: speed-tapered steering lock
-  with no grip clamp (22 m/s² lateral, 14/s lateral rate), brakes 13.5 m/s²,
-  coast-down 3.4 + 0.08·v, handbrake still X-only drift. 0–100 5.0 s,
-  100 km/h full-lock 0.6 s = +22.9° with 0.07 slip, coast 100→0 in 4.6 s,
-  brake 100→0 in 1.9 s (headless probe).
+  smoke/dust, skid marks. Handling pass v0.5.3: proportional steering
+  authority (yaw limit scales with wheel angle so taps make tidy corrections
+  and full lock reaches the grip limit), 25 m/s² lateral grip (+5 m/s²
+  downforce to 30 at 70 m/s, 2.6–3.1 g), 20/s lateral bleed, 24/s yaw
+  response with 6/s idle damping, crisp 24/26 steering ramp, handbrake
+  0.55× lateral rate / 0.72× limit / 1.95× yaw, traction cap 7.6, brakes
+  15 m/s², off-road drag 0.72 and softer surface grip penalties. 0–100
+  4.4 s, 100 km/h 0.15 s tap = 6.6–8.3° / 3.2–4.1 m at 0.03 slip, full-lock
+  0.30 s = ~15° at 0.05 slip while accelerating (old: 18–25°, 0.84 slip,
+  speed bled 100→65 and hit the rail), 180 km/h 0.20 s = 5.6°, brake
+  100→0 in 1.74 s, handbrake drift catches to 0 slip within 0.7 s.
 - Camera: spring-damped chase / far / hood modes with 3-axis velocity
   feed-forward (grade-stable framing), lean, speed+boost FOV kick
   (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
@@ -127,10 +132,13 @@ production. Release `v0.5.2` (`95905ad`); live game bundle
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
   `qa:endless` (15 checks), `qa:mobile` (19 checks, incl. touch layout
-  overlap / target size / speedo clearance / menu hint swaps), `qa:preview`
-  (21 checks), `qa:visual` (18 shots) all pass with 0 console issues;
-  screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in
-  `docs/QA.md`.
+  overlap / target size / speedo clearance / menu hint swaps), `qa:handling`
+  (9 checks: launch, tap precision, full-lock grip, release settle,
+  180 km/h stability, braking, handbrake recovery; pauses static traffic via
+  `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
+  `qa:preview` (21 checks), `qa:visual` (18 shots) all pass with 0 console
+  issues; screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`);
+  log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
   `qa:aaa` passes against the live URL. Keep the deploy in sync after every
@@ -171,6 +179,18 @@ production. Release `v0.5.2` (`95905ad`); live game bundle
 | Area | Delivered | Handoff |
 |------|-----------|---------|
 | orchestrator | real NPC-NPC collisions (static + endless), 96-car two-way fleets with lane-changing overtakes, elevated viaducts with piers/lamps/signs, sealed outer terrain (18 m conform carve), weathered asphalt + roughness map, camera-space speed wind, `qa:endless` 15 checks | `docs/handoffs/v0.5.0.md` |
+
+## Completed wave 8 (v0.5.2)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | touch control layout overhaul, touch-aware menus, portrait chase-camera framing, `qa:mobile` 19 checks | `docs/handoffs/v0.5.0.md` |
+
+## Completed wave 9 (v0.5.3)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | grip and handling pass: proportional steering authority, downforce lateral grip, faster yaw/lateral response, handbrake drift retune, launch/brake/off-road tuning, `qa:handling` 9 checks, `__HD__.setTrafficEnabled` QA hook | `docs/handoffs/v0.5.0.md` |
 
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
@@ -226,6 +246,7 @@ npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
 npm run qa:endless # endless streaming, traffic, crash, save/resume
 npm run qa:mobile # touch controls on an emulated phone
+npm run qa:handling # grip, steering precision and handbrake recovery probe
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
 npm run og        # regenerate public/og.jpg from a local preview

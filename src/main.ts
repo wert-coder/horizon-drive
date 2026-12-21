@@ -74,11 +74,14 @@ const world: WorldSampler = {
 
 // Static props + dynamic traffic + grazing deer colliders. While the endless
 // highway is active the hidden static world contributes no colliders at all.
+// `trafficEnabled` is a QA-only switch used by `qa:handling` so grip probes
+// run on an empty road instead of colliding with random AI cars.
+let trafficEnabled = true;
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
     if (endless.active) return endless.queryNear(x, z, radius, out);
     props.queryNear(x, z, radius, out);
-    traffic.queryNear(x, z, radius, out);
+    if (trafficEnabled) traffic.queryNear(x, z, radius, out);
     wildlife.queryNear(x, z, radius, out);
     return out;
   },
@@ -184,7 +187,7 @@ function setStaticWorldVisible(visible: boolean): void {
   roads.group.visible = visible;
   props.group.visible = visible;
   wildlife.group.visible = visible;
-  traffic.group.visible = visible;
+  traffic.group.visible = visible && trafficEnabled;
   sprint.setWorldVisible(visible);
 }
 
@@ -397,7 +400,7 @@ engine.onFrame((dt) => {
       endless.update(dt, car.telemetry.position);
     } else {
       sprint.update(dt, car.telemetry);
-      traffic.update(dt, car.telemetry.position);
+      if (trafficEnabled) traffic.update(dt, car.telemetry.position);
       wildlife.update(dt, car.telemetry.position, input.controls.horn);
     }
     sky.update(dt, car.telemetry.position);
@@ -480,6 +483,7 @@ declare global {
       endlessRoad(range?: number): number[];
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
+      setTrafficEnabled(enabled: boolean): boolean;
     };
   }
 }
@@ -570,6 +574,11 @@ window.__HD__ = {
       }
     });
     return count;
+  },
+  setTrafficEnabled: (enabled) => {
+    trafficEnabled = !!enabled;
+    traffic.group.visible = trafficEnabled && !endless.active;
+    return trafficEnabled;
   },
   endlessRoad: (range = 800) => {
     const out: number[] = [];

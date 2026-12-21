@@ -1,9 +1,9 @@
 {
   "name": "horizon-drive",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
-  "description": "Horizon Drive \u2014 an open-world 3D driving game that runs in the browser.",
+  "description": "Horizon Drive — an open-world 3D driving game that runs in the browser.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -16,6 +16,7 @@
     "qa:visual": "node scripts/qa-visual.mjs",
     "deploy": "npm run build && npx --yes wrangler@4 deploy",
     "qa:mobile": "node scripts/qa-mobile.mjs",
+    "qa:handling": "node scripts/qa-handling.mjs",
     "og": "node scripts/og-image.mjs",
     "qa:preview": "node scripts/qa-preview.mjs"
   },

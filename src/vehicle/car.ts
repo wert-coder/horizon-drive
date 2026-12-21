@@ -36,36 +36,42 @@ const CAR_RADIUS = 1.3;
  * caps the actual turn rate at the tyre grip, so the car turns in eagerly
  * without the front washing out at speed. */
 const MAX_STEER = 0.60;
-const STEER_RATE = 17;
-const STEER_RETURN = 14;
+const STEER_RATE = 24;
+const STEER_RETURN = 26;
 
-/* Lateral grip. 22 m/s^2 ~ 2.24 g on asphalt: planted and eager, still
- * arcade-readable. Drift comes from the handbrake, not from constant slide. */
-const LAT_ACCEL_MAX = 22.0;
-const LAT_RATE = 14.0;
-const MAX_YAW_RATE = 3.3;
+/* Lateral grip. 25 m/s^2 base, rising to 30 m/s^2 at speed (downforce):
+ * 2.6-3.1 g on asphalt. Lateral velocity bleeds at 20/s so slides are
+ * killed in ~2 frames instead of lingering. Drift comes from the
+ * handbrake, not from constant slide. */
+const LAT_ACCEL_MAX = 25.0;
+const DOWNFORCE_ACCEL = 5.0;
+const DOWNFORCE_REF_SPEED = 70;
+const LAT_RATE = 20.0;
+const MAX_YAW_RATE = 3.6;
+const YAW_RESPONSE = 24;
 
-/* Handbrake: rear grip drops and yaw authority rises for a catchable slide. */
-const HANDBRAKE_LAT_RATE = 0.30;
-const HANDBRAKE_LAT_LIMIT = 0.62;
-const HANDBRAKE_YAW_MULT = 2.8;
-const HANDBRAKE_RESPONSE = 17;
+/* Handbrake: rear grip drops and yaw authority rises for a catchable slide,
+ * but the slide is still damped and snaps back as soon as X is released. */
+const HANDBRAKE_LAT_RATE = 0.55;
+const HANDBRAKE_LAT_LIMIT = 0.72;
+const HANDBRAKE_YAW_MULT = 1.95;
+const HANDBRAKE_RESPONSE = 20;
 const HANDBRAKE_DECEL = 7.0;
 
 /* Longitudinal. Traction-capped launch + flat torque curve gives
  * 0-100 ~4.3 s, 0-200 ~13.4 s, top 250 km/h (300 boost). */
 const ENGINE_ACCEL = 10.5;
-const TRACTION_CAP = 6.7;
+const TRACTION_CAP = 7.6;
 const TORQUE_BASE = 0.78;
 const TORQUE_PEAK = 0.22;
-const BRAKE_ACCEL = 13.5;
+const BRAKE_ACCEL = 15.0;
 const REVERSE_ACCEL = 5.8;
 const DRAG = 0.00045;
 const ROLLING = 0.55;
 const ENGINE_BRAKE = 3.4;
 /** Extra linear coast-down (m/s^2 per m/s) so lifting off sheds speed. */
 const COAST_DRAG = 0.08;
-const OFFROAD_DRAG = 0.9;
+const OFFROAD_DRAG = 0.72;
 const BOOST_ACCEL = 5.0;
 const BOOST_TRACTION = 1.6;
 const BOOST_DRAIN = 0.075;
@@ -85,9 +91,9 @@ const SHIFT_TIME = 0.14;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
   asphalt: 1,
-  dirt: 0.8,
-  grass: 0.68,
-  sand: 0.55,
+  dirt: 0.85,
+  grass: 0.77,
+  sand: 0.65,
 };
 
 /* Crash response: fully inelastic normal kill + impact-proportional loss. */
@@ -923,12 +929,8 @@ export class Car {
     const damagePower = 1 - CRASH_MAX_DAMAGE_LOSS * this.damage;
     const damageSteer = 1 - 0.16 * this.damage;
 
-    const baseLatLimit = LAT_ACCEL_MAX * grip;
-    let steerYawLimit = Math.min(
-      MAX_YAW_RATE,
-      (baseLatLimit / Math.max(speedAbs, 2.5)) *
-        (handbrake ? HANDBRAKE_YAW_MULT : 1),
-    );
+    const baseLatLimit =
+      (LAT_ACCEL_MAX + DOWNFORCE_ACCEL * clamp(speedAbs / DOWNFORCE_REF_SPEED, 0, 1)) * grip;
     /* Keep a usable wheel angle at speed; the grip-derived yaw limit below
      * still decides how fast the car can actually rotate. */
     const speedLock = 1 - 0.5 * clamp(speedAbs / 60, 0, 1);
@@ -1063,18 +1065,23 @@ export class Car {
       brake < 0.05 &&
       speedAbs > 8 &&
       Math.abs(controls.steer) > 0.2;
-    let yawLimit = baseLatLimit / Math.max(Math.abs(vF), 2.5);
-    if (handbrake) yawLimit *= HANDBRAKE_YAW_MULT;
-    else if (liftOff) yawLimit *= 0.92;
+    /* Steering authority: part-lock gives proportionally less lateral g,
+     * so small keyboard/touch taps make tidy corrections instead of
+     * snapping to the full grip limit. Full lock still reaches the limit. */
+    const steerFrac = clamp(Math.abs(this.steerAngle) / maxSteer, 0, 1);
+    let yawLimit =
+      (baseLatLimit / Math.max(Math.abs(vF), 2.5)) *
+      steerFrac *
+      (handbrake ? HANDBRAKE_YAW_MULT : liftOff ? 0.98 : 1);
     yawLimit = Math.min(yawLimit, MAX_YAW_RATE);
 
     let targetYaw = (vF / WHEELBASE) * Math.tan(this.steerAngle);
     targetYaw = clamp(targetYaw, -yawLimit, yawLimit);
     if (grounded) {
-      const response = handbrake ? HANDBRAKE_RESPONSE : 18;
+      const response = handbrake ? HANDBRAKE_RESPONSE : YAW_RESPONSE;
       this.yawRate += (targetYaw - this.yawRate) * Math.min(1, response * h);
-      if (Math.abs(controls.steer) < 0.05 && !handbrake) {
-        this.yawRate *= 1 - 2.0 * h;
+      if (Math.abs(controls.steer) < 0.05 && Math.abs(this.steerAngle) < maxSteer * 0.05 && !handbrake) {
+        this.yawRate *= 1 - 6.0 * h;
       }
     } else {
       this.yawRate += controls.steer * 0.55 * h;
