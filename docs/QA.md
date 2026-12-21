@@ -3,7 +3,9 @@
 Automated headless runs (Chromium, WebGL via ANGLE/Metal, 1440×900) plus manual
 review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 `scripts/qa-sprint.mjs` (`npm run qa:sprint`), `scripts/qa-aaa.mjs`
-(`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`) and
+(`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`),
+`scripts/qa-mobile.mjs` (`npm run qa:mobile`), `scripts/qa-crash.mjs`
+(`npm run qa:crash`), `scripts/qa-handling.mjs` (`npm run qa:handling`) and
 `scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
@@ -535,12 +537,29 @@ solid, and pause for a moment before riding off when crashed.
 | QA | Local: `check` + `build` pass; `qa:aaa` 19/19, `qa:endless` 15/15, `qa:handling` 9/9, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:visual` pass; 0 console issues. `qa:endless` now samples wind on the clean acceleration run (the long straight run can end on a curve), and `qa:handling`'s drift window is 0.8 s so the exit guardrail does not contaminate the catch test |
 | Live (production) | Bundle `assets/index-CrN-GfFp.js` + `assets/index-CXd47ovG.css`, Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. `qa:aaa` 19/19, `qa:endless` 15/15, `qa:handling` 9/9, `qa:mobile` 19/19, `qa:preview` 21/21, `qa:visual` pass; 0 console issues |
 
+### v0.5.5 — playable touch & direction-aware crashes
+
+User request: the mobile UI overlay made the game unplayable; the endless
+highway had too many cars; crashes braked instantly instead of feeling like
+real crashes.
+
+| Area | Result |
+|---|---|
+| Mobile overlay root cause | A closed `.hd-menu` set `visibility: hidden` / `pointer-events: none`, but the still-active `.hd-view.hd-active` overrode both, so the invisible title view sat over the canvas and swallowed every touch. CSS now gates active views behind `.hd-menu.hd-open` and forces `pointer-events: none !important` on views and descendants while closed; `Menus.hide()` marks views inert immediately, removes `hd-open`, and deactivates views after the 0.34 s fade, with `showView()` cancelling that timer |
+| Real-input proof | 9/9 touch buttons hit-testable in portrait 390×844 and landscape 844×390 (`elementFromPoint`), 0 active views while driving. Real hit-tested input: GAS 0 → 35.5 km/h, LEFT 56.3°, DRIFT handbrake true, HORN true, pause → resume restores the controls; 0 console issues |
+| Endless traffic | 96 → 40 cars (20 per direction, ~35 visible at once, down from ~84); still 8 chunks, 25 tiles, 1600 rail colliders. Static traffic remains 96 |
+| Direction-aware crashes | Rear-ending a 10 m/s car: 30 → 7.2 m/s, hold 0.47 s. Stopped car: 20 → 0 m/s, hold 0.47 s. Offset front: 4.1 m/s lateral + 0.16 rad/s spin. Rear-ended: 10 → 16.5 m/s, hold 0.10 s. Side swipe: keeps 24.8 m/s with 1.4 m/s lateral shove, hold 0.04 s. Hard side: 6.7 m/s lateral, 23.9 m/s forward, hold 0.10 s. Head-on: 25 → −7.0 m/s, hold 0.82 s. Offset head-on: 7.5 m/s lateral. Tree: 20 → 0, hold 0.93 s. 0.02 m/s graze: no crash |
+| NPC reactions | Player rear-ends an NPC → forward shove instead of a 1.15 s stop; an NPC rear-ends the player → 1.15 s stun; staged endless lane change and tail-to-tail contact resolve with `overlaps: 0` |
+| QA | Local: `check` + `build` pass; `qa:crash` 11/11, `qa:mobile` 20/20, `qa:endless` 18/18, `qa:aaa` 19/19, `qa:handling` 9/9, `qa:preview` 21/21, `qa:visual` pass; 0 console issues |
+| Live (production) | Bundle `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version `676f43ef-69b7-4139-a9ac-388bec650b8a`. `qa:crash` 11/11, `qa:mobile` 20/20, `qa:endless` 18/18, `qa:aaa` 19/19, `qa:handling` 9/9, `qa:preview` 21/21; 0 console issues |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
-   `npm run qa:mobile`, `npm run qa:handling`, `npm run qa:visual` (need
-   `playwright-core`; set `CHROME_PATH` if no Chromium is found).
+   `npm run qa:mobile`, `npm run qa:crash`, `npm run qa:handling`,
+   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
+   Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

@@ -243,3 +243,25 @@ task changes state. Keep IDs stable.
       scale bar, clamped crop/focused arrow, endless relief + decluttered
       traffic dots, `__HD__.mapDebug()`; `qa:endless`/`qa:handling` updated;
       docs, deploy v0.5.4
+
+## Wave 11 — playable touch & direction-aware crashes (v0.5.5)
+
+- [x] W11-01 Touch overlay fix: closed `.hd-menu` can no longer leave an
+      active view over the canvas; `.hd-menu:not(.hd-open)` forces
+      `pointer-events: none` on views/descendants, `hide()` marks views inert
+      immediately and defers deactivation 360 ms, `showView()` cancels it;
+      `qa:mobile` asserts 0 active views and hit-tests all 9 controls
+- [x] W11-02 `qa:mobile` real input: GAS/LEFT/DRIFT/HORN/pause/resume driven
+      through hit-tested `page.mouse` instead of `dispatchEvent`; 20 checks
+- [x] W11-03 Calm endless traffic: `TRAFFIC_CARS` 96 → 40 (20 per
+      direction, ~35 visible, down from ~84); static traffic stays at 96
+- [x] W11-04 Direction-aware crash physics: `Collider.vx/vz`, side swipe
+      keeps forward roll + lateral shove + yaw torque, rear-end adds forward
+      momentum, front hit matches the struck car's speed, head-on rebounds
+      and scrubs, `impactYawRate` spin; static obstacles keep the long hold
+- [x] W11-05 NPC reactions: player rear-ends NPC → forward shove, no hard
+      stun; NPC rear-ends player → 1.15 s stun; side contact → lane shove +
+      short stun
+- [x] W11-06 QA: `__HD__.collisionProbe` + `Car.debugContact`, `qa:crash`
+      11 checks, staged `qa:endless` lane/contact scenarios (18 checks);
+      docs, deploy v0.5.5

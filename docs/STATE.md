@@ -1,16 +1,15 @@
 # State — resume here
 
-**Phase:** Wave 10 "solid traffic, crash hold, terrain seams & minimap
-relief" v0.5.4 (oriented-box traffic colliders, multi-pass player contact
-resolution, post-impact pause, NPC stun, streamed tile rebuilds with welded
-edge normals, minimap hillshade basemap + exact scale bar), deployed to
-Cloudflare Workers. Live site: https://horizon-drive.wert-coder.workers.dev
-— QA green locally and against production. Release `v0.5.4` (`955c926`);
-live game bundle `assets/index-CrN-GfFp.js` + `assets/index-CXd47ovG.css`,
-Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
-`v0.5.3` (`75eb813`), live bundle `assets/index-BOSvT4Ib.js` +
+**Phase:** Wave 11 "real touch controls & direction-aware crashes" v0.5.5
+(hit-testable touch layer, calmer 40-car endless fleet, side/rear/front/
+head-on momentum exchange, staged NPC QA scenarios), deployed to Cloudflare
+Workers. Live site: https://horizon-drive.wert-coder.workers.dev — QA green
+locally and against production. Release `v0.5.5` (`836bf4b`); live game
+bundle `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker
+version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
+(`955c926`), live bundle `assets/index-CrN-GfFp.js` +
 `assets/index-CXd47ovG.css`, Worker version
-`2f91599c-c51b-46f9-a4e2-ebcc4d0ce9a4`. Core `v0.5.0` (`e04bc37`).
+`70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-21.
 
 ## How to resume in a fresh session
@@ -45,8 +44,9 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
   curvature-integrated centreline at 3 m steps, 6 lanes / 20 m asphalt, 240 m
   road-space chunk pool (10 slots, 1.4 km ahead / 240 m behind), 25 outer
   terrain tiles (800 m, 2-tile radius), horizon skirt to 6.2 km, continuous
-  guardrails with dense circle colliders, 96-car two-way fleet (48 + 48 over
-  720 m behind / 980 m ahead), and a local north-up HUD minimap ribbon. The
+  guardrails with dense circle colliders, 40-car two-way fleet (20 + 20 over
+  720 m behind / 980 m ahead, ~35 visible), and a local north-up HUD minimap
+  ribbon. The
   road is infinite up to a 10,000 km save clamp; saves store `s`, lateral and
   a welded centreline anchor so Continue resumes the identical road. Static
   world (terrain/roads/props/wildlife/traffic/sprint gates) is hidden and its
@@ -68,8 +68,8 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
   covers every tile in the ring.
 - Driving feel: raycast-suspension car with ground-relative damping and
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
-  countersteer, boost, terrain-aware grip, crash impacts that stop the car
-  (no bounce) with damage, camera shake, HUD crash banner, audio crash,
+  countersteer, boost, terrain-aware grip, static crash impacts that stop the
+  car (no bounce) with damage, camera shake, HUD crash banner, audio crash,
   smoke/dust, skid marks. Handling pass v0.5.3: proportional steering
   authority (yaw limit scales with wheel angle so taps make tidy corrections
   and full lock reaches the grip limit), 25 m/s² lateral grip (+5 m/s²
@@ -85,15 +85,34 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
   car exposes an oriented box (`halfLength 2.12`, `halfWidth 0.98`, yaw) and
   the player resolves its two-circle body against that box in up to five
   passes, so bumpers and doors stop on the real bodywork and pile-ups do not
-  leave residual overlap. Solid contacts kill the inward normal velocity (no
-  bounce), add damage and feedback, and plant the player for
-  `0.42 + 0.72·intensity` s (0.42–1.14 s): controls are neutralised, velocity
-  and yaw damp, brake lights stay lit, and the render pose snaps to physics
-  so the body never lingers inside the other car. Hit NPCs stun for 1.15 s
-  (hard brake, zero drive) before resuming; NPC-NPC same-direction contacts
-  separate with a 5 cm margin and opposing overlaps push apart on both axes.
-  Telemetry: `crashHold`, traffic/endless `stunned`, endless `tileRebuilds`,
-  `__HD__.physics()` for exact-pose probes.
+  leave residual overlap. Static obstacles keep the lossy inelastic response
+  (inward velocity removed, no bounce), damage and feedback, and the
+  `0.42 + 0.72·intensity` s plant (0.42–1.14 s) with neutral controls, lit
+  brake lights and a physics-snapped render pose. NPC-NPC same-direction
+  contacts separate with a 5 cm margin and opposing overlaps push apart on
+  both axes. Telemetry: `crashHold`, traffic/endless `stunned`, endless
+  `tileRebuilds`, `__HD__.physics()` for exact-pose probes.
+- **Direction-aware crashes (v0.5.5)**: traffic contacts now exchange
+  momentum instead of handbrake-stopping the car. `Collider.vx/vz` carries
+  the other car's world velocity; a side swipe keeps 94–100% of the forward
+  roll and adds a lateral impulse plus yaw torque; being rear-ended adds a
+  forward shove (0.1 s jolt); running into a car ahead is inelastic against
+  its speed with a small rebound, so a stopped car stops the player but a
+  moving one carries them; head-ons crush the closing speed, rebound up to
+  7 m/s, scrub the tangent and hold 0.2–0.82 s. Off-centre hits add a
+  decaying `impactYawRate` so the nose spins even with neutral steering.
+  Static obstacles still stop the car for the full pause. Player rear-ends
+  an NPC: the NPC is shunted forward instead of full-stunned; an NPC
+  rear-ends the player: hard brake + 1.15 s stun; NPC side contact: lane
+  shove + 0.35 s stun. `qa:crash` covers 11 deterministic contact cases.
+- **Touch layer (v0.5.5)**: the closed menu is fully out of the hit-test
+  tree. `Menus.hide()` marks every view inert immediately, removes `hd-open`
+  (CSS also forces `pointer-events: none` on non-open views and their
+  descendants) and defers `deactivateViews()` for the 0.34 s fade; `showView`
+  cancels that timer and clears inert on the active view. `qa:mobile` now
+  asserts zero active views while driving, checks every control with
+  `elementFromPoint`, and drives GAS/LEFT/DRIFT/HORN/pause/resume with real
+  hit-tested mouse input instead of synthetic `dispatchEvent`.
 - **Minimap (v0.5.4)**: static map draws a 160×160 hillshaded biome/relief
   raster (terrain only) under the road network, a scale bar that snaps to a
   nice metre value and derives the exact pixel width, and a clamped crop with
@@ -119,8 +138,10 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
   after a bump and recover. NPCs also collide with each other: oriented-box
   contacts push the rear car back, match speeds, brake opposing traffic and
   bias side-by-side pairs apart, with `overlaps` asserted at zero. The endless
-  highway runs its own 96-car fleet (48 forward / 48 backward) with the same
-  visuals, a faster follow model and lane-changing overtakes.
+  highway runs its own 40-car fleet (20 forward / 20 backward, ~35 visible)
+  with the same visuals, a faster follow model and lane-changing overtakes;
+  the calmer fleet removes the wall-of-cars feel while staged QA scenarios
+  still exercise merges and contacts deterministically.
 - Wildlife: 6 deer herds (24 deer, doe/buck antlers) and 6 bird flocks (54
   birds) around forest/valley; graze → alert → flee from the car, scatter at
   the horn; dynamic colliders with low damage.
@@ -157,8 +178,10 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
-  `qa:endless` (15 checks), `qa:mobile` (19 checks, incl. touch layout
-  overlap / target size / speedo clearance / menu hint swaps), `qa:handling`
+  `qa:endless` (18 checks), `qa:mobile` (20 checks, incl. real hit-tested
+  touch input, closed-menu/active-view assertions, layout overlap / target
+  size / speedo clearance / menu hint swaps), `qa:crash` (11 deterministic
+  direction-aware contact cases), `qa:handling`
   (9 checks: launch, tap precision, full-lock grip, release settle,
   180 km/h stability, braking, handbrake recovery; pauses static traffic via
   `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
@@ -224,6 +247,12 @@ Worker version `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Previous release
 |------|-----------|---------|
 | orchestrator | solid traffic: oriented-box colliders + two-circle player body + 5-pass contact resolution; post-impact hold with neutralised controls and snapped render pose; NPC stun and 5 cm NPC-NPC separation margin; endless tile rebuild queue + welded edge normals + corridor-following skirt; minimap hillshade basemap, exact scale bar, clamped crop and endless traffic declutter; `qa:endless`/`qa:handling` probes updated | `docs/handoffs/v0.5.0.md` |
 
+## Completed wave 11 (v0.5.5)
+
+| Area | Delivered | Handoff |
+|------|-----------|---------|
+| orchestrator | playable touch overlay (closed-menu hit-test guard + immediate inert/active-view teardown), real-input `qa:mobile` with `elementFromPoint` checks, endless fleet 96 → 40 (20 + 20, ~35 visible), direction-aware crash physics (`Collider.vx/vz`, side shove, rear boost, front momentum match, head-on rebound, decaying impact yaw), NPC shove/stun reactions, deterministic `qa:crash` (11 checks) and staged `qa:endless` NPC scenarios | `docs/handoffs/v0.5.0.md` |
+
 Orchestrator owns `src/core/types.ts`, `src/main.ts`, `src/core/engine.ts`,
 `src/vehicle/car-model.ts`, `public/models/*`, `tools/blender/*`, `docs/*`,
 integration, QA and commits.
@@ -235,8 +264,8 @@ integration, QA and commits.
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
 4. Extend endless dressing: exits/rest stops, overhead gantries, distant
    landmarks; keep terrain colliders in reserve until off-road driving opens.
-5. Tune traffic density/LOD against low-end phones now that the 96-car
-   fleets and bridges exist.
+5. Tune traffic density/LOD against low-end phones now that the 40-car
+   endless fleet and bridges exist.
 6. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    ghost replay.
 
@@ -253,12 +282,12 @@ integration, QA and commits.
   visual only, and continuous guardrails keep the car on the highway.
 - The endless minimap is a local north-up ribbon with terrain relief; it is
   not a full-world map.
-- Nature is chunk-instanced; draw calls sit ~215–330 with traffic, ~470–510
-  on the endless highway with bridges and the 96-car fleet (2.1M triangles).
+- Nature is chunk-instanced; draw calls sit ~215–330 with traffic, ~330 on
+  the endless highway with bridges and the 40-car fleet (1.24M triangles).
   FPS is 60 on the test machine, 44–52 on a heavily loaded host.
 - Wildlife flee steering is straight-line (can clip trees during long chases).
-- Touch controls verified with synthetic pointer events and mobile emulation;
-  physical iOS/Android pass still pending.
+- Touch controls are verified with real hit-tested pointer input in mobile
+  emulation; a physical iOS/Android pass is still pending.
 - Guardrails/delineators/streetlights are now kept off all roadways and stop
   short of junction mouths; `qa:aaa` asserts 0 static colliders on asphalt.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
@@ -280,6 +309,7 @@ npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
 npm run qa:endless # endless streaming, traffic, crash, save/resume
 npm run qa:mobile # touch controls on an emulated phone
+npm run qa:crash  # deterministic direction-aware crash physics probe
 npm run qa:handling # grip, steering precision and handbrake recovery probe
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
