@@ -65,6 +65,13 @@ export interface Collider {
   halfLength?: number;
   halfWidth?: number;
   yaw?: number;
+  /**
+   * Optional world velocity (m/s) of a moving collider. Traffic sets this so
+   * the player can exchange momentum with a moving car instead of resolving
+   * against it like a static wall.
+   */
+  vx?: number;
+  vz?: number;
 }
 
 export interface ColliderWorld {

@@ -59,22 +59,17 @@ page.on('pageerror', (e) => issues.push(`[pageerror] ${e.message}`));
 const sleep = (ms) => page.waitForTimeout(ms);
 const snap = () => page.evaluate(() => window.__HD__?.snapshot() ?? null);
 const touchClass = () => page.evaluate(() => document.querySelector('.hd-touch')?.className ?? '');
-const hold = (action, id, down) =>
-  page.locator(`[data-touch="${action}"]`).dispatchEvent(down ? 'pointerdown' : 'pointerup', {
-    pointerId: id,
-    isPrimary: true,
-    pointerType: 'touch',
-    button: 0,
-    buttons: down ? 1 : 0,
-  });
-const tap = (action, id) =>
-  page.locator(`[data-tap="${action}"]`).dispatchEvent('pointerdown', {
-    pointerId: id,
-    isPrimary: true,
-    pointerType: 'touch',
-    button: 0,
-    buttons: 1,
-  });
+const centerOf = (sel) =>
+  page.evaluate((s) => {
+    const r = document.querySelector(s).getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  }, sel);
+const press = async (sel) => {
+  const p = await centerOf(sel);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+};
+const release = () => page.mouse.up();
 
 await page.goto(url, { waitUntil: 'load' });
 // Cold loads on the live CDN can take a few seconds for the ~880 kB bundle.
@@ -168,47 +163,82 @@ check(
   `${touchLayout.minTarget}px`,
 );
 check('camera/pause cluster clears the speedometer', touchLayout.utilityClear);
+
+/* The closed menu must be fully out of the hit-test tree. When it is not,
+   the last active view sits invisibly over the canvas and eats every real
+   touch, while synthetic dispatchEvent tests still pass. */
+const touchHits = await page.evaluate(() => {
+  const menu = document.querySelector('.hd-menu');
+  const buttons = [...document.querySelectorAll('.hd-touch.is-live .hd-tbtn')].filter(
+    (el) => getComputedStyle(el).display !== 'none',
+  );
+  const blocked = buttons
+    .filter((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !(hit === el || el.contains(hit));
+    })
+    .map((el) => el.dataset.touch || el.dataset.tap);
+  return {
+    menuClosed: !menu?.classList.contains('hd-open'),
+    activeViews: document.querySelectorAll('.hd-menu .hd-view.hd-active').length,
+    blocked,
+    buttons: buttons.length,
+  };
+});
+check(
+  'closed menu never covers the touch controls',
+  touchHits.menuClosed && touchHits.activeViews === 0 && touchHits.blocked.length === 0,
+  JSON.stringify(touchHits),
+);
+
+// Real pointer input (hit-tested, not dispatched) must reach the controls.
+const gasSel = '.hd-touch.is-live .hd-tbtn-gas';
+const speedBefore = (await snap()).speedKph;
+await press(gasSel);
+await sleep(1400);
+let s = await snap();
+await release();
+check(
+  'a real press on GAS accelerates the car',
+  s.speedKph > speedBefore + 12,
+  `${speedBefore.toFixed(1)} → ${s.speedKph.toFixed(1)} km/h`,
+);
 await page.screenshot({ path: 'qa-shots/mobile-02-drive.png' });
 
-// Throttle: hold GAS and expect real acceleration.
-await hold('gas', 11, true);
-await sleep(1500);
-let s = await snap();
-check('GAS accelerates', s.speedKph > 12, `${s.speedKph.toFixed(1)} km/h`);
-
-// Steering: keep GAS, hold LEFT; heading must swing left (positive yaw).
+// Steering while coasting: hold LEFT; heading must swing left (positive yaw).
 const h0 = s.heading;
-await hold('left', 12, true);
-await sleep(900);
+await press('.hd-touch.is-live .hd-tbtn-steer[data-touch="left"]');
+await sleep(750);
 s = await snap();
-await hold('left', 12, false);
+await release();
 let dh = s.heading - h0;
 while (dh > Math.PI) dh -= Math.PI * 2;
 while (dh < -Math.PI) dh += Math.PI * 2;
-check('LEFT steers left', dh > 0.12, `${(dh * (180 / Math.PI)).toFixed(1)}°`);
+check('a real hold on LEFT steers left', dh > 0.12, `${(dh * (180 / Math.PI)).toFixed(1)}°`);
 
 // Drift while rolling.
-await hold('drift', 13, true);
+await press('.hd-touch.is-live .hd-tbtn[data-touch="drift"]');
 await page
   .waitForFunction(() => window.__HD__?.snapshot().controls.handbrake === true, null, { timeout: 3000 })
   .catch(() => {});
 s = await snap();
 check('DRIFT engages handbrake', s.controls.handbrake === true);
-await hold('drift', 13, false);
+await release();
 
 // Horn.
-await hold('horn', 14, true);
+await press('.hd-touch.is-live .hd-tbtn[data-touch="horn"]');
 await page
   .waitForFunction(() => window.__HD__?.snapshot().controls.horn === true, null, { timeout: 3000 })
   .catch(() => {});
 s = await snap();
 check('HORN sounds', s.controls.horn === true);
-await hold('horn', 14, false);
-await hold('gas', 11, false);
+await release();
 await sleep(150);
 
 // Pause button opens the pause menu and hides the driving controls.
-await tap('pause', 15);
+await press('.hd-touch.is-live .hd-tbtn[data-tap="pause"]');
+await release();
 await page
   .waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 })
   .catch(() => {});

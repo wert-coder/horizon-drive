@@ -433,6 +433,8 @@ export class Menus {
   private open = false;
   private current: MenuView = 'title';
   private previousView: RootView = 'title';
+  /** Pending fade-out cleanup after hide(); 0 = none. */
+  private closeTimer = 0;
 
   constructor(root: HTMLElement, private cb: MenuCallbacks, settings: GameSettings) {
     this.external = settings;
@@ -723,6 +725,15 @@ export class Menus {
     this.rootPointerEvents(false);
     this.overlay.classList.remove('hd-open');
     this.overlay.setAttribute('aria-hidden', 'true');
+    /* Kill focus/activation immediately, then keep the last view painted for
+       the 0.34s opacity fade. CSS already disables hit-testing the moment
+       `hd-open` is removed. */
+    this.setViewsInert();
+    if (this.closeTimer !== 0) clearTimeout(this.closeTimer);
+    this.closeTimer = window.setTimeout(() => {
+      this.closeTimer = 0;
+      if (!this.open) this.deactivateViews();
+    }, 360);
   }
 
   isOpen(): boolean {
@@ -791,6 +802,10 @@ export class Menus {
   private showView(view: MenuView): void {
     // Move focus out of any view that is about to become aria-hidden/inert.
     this.blurActive();
+    if (this.closeTimer !== 0) {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = 0;
+    }
     this.current = view;
     for (const key of VIEWS) {
       const element = this.views[key];
@@ -827,10 +842,31 @@ export class Menus {
 
   private setClosed(): void {
     this.blurActive();
+    this.deactivateViews();
     this.open = false;
     this.rootPointerEvents(false);
     this.overlay.classList.remove('hd-open');
     this.overlay.setAttribute('aria-hidden', 'true');
+  }
+
+  /** Make every view inert/hidden so nothing in a closed menu can focus or
+   *  receive pointer input while the game is running. */
+  private deactivateViews(): void {
+    for (const key of VIEWS) {
+      const element = this.views[key];
+      element.classList.remove('hd-active');
+      element.setAttribute('inert', '');
+      element.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  /** Accessibility-only pass for the fade-out window. */
+  private setViewsInert(): void {
+    for (const key of VIEWS) {
+      const element = this.views[key];
+      element.setAttribute('inert', '');
+      element.setAttribute('aria-hidden', 'true');
+    }
   }
 
   private emit(): void {

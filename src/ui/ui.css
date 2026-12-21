@@ -860,6 +860,15 @@
   transition: opacity 0.34s ease;
 }
 
+/* A closing menu is no longer interactive, but its last view must stay
+   visible for the fade-out. `.hd-view.hd-active` sets `pointer-events: auto`
+   to override the closed menu, so without this guard the invisible overlay
+   keeps hit-testing and swallows every tap on the touch controls. */
+.hd-menu:not(.hd-open) .hd-view,
+.hd-menu:not(.hd-open) .hd-view * {
+  pointer-events: none !important;
+}
+
 .hd-view {
   position: absolute;
   inset: 0;
@@ -873,7 +882,7 @@
     transform 0.44s var(--hd-ease-out);
 }
 
-.hd-view.hd-active {
+.hd-menu.hd-open .hd-view.hd-active {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;

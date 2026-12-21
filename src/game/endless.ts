@@ -62,7 +62,7 @@ const ROAD_SMOOTH = 0.045;
 /** Arc window that can contain the nearest road point for the car / camera. */
 const ROAD_QUERY_METERS = 170;
 
-const TRAFFIC_CARS = 96;
+const TRAFFIC_CARS = 40;
 const TRAFFIC_BEHIND = 720;
 const TRAFFIC_AHEAD = 980;
 const TRAFFIC_SPAN = TRAFFIC_BEHIND + TRAFFIC_AHEAD;
@@ -750,7 +750,12 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   // ------------------------------------------------------------- per frame
 
-  update(dt: number, playerPos: THREE.Vector3, playerForward?: THREE.Vector3): void {
+  update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    playerForward?: THREE.Vector3,
+    playerVelocity?: THREE.Vector3,
+  ): void {
     if (!this.active) return;
     const step = clamp(finite(dt, 0), 0, 0.05);
     if (step <= 0) return;
@@ -761,7 +766,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.ensureTiles(playerPos.x, playerPos.z, false);
     this.drainTileQueue(playerPos.x, playerPos.z, 2);
     this.updateSkirt(playerPos.x, playerPos.z, false);
-    this.updateTraffic(step, playerPos, playerForward);
+    this.updateTraffic(step, playerPos, playerForward, playerVelocity);
   }
 
   private projectPlayer(x: number, z: number): void {
@@ -2247,7 +2252,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   /**
    * QA-only: remove the fleet from the endless highway (hidden + no colliders)
    * so handling/streaming probes can drive a clear road. Re-enabling restores
-   * the same 96 cars on their next update.
+   * the same 40 cars on their next update.
    */
   setTrafficEnabled(enabled: boolean): void {
     this.trafficDisabled = !enabled;
@@ -2260,10 +2265,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     step: number,
     playerPos: THREE.Vector3,
     playerForward?: THREE.Vector3,
+    playerVelocity?: THREE.Vector3,
   ): void {
     if (this.trafficDisabled) return;
     const px = finite(playerPos.x, 0);
     const pz = finite(playerPos.z, 0);
+    const pvx = playerVelocity ? finite(playerVelocity.x, 0) : 0;
+    const pvz = playerVelocity ? finite(playerVelocity.z, 0) : 0;
     let pfx = playerForward ? finite(playerForward.x, 0) : 0;
     let pfz = playerForward ? finite(playerForward.z, 1) : 1;
     const pfLen = Math.hypot(pfx, pfz);
@@ -2426,8 +2434,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       if (d2 < 100) {
         const pen = this.detectPlayerContact(car, px, pz, pfx, pfz);
         if (pen > 0) {
-          car.stun = Math.max(car.stun, TRAFFIC_STUN_TIME);
-          car.bump = Math.max(car.bump, 0.35);
           const smp = this.sampleAt(car.s, this.sampleOut);
           const cfx = smp.tx * car.dir;
           const cfz = smp.tz * car.dir;
@@ -2435,9 +2441,30 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           const crz = -cfx;
           const localF = this.hitNx * cfx + this.hitNz * cfz;
           const localR = this.hitNx * crx + this.hitNz * crz;
+          const impact = Math.max(
+            0,
+            -((pvx - cfx * car.speed) * this.hitNx +
+              (pvz - cfz * car.speed) * this.hitNz),
+          );
           const shove = Math.min(0.8, pen * 0.55 + 0.04);
           if (Math.abs(localF) >= Math.abs(localR)) {
             car.s -= car.dir * (localF >= 0 ? 1 : -1) * shove;
+            if (localF < 0) {
+              /* The player ran into this car's tail: shunt it forward. It
+                 keeps driving (speed eases back to cruise) instead of
+                 braking to a stop in front of the player. */
+              if (car.stun <= 0) {
+                car.speed = Math.min(
+                  car.cruise * 1.4,
+                  Math.max(car.speed, car.speed + impact * 0.45),
+                );
+              }
+              car.bump = 0;
+            } else {
+              /* This car ran into the player: brake hard, it was the hitter. */
+              car.stun = Math.max(car.stun, TRAFFIC_STUN_TIME);
+              car.bump = Math.max(car.bump, 0.35);
+            }
           } else {
             car.lane = clamp(
               car.lane - (localR >= 0 ? 1 : -1) * shove,
@@ -2445,6 +2472,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
               ROAD_HALF - 1.1,
             );
             car.laneTarget = car.lane;
+            if (car.stun <= 0) car.speed *= 0.82;
+            car.stun = Math.max(car.stun, 0.35);
+            car.bump = Math.max(car.bump, 0.25);
           }
           this.placeCar(car);
         } else if (
@@ -2660,6 +2690,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     col.y = y;
     col.z = z;
     col.yaw = yaw;
+    col.vx = smp.tx * car.dir * car.speed;
+    col.vz = smp.tz * car.dir * car.speed;
   }
 
   // --------------------------------------------------------------- colliders
@@ -2727,6 +2759,90 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
   }
 
+  /**
+   * QA-only: stage a deterministic two-car scenario on the endless highway.
+   *  'lane'    — slower leader ahead in the middle lane with a clear adjacent
+   *              lane; the follower must signal and move over.
+   *  'contact' — two same-direction cars overlapping tail-to-tail with lane
+   *              changes suppressed; the resolver must separate them.
+   * Returns the chosen arc length, or null if no pair/clear stretch exists.
+   */
+  stageNpcScenario(mode: 'lane' | 'contact'): { s: number; lane: number } | null {
+    const forward: EndlessCar[] = [];
+    for (const car of this.cars) if (car.dir === 1) forward.push(car);
+    if (forward.length < 2) return null;
+    const follower = forward[0];
+    const leader = forward[1];
+    const lo = this.playerS + 90;
+    const hi = this.playerS + 720;
+    const lane = LANES[1];
+    const slot = 1;
+    let chosen = NaN;
+    for (let s = lo; s <= hi; s += 8) {
+      let ok = true;
+      if (mode === 'lane') {
+        /* At least one adjacent lane must be clear around the follower so
+           the overtaking signal has somewhere to go. */
+        let targetClear = false;
+        for (let k = 0; k < 2 && !targetClear; k++) {
+          const target = LANES[k === 0 ? 0 : 2];
+          let clear = true;
+          for (const other of this.cars) {
+            if (other === follower || other === leader || other.dir !== 1) continue;
+            const rel = other.s - s;
+            if (rel < -12 || rel > 24) continue;
+            if (Math.abs(other.lane - target) < 2.45) {
+              clear = false;
+              break;
+            }
+          }
+          if (clear) targetClear = true;
+        }
+        if (!targetClear) ok = false;
+      }
+      if (ok) {
+        /* Keep the pair clear of other cars in the middle lane. */
+        for (const other of this.cars) {
+          if (other === follower || other === leader || other.dir !== 1) continue;
+          if (Math.abs(other.lane - lane) > 2.3) continue;
+          const rel = other.s - s;
+          if (rel > -14 && rel < (mode === 'lane' ? 20 : 24)) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok) {
+        chosen = s;
+        break;
+      }
+    }
+    if (!Number.isFinite(chosen)) return null;
+
+    follower.laneSlot = slot;
+    follower.lane = lane;
+    follower.laneTarget = lane;
+    follower.s = chosen;
+    follower.speed = Math.max(18, follower.cruise);
+    follower.stun = 0;
+    follower.bump = 0;
+    leader.laneSlot = slot;
+    leader.lane = lane;
+    leader.laneTarget = lane;
+    leader.s = chosen + (mode === 'lane' ? 30 : 3);
+    leader.speed =
+      mode === 'lane'
+        ? Math.min(leader.cruise * 0.55, follower.speed - 6)
+        : Math.max(8, follower.speed - 8);
+    leader.stun = 0;
+    leader.bump = 0;
+    follower.laneCooldown = mode === 'lane' ? 0 : 8;
+    leader.laneCooldown = 8;
+    this.placeCar(follower);
+    this.placeCar(leader);
+    return { s: chosen, lane };
+  }
+
   /** QA/debug readback of the live fleet (positions, headings, stun state). */
   mapTrafficState(): Array<{
     x: number;
@@ -2734,8 +2850,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     yaw: number;
     speed: number;
     stun: number;
+    s?: number;
+    lane?: number;
+    dir?: number;
   }> {
-    const out: Array<{ x: number; z: number; yaw: number; speed: number; stun: number }> = [];
+    const out: Array<{
+      x: number;
+      z: number;
+      yaw: number;
+      speed: number;
+      stun: number;
+      s: number;
+      lane: number;
+      dir: number;
+    }> = [];
     for (const car of this.cars) {
       if (!car.group.visible) continue;
       out.push({
@@ -2744,6 +2872,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         yaw: car.group.rotation.y,
         speed: car.speed,
         stun: car.stun,
+        s: car.s,
+        lane: car.lane,
+        dir: car.dir,
       });
     }
     return out;

@@ -3,6 +3,7 @@ import type {
   CarControls,
   CarTelemetry,
   Collider,
+  ColliderKind,
   ColliderWorld,
   ImpactKind,
   RoadQuery,
@@ -121,10 +122,35 @@ const CRASH_COOLDOWN = 0.25;
 const CRASH_MAX_YAW_KICK = 0.14;
 const CRASH_MAX_DAMAGE_LOSS = 0.25;
 /* After a solid hit the car is planted for a beat before the player can drive
- * off again. Scales with impact, from a short tap to a full second-long stun. */
+ * off again. Static obstacles keep a real pause; traffic hits use a much
+ * shorter, direction-aware hold because momentum carries the car through. */
 const CRASH_HOLD_MIN = 0.42;
 const CRASH_HOLD_MAX = 0.72;
 const CRASH_HOLD_IMPACT_FLOOR = 1.6;
+const TRAFFIC_HOLD_SIDE = 0.1;
+const TRAFFIC_HOLD_REAR = 0.1;
+const TRAFFIC_HOLD_FRONT_MIN = 0.16;
+const TRAFFIC_HOLD_FRONT_MAX = 0.44;
+const TRAFFIC_HOLD_HEADON_MIN = 0.2;
+const TRAFFIC_HOLD_HEADON_MAX = 0.62;
+
+/* Traffic contacts exchange momentum instead of handbrake-stopping the car.
+ * Side swipes shove sideways and keep the forward roll; being rear-ended
+ * shoves forward; running into the back of a car leaves us travelling at (at
+ * least) its speed with a small rebound. */
+const TRAFFIC_SIDE_RESTITUTION = 0.18;
+const TRAFFIC_SIDE_EXTRA = 0.5;
+const TRAFFIC_SIDE_EXTRA_MAX = 4;
+const TRAFFIC_SIDE_KEEP = 0.94;
+const TRAFFIC_REAR_SHOVE = 0.65;
+const TRAFFIC_REAR_SHOVE_MAX = 10;
+const TRAFFIC_FRONT_RESTITUTION = 0.14;
+const TRAFFIC_FRONT_KEEP = 0.92;
+const TRAFFIC_HEADON_RESTITUTION = 0.1;
+const TRAFFIC_HEADON_BACK_MAX = 7;
+const TRAFFIC_HEADON_KEEP = 0.62;
+const TRAFFIC_YAW_MAX = 1.35;
+const TRAFFIC_YAW_DECAY = 2.6;
 
 const SKID_MAX = 640;
 const PARTICLE_MAX = 220;
@@ -341,8 +367,10 @@ export class Car {
   private readonly colliderScratch: Collider[] = [];
   private crashCooldowns = new WeakMap<Collider, number>();
   private lastBoundaryCrash = -10;
-  /** Seconds left in the post-impact plant (controls locked, velocity damped). */
+  /** Seconds left in the post-impact hold (controls locked, momentum kept). */
   private crashHold = 0;
+  /** Extra yaw rate from an off-centre impact, decayed independently of grip. */
+  private impactYawRate = 0;
 
   /* visuals */
   private readonly bodyPivot = new THREE.Group();
@@ -752,6 +780,76 @@ export class Car {
     return { x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw };
   }
 
+  /**
+   * QA/debug: resolve one synthetic solid contact at the car's current pose
+   * and report the resulting motion. Lets `qa:crash` verify direction-aware
+   * momentum exchange without staging traffic by hand.
+   */
+  debugContact(spec: {
+    vx: number;
+    vz: number;
+    nx: number;
+    nz: number;
+    yaw?: number;
+    kind?: ColliderKind;
+    colliderVx?: number;
+    colliderVz?: number;
+    contactDx?: number;
+    contactDz?: number;
+    push?: number;
+  }): {
+    vx: number;
+    vz: number;
+    speed: number;
+    hold: number;
+    damage: number;
+    yawRate: number;
+    impactYawRate: number;
+  } {
+    const cvx = finite(spec.colliderVx ?? 0, 0);
+    const cvz = finite(spec.colliderVz ?? 0, 0);
+    const kind: ColliderKind = spec.kind ?? 'traffic';
+    if (spec.yaw !== undefined) this.yaw = finite(spec.yaw, 0);
+    const collider: Collider = {
+      x: this.pos.x - spec.nx * 2.5,
+      y: this.pos.y,
+      z: this.pos.z - spec.nz * 2.5,
+      radius: 2.3,
+      height: 1.45,
+      kind,
+      halfLength: 2.12,
+      halfWidth: 0.98,
+      yaw: kind === 'traffic' ? Math.atan2(cvx, cvz) : 0,
+    };
+    if (kind === 'traffic') {
+      collider.vx = cvx;
+      collider.vz = cvz;
+    }
+    this.vel.set(finite(spec.vx, 0), 0, finite(spec.vz, 0));
+    this.yawRate = 0;
+    this.impactYawRate = 0;
+    this.crashHold = 0;
+    this.damage = 0;
+    this.crashCooldowns = new WeakMap<Collider, number>();
+    this.applySolidContact(
+      collider,
+      spec.nx,
+      spec.nz,
+      Math.max(0, finite(spec.push ?? 0, 0)),
+      this.pos.x + finite(spec.contactDx ?? 0, 0),
+      this.pos.z + finite(spec.contactDz ?? 0, 0),
+    );
+    return {
+      vx: this.vel.x,
+      vz: this.vel.z,
+      speed: Math.hypot(this.vel.x, this.vel.z),
+      hold: this.crashHold,
+      damage: this.damage,
+      yawRate: this.yawRate,
+      impactYawRate: this.impactYawRate,
+    };
+  }
+
   update(dt: number, controls: CarControls): void {
     const step = clamp(finite(dt, 0), 0, 0.05);
     this.time += step;
@@ -777,9 +875,9 @@ export class Car {
     this.renderYaw = wrapAngle(
       this.prevYaw + wrapAngle(this.yaw - this.prevYaw) * alpha,
     );
-    /* While a crash hold is active the car is pinned in place. Snap the render
-       pose to the resolved physics pose so bodywork visualised during the
-       impact never lingers inside the car it just hit. */
+    /* During a crash hold the render pose follows the resolved physics pose
+       directly (no interpolation lag) so bodywork never lingers inside the
+       car it just hit. */
     if (this.crashHold > 0) {
       this.renderPos.copy(this.pos);
       this.renderYaw = this.yaw;
@@ -843,6 +941,7 @@ export class Car {
     this.crashCooldowns = new WeakMap<Collider, number>();
     this.lastBoundaryCrash = -10;
     this.crashHold = 0;
+    this.impactYawRate = 0;
 
     const pools = [this.smokeData, this.dustData, this.sparkData, this.debrisData];
     for (let p = 0; p < pools.length; p++) {
@@ -912,8 +1011,9 @@ export class Car {
       return;
     }
 
-    /* Post-impact plant: controls are ignored, the car sheds speed fast and
-     * sits still for a beat before the player can drive away. */
+    /* Post-impact hold: controls are ignored for a beat, but momentum is
+     * left alone so the car coasts or rebounds out of the hit instead of
+     * handbrake-stopping on the spot. */
     if (this.crashHold > 0) {
       this.crashHold = Math.max(0, this.crashHold - h);
       controls = this.neutralControls;
@@ -1092,11 +1192,6 @@ export class Car {
     vF += aLong * h;
     if (wantBoost && vF > MAX_BOOST_SPEED) vF = MAX_BOOST_SPEED;
     if (vF < -MAX_REVERSE_SPEED) vF = -MAX_REVERSE_SPEED;
-    if (this.crashHold > 0) {
-      const plant = Math.exp(-10 * h);
-      vF *= plant;
-      vL *= plant;
-    }
     this.accelLong = aLong;
 
     /* Rebuild world velocity before rotating the chassis. */
@@ -1132,9 +1227,15 @@ export class Car {
       this.yawRate += controls.steer * 0.55 * h;
       this.yawRate *= 1 - 0.45 * h;
     }
-    if (this.crashHold > 0) this.yawRate *= Math.exp(-16 * h);
     this.yawRate = clamp(this.yawRate, -MAX_YAW_RATE, MAX_YAW_RATE);
     this.yaw += this.yawRate * h;
+    /* Off-centre impacts spin the chassis briefly, independent of tyre grip
+     * (otherwise neutral steering would cancel the kick in a couple frames). */
+    if (this.impactYawRate !== 0) {
+      this.yaw += this.impactYawRate * h;
+      this.impactYawRate *= Math.exp(-TRAFFIC_YAW_DECAY * h);
+      if (Math.abs(this.impactYawRate) < 0.004) this.impactYawRate = 0;
+    }
     if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
     else if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
 
@@ -1393,7 +1494,7 @@ export class Car {
     return this.applySolidContact(c, bestNx, bestNz, bestPen, bestCx, bestCz);
   }
 
-  /** Push out, kill inward velocity, apply crash response and feedback. */
+  /** Push out, exchange momentum, apply crash response and feedback. */
   private applySolidContact(
     c: Collider,
     nx: number,
@@ -1405,15 +1506,113 @@ export class Car {
     this.pos.x += nx * push;
     this.pos.z += nz * push;
 
+    const cvx = typeof c.vx === 'number' && Number.isFinite(c.vx) ? c.vx : 0;
+    const cvz = typeof c.vz === 'number' && Number.isFinite(c.vz) ? c.vz : 0;
+    const rvn = (this.vel.x - cvx) * nx + (this.vel.z - cvz) * nz;
+    if (rvn >= -0.05) return true;
+    const impact = -rvn;
+
+    const kind: ImpactKind = c.kind;
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rxv = Math.cos(this.yaw);
+    const rzv = -Math.sin(this.yaw);
+    const nf = nx * fx + nz * fz;
+    const nr = nx * rxv + nz * rzv;
+    /* Impulse at the contact point: positive rotates the nose right. */
+    const torque = (cz - this.pos.z) * nx - (cx - this.pos.x) * nz;
+    let hold = 0;
+
+    if (kind === 'traffic') {
+      const intensity = clamp(impact / 28, 0, 1);
+      const colYaw = typeof c.yaw === 'number' ? c.yaw : NaN;
+      const oncoming = Number.isFinite(colYaw) && Math.cos(colYaw - this.yaw) < -0.25;
+      let yawKick = 0;
+
+      if (Math.abs(nf) >= Math.abs(nr)) {
+        if (nf > 0) {
+          /* Rear-ended: the car behind transfers momentum and shoves us
+             forward. Keep rolling; only a short jolt on the wheel. */
+          const shove = Math.min(impact * TRAFFIC_REAR_SHOVE, TRAFFIC_REAR_SHOVE_MAX);
+          this.vel.x += fx * shove;
+          this.vel.z += fz * shove;
+          yawKick = torque * clamp(impact * 0.035, 0, 0.9);
+          if (impact >= 2) {
+            hold = TRAFFIC_HOLD_REAR * clamp(impact / 10, 0.4, 1);
+          }
+        } else if (oncoming) {
+          /* Head-on: crush the closing speed, rebound a little, scrub the
+             tangent. The car is thrown back rather than switched off. */
+          const vn = this.vel.x * nx + this.vel.z * nz;
+          const vtX = this.vel.x - nx * vn;
+          const vtZ = this.vel.z - nz * vn;
+          const cvn = cvx * nx + cvz * nz;
+          const back = Math.min(
+            cvn + TRAFFIC_HEADON_RESTITUTION * impact,
+            TRAFFIC_HEADON_BACK_MAX,
+          );
+          const keep = 1 - (1 - TRAFFIC_HEADON_KEEP) * clamp(impact / 30, 0, 1);
+          this.vel.x = nx * back + vtX * keep;
+          this.vel.z = nz * back + vtZ * keep;
+          yawKick = torque * clamp(impact * 0.02, 0, TRAFFIC_YAW_MAX);
+          if (impact >= 2) {
+            hold = TRAFFIC_HOLD_HEADON_MIN + TRAFFIC_HOLD_HEADON_MAX * intensity;
+          }
+        } else {
+          /* Ran into the back of a car ahead: inelastic in the normal
+             direction, so we leave at the struck car's speed minus a small
+             rebound instead of stopping dead. Never leave faster than the
+             car ahead (a stopped car stops us); tangent slides around it. */
+          const vn = this.vel.x * nx + this.vel.z * nz;
+          const vtX = this.vel.x - nx * vn;
+          const vtZ = this.vel.z - nz * vn;
+          const cvn = cvx * nx + cvz * nz;
+          const outN = Math.min(cvn + TRAFFIC_FRONT_RESTITUTION * impact, 0);
+          const keep = 1 - (1 - TRAFFIC_FRONT_KEEP) * clamp(impact / 24, 0, 1);
+          this.vel.x = nx * outN + vtX * keep;
+          this.vel.z = nz * outN + vtZ * keep;
+          yawKick = torque * clamp(impact * 0.022, 0, TRAFFIC_YAW_MAX * 0.8);
+          if (impact >= 1.5) {
+            hold = TRAFFIC_HOLD_FRONT_MIN + TRAFFIC_HOLD_FRONT_MAX * intensity;
+          }
+        }
+      } else {
+        /* Side swipe: keep the forward roll, get shoved sideways away from
+           the other car and lose a little speed to contact friction. The
+           normal impulse cancels the closing speed and adds restitution, so
+           the car is genuinely pushed clear instead of continuing to grind
+           into the other door. */
+        const keep = 1 - (1 - TRAFFIC_SIDE_KEEP) * clamp(impact / 16, 0, 1);
+        this.vel.x *= keep;
+        this.vel.z *= keep;
+        const shove =
+          impact * (1 + TRAFFIC_SIDE_RESTITUTION) +
+          Math.min(impact * TRAFFIC_SIDE_EXTRA, TRAFFIC_SIDE_EXTRA_MAX);
+        this.vel.x += nx * shove;
+        this.vel.z += nz * shove;
+        yawKick = torque * clamp(impact * 0.05, 0, TRAFFIC_YAW_MAX);
+        if (impact >= 2) {
+          hold = TRAFFIC_HOLD_SIDE * clamp(impact / 10, 0.4, 1);
+        }
+      }
+
+      if (yawKick !== 0) {
+        this.impactYawRate = clamp(
+          this.impactYawRate + yawKick,
+          -TRAFFIC_YAW_MAX,
+          TRAFFIC_YAW_MAX,
+        );
+      }
+      this.handleCrash(c, impact, kind, cx, this.pos.y - 0.12, cz, nx, nz, hold);
+      return true;
+    }
+
+    // Static obstacles keep the lossy inelastic response: they do not move.
     const vn = this.vel.x * nx + this.vel.z * nz;
     if (vn >= 0) return true;
-    const impact = -vn;
-
-    // Inelastic: remove the entire inward normal component (no bounce).
     this.vel.x -= nx * vn;
     this.vel.z -= nz * vn;
 
-    const kind: ImpactKind = c.kind;
     const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
     const loss = clamp(impact / response.refSpeed, 0, 1) * response.loss;
     const keep = 1 - loss * CRASH_TANGENT_KEEP;
@@ -1421,10 +1620,7 @@ export class Car {
     this.vel.z *= keep;
 
     // Small, capped yaw kick away from the obstacle (never a spin).
-    const rxv = Math.cos(this.yaw);
-    const rzv = -Math.sin(this.yaw);
-    const side = nx * rxv + nz * rzv;
-    const sideSign = side >= 0 ? 1 : -1;
+    const sideSign = nr >= 0 ? 1 : -1;
     const kick =
       clamp(impact * 0.006, 0, CRASH_MAX_YAW_KICK) * (0.6 + response.loss) * -sideSign;
     this.yawRate = clamp(this.yawRate + kick, -MAX_YAW_RATE, MAX_YAW_RATE);
@@ -1442,6 +1638,7 @@ export class Car {
     cz: number,
     nx: number,
     nz: number,
+    holdOverride?: number,
   ): void {
     const now = this.time;
     if (collider) {
@@ -1455,7 +1652,9 @@ export class Car {
 
     const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
     const intensity = clamp(impact / 28, 0, 1);
-    if (impact >= CRASH_HOLD_IMPACT_FLOOR) {
+    if (holdOverride !== undefined) {
+      if (holdOverride > this.crashHold) this.crashHold = holdOverride;
+    } else if (impact >= CRASH_HOLD_IMPACT_FLOOR) {
       const hold = CRASH_HOLD_MIN + CRASH_HOLD_MAX * intensity;
       if (hold > this.crashHold) this.crashHold = hold;
     }

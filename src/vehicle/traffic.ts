@@ -237,7 +237,12 @@ export class TrafficSystem {
     scene.add(this.group);
   }
 
-  update(dt: number, playerPos: THREE.Vector3, playerForward?: THREE.Vector3): void {
+  update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    playerForward?: THREE.Vector3,
+    playerVelocity?: THREE.Vector3,
+  ): void {
     if (this.disposed) return;
     if (!this.initialized) this.tryInit(playerPos);
     if (this.cars.length === 0) return;
@@ -246,6 +251,8 @@ export class TrafficSystem {
     if (step <= 0) return;
     const px = playerPos && Number.isFinite(playerPos.x) ? playerPos.x : 0;
     const pz = playerPos && Number.isFinite(playerPos.z) ? playerPos.z : 0;
+    const pvx = playerVelocity && Number.isFinite(playerVelocity.x) ? playerVelocity.x : 0;
+    const pvz = playerVelocity && Number.isFinite(playerVelocity.z) ? playerVelocity.z : 0;
     let pfx = playerForward && Number.isFinite(playerForward.x) ? playerForward.x : 0;
     let pfz = playerForward && Number.isFinite(playerForward.z) ? playerForward.z : 1;
     const pfLen = Math.hypot(pfx, pfz);
@@ -305,21 +312,40 @@ export class TrafficSystem {
         if (pDistSq < 100) {
           const pen = this.detectPlayerContact(car, px, pz, pfx, pfz);
           if (pen > 0) {
-            /* Real bodywork contact: plant this car, then shove it clear
-               along its own spline/lane so the two cars separate. */
-            car.stun = Math.max(car.stun, TRAFFIC_STUN_TIME);
-            car.bump = Math.max(car.bump, 0.35);
+            /* Direction-aware bodywork contact: a shunt from behind pushes
+               this car forward and lets it drive on; being hit at the nose or
+               the door brakes it briefly. Position is always separated so the
+               pair cannot phase through. */
             const nfx = this.hitNx * fx + this.hitNz * fz;
             const nrx = this.hitNx * rx + this.hitNz * rz;
+            const impact = Math.max(
+              0,
+              -((pvx - fx * car.speed) * this.hitNx + (pvz - fz * car.speed) * this.hitNz),
+            );
             const shove = Math.min(0.8, pen * 0.55 + 0.04);
             if (Math.abs(nfx) >= Math.abs(nrx)) {
               car.s -= car.dir * (nfx >= 0 ? 1 : -1) * shove;
+              if (nfx < 0) {
+                if (car.stun <= 0) {
+                  car.speed = Math.min(
+                    car.cruise * 1.4,
+                    Math.max(car.speed, car.speed + impact * 0.45),
+                  );
+                }
+                car.bump = 0;
+              } else {
+                car.stun = Math.max(car.stun, TRAFFIC_STUN_TIME);
+                car.bump = Math.max(car.bump, 0.35);
+              }
             } else {
               car.bias = clamp(
                 car.bias - (nrx >= 0 ? 1 : -1) * shove,
                 -biasLimit,
                 biasLimit,
               );
+              if (car.stun <= 0) car.speed *= 0.82;
+              car.stun = Math.max(car.stun, 0.35);
+              car.bump = Math.max(car.bump, 0.25);
             }
             this.placeCar(car);
           } else if (pDistSq < CONTACT_RADIUS * CONTACT_RADIUS) {
@@ -1014,6 +1040,8 @@ export class TrafficSystem {
     col.y = y;
     col.z = z;
     col.yaw = Math.atan2(car.fx, car.fz);
+    col.vx = car.fx * car.speed;
+    col.vz = car.fz * car.speed;
     if (!Number.isFinite(car.bump)) car.bump = 0;
     if (!Number.isFinite(car.stun)) car.stun = 0;
 

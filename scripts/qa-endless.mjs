@@ -76,10 +76,10 @@ const startOk =
   s.endless.active === true &&
   s.surface === 'asphalt' &&
   Math.abs(s.endless.lateral - 1.58) < 0.15 &&
-  s.endless.cars === 96 &&
-  s.endless.forwardCars >= 40 &&
-  s.endless.backwardCars >= 40 &&
-  s.endless.visibleCars >= 40 &&
+  s.endless.cars === 40 &&
+  s.endless.forwardCars === 20 &&
+  s.endless.backwardCars === 20 &&
+  s.endless.visibleCars >= 20 &&
   s.endless.chunks >= 6 &&
   s.endless.tiles >= 20 &&
   s.endless.railColliders > 0 &&
@@ -89,7 +89,7 @@ const startOk =
   s.wind.opacity === 0 &&
   s.damage === 0;
 check(
-  'Endless Highway enters in the inner lane with a 96-car two-way fleet',
+  'Endless Highway enters in the inner lane with a 40-car two-way fleet',
   startOk,
   JSON.stringify({
     world: s.world,
@@ -143,8 +143,8 @@ const jumpOk =
   Math.abs(jump.endless.s - 6000) < 3 &&
   jump.surface === 'asphalt' &&
   jump.endless.queuedTiles === 0 &&
-  jump.endless.cars >= 48 &&
-  jump.endless.visibleCars >= 20 &&
+  jump.endless.cars === 40 &&
+  jump.endless.visibleCars >= 12 &&
   jump.speedKph === 0;
 check(
   'jump to s=6000 streams a fresh road and fleet',
@@ -160,33 +160,52 @@ check(
   }),
 );
 
-// NPC-vs-NPC collisions: parked in-lane at 6000 blocks overtaking traffic, so
-// within a few seconds cars must swap lanes, make real contact, resolve it
-// with a brake/yield and never overlap or phase through each other.
-let trafficSeen = null;
-let maxOverlaps = 0;
-let maxContacts = 0;
-let maxChanges = 0;
-for (let t = 0; t < 36; t++) {
-  await sleep(500);
-  trafficSeen = await snap();
-  maxOverlaps = Math.max(maxOverlaps, trafficSeen.endless.overlaps);
-  maxContacts = Math.max(maxContacts, trafficSeen.endless.npcContacts);
-  maxChanges = Math.max(maxChanges, trafficSeen.endless.npcLaneChanges);
-  if (trafficSeen.endless.npcContacts > 0 && trafficSeen.endless.npcLaneChanges > 0) break;
+// NPC-vs-NPC behaviour: stage a slower leader in the middle lane so the
+// follower must signal and move over, then stage a tail-to-tail overlap so the
+// pairwise resolver has to separate real contact without leaving a ghost.
+const laneBefore = await snap();
+const laneStage = await page.evaluate(() => window.__HD__.endlessStageNpcScenario('lane'));
+check('NPC overtaking scenario staged', !!laneStage, JSON.stringify(laneStage));
+let laneSeen = laneBefore;
+for (let t = 0; t < 20; t++) {
+  await sleep(150);
+  laneSeen = await snap();
+  if (laneSeen.endless.npcLaneChanges > laneBefore.endless.npcLaneChanges) break;
 }
 check(
-  'NPC traffic changes lanes and resolves real NPC-NPC contacts without overlap',
-  trafficSeen.endless.cars === 96 &&
-    maxContacts >= 1 &&
-    maxChanges >= 1 &&
-    maxOverlaps === 0 &&
-    trafficSeen.endless.overlaps === 0,
+  'NPC traffic signals and changes lanes to overtake',
+  laneSeen.endless.npcLaneChanges > laneBefore.endless.npcLaneChanges,
   JSON.stringify({
-    contacts: trafficSeen.endless.npcContacts,
-    laneChanges: trafficSeen.endless.npcLaneChanges,
-    maxOverlaps,
-    visibleCars: trafficSeen.endless.visibleCars,
+    before: laneBefore.endless.npcLaneChanges,
+    after: laneSeen.endless.npcLaneChanges,
+    cars: laneSeen.endless.cars,
+  }),
+);
+
+const contactBefore = await snap();
+const contactStage = await page.evaluate(() => window.__HD__.endlessStageNpcScenario('contact'));
+check('NPC contact scenario staged', !!contactStage, JSON.stringify(contactStage));
+await sleep(150);
+let contactSeen = await snap();
+let maxContacts = contactSeen.endless.npcContacts - contactBefore.endless.npcContacts;
+let maxOverlaps = contactSeen.endless.overlaps;
+for (let t = 0; t < 20 && contactSeen.endless.npcContacts <= contactBefore.endless.npcContacts; t++) {
+  await sleep(100);
+  contactSeen = await snap();
+  maxContacts = Math.max(
+    maxContacts,
+    contactSeen.endless.npcContacts - contactBefore.endless.npcContacts,
+  );
+  maxOverlaps = Math.max(maxOverlaps, contactSeen.endless.overlaps);
+}
+check(
+  'NPC-NPC contacts resolve without overlap',
+  maxContacts >= 1 && maxOverlaps === 0 && contactSeen.endless.overlaps === 0,
+  JSON.stringify({
+    contacts: maxContacts,
+    overlaps: maxOverlaps,
+    cars: contactSeen.endless.cars,
+    visibleCars: contactSeen.endless.visibleCars,
   }),
 );
 

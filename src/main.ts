@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input } from './core/input';
 import type {
+  ColliderKind,
   ColliderWorld,
   GameSettings,
   HudData,
@@ -403,11 +404,21 @@ engine.onFrame((dt) => {
        can no longer advance into the player after the player has already
        been pushed out for the frame. */
     if (endless.active) {
-      endless.update(dt, car.telemetry.position, car.telemetry.forward);
+      endless.update(
+        dt,
+        car.telemetry.position,
+        car.telemetry.forward,
+        car.telemetry.velocity,
+      );
     } else {
       sprint.update(dt, car.telemetry);
       if (trafficEnabled) {
-        traffic.update(dt, car.telemetry.position, car.telemetry.forward);
+        traffic.update(
+          dt,
+          car.telemetry.position,
+          car.telemetry.forward,
+          car.telemetry.velocity,
+        );
       }
       wildlife.update(dt, car.telemetry.position, input.controls.horn);
     }
@@ -489,9 +500,40 @@ declare global {
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
+      endlessStageNpcScenario(mode: 'lane' | 'contact'): { s: number; lane: number } | null;
       endlessRoad(range?: number): number[];
-      trafficCars(): Array<{ x: number; z: number; yaw: number; speed: number; stun: number }>;
+      trafficCars(): Array<{
+        x: number;
+        z: number;
+        yaw: number;
+        speed: number;
+        stun: number;
+        s?: number;
+        lane?: number;
+        dir?: number;
+      }>;
       physics(): { x: number; y: number; z: number; yaw: number };
+      collisionProbe(spec: {
+        vx: number;
+        vz: number;
+        nx: number;
+        nz: number;
+        yaw?: number;
+        kind?: ColliderKind;
+        colliderVx?: number;
+        colliderVz?: number;
+        contactDx?: number;
+        contactDz?: number;
+        push?: number;
+      }): {
+        vx: number;
+        vz: number;
+        speed: number;
+        hold: number;
+        damage: number;
+        yawRate: number;
+        impactYawRate: number;
+      };
       mapDebug(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
@@ -570,6 +612,7 @@ window.__HD__ = {
     return endless.getState();
   },
   endlessProgress: () => endless.getProgress(),
+  endlessStageNpcScenario: (mode) => endless.stageNpcScenario(mode),
   freeCam: (pos, lookAt) => {
     if (!pos || !lookAt) {
       freeCamPos = null;
@@ -604,6 +647,7 @@ window.__HD__ = {
     return traffic.mapTrafficState();
   },
   physics: () => car.getPhysicsState(),
+  collisionProbe: (spec) => car.debugContact(spec),
   mapDebug: () => hud.getMapDebug(),
   roadPoints: () =>
     roads.splines.map((s) => ({
