@@ -569,7 +569,7 @@ for the three new vehicles, spec-scaled HUD/audio/wind/camera and save v2.
 | Phone garage | 844×390 touch: 4 cards + 8 swatches + SELECT/back fit inside viewport, no horizontal overflow |
 | Handling (`qa:handling` 9/9) | GT default: 0–100 4.93 s, 100 km/h tap 6.6° / 3.2 m / 0.03 slip, full lock 15.0° / 0.05 slip, 165 km/h lane change 5.6° / 0.02 slip, 100–0 brake 1.76 s, handbrake drift catches to 0 slip |
 | Suite | Local: `check` + `build` pass (JS 975.91 kB / 275.10 kB gzip, CSS 68.20 kB); `qa` smoke, `qa:sprint`, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
-| Live (production) | Pending deploy — recorded below after `npm run deploy` |
+| Live (production) | Bundle `assets/index-RRYPNf1n.js` + `assets/index-BgNZp526.css`, Worker version `b18d919a-b8cf-4d4d-92cc-a6568d2fa45e`. Live: `qa:garage` 10/10 (all 4 GLBs served, roster/cockpit/footprint/paint/save/fallback/phone fit), `qa:aaa` 20/20, `qa:handling` 9/9 (0–100 4.95 s, tap 6.2°/3.0 m, full lock 15.0°, 165 km/h 5.7°, brake 1.76 s), `qa:smoke` pass; 0 console issues |
 
 ## Reproduce manually
 

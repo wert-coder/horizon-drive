@@ -10,7 +10,7 @@ version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
 (`955c926`), live bundle `assets/index-CrN-GfFp.js` +
 `assets/index-CXd47ovG.css`, Worker version
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
-**Last updated:** 2026-12-21.
+**Last updated:** 2026-12-25.
 
 ## Active expansion (v0.6.0 / v0.7.0) — mega-swarm implementation
 
@@ -23,12 +23,15 @@ until each release is approved.
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
   behaviour changed yet.
-- **W13 done** on `feat/v0.6-foundation` (`docs/handoffs/W13.md`):
-  4-vehicle roster + caps, garage/paint UI, save/settings v2, spec-scaled
-  HUD/audio/wind/camera, four new GLB exteriors with cockpit nodes
-  (`public/models/{gt,hatch,muscle,trail}.glb`, `car.glb` = GT), spec-driven
-  `Car`, `qa:garage` + retuned QA. Driver-eye POV rig is still W15; `KeyC`
-  cycles the original 3 exterior modes until then.
+- **W13 done + deployed** on `feat/v0.6-foundation` (`docs/handoffs/W13.md`,
+  commit `4b90e3d`): 4-vehicle roster + caps, garage/paint UI, save/settings
+  v2, spec-scaled HUD/audio/wind/camera, four new GLB exteriors with cockpit
+  nodes (`public/models/{gt,hatch,muscle,trail}.glb`, `car.glb` = GT),
+  spec-driven `Car`, `qa:garage` + retuned QA. Live Worker version
+  `b18d919a-b8cf-4d4d-92cc-a6568d2fa45e`, bundle `assets/index-RRYPNf1n.js`
+  + `assets/index-BgNZp526.css`; live `qa:garage` 10/10, `qa:aaa` 20/20,
+  `qa:handling` 9/9, `qa:smoke` pass, 0 console issues. Driver-eye POV rig is
+  still W15; `KeyC` cycles the original 3 exterior modes until then.
 - Next: W14 (damage 2.0 + wear + Game Over), W15 (driver POV), W16–W19
   (v0.6.0), then W20–W23 (v0.7.0).
 
