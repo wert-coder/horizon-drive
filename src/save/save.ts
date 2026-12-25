@@ -1,4 +1,10 @@
-import type { GameSettings } from '../core/types';
+import type { CameraMode, GameSettings } from '../core/types';
+import {
+  clampVehicleId,
+  DEFAULT_VEHICLE_ID,
+  specOf,
+  type VehicleId,
+} from '../shared/vehicle-specs';
 
 /** Welded centreline anchor for the endless highway (3 m integration grid). */
 export interface SaveEndlessAnchor {
@@ -15,8 +21,9 @@ export interface SaveEndlessProgress {
   anchor: SaveEndlessAnchor;
 }
 
+/** Save v2 — adds vehicle identity, health, camera, player name and last room. */
 export interface SaveData {
-  version: 1;
+  version: 2;
   savedAt: number;
   player: {
     position: [number, number, number];
@@ -28,16 +35,50 @@ export interface SaveData {
     topSpeedKph: number;
     driftScore: number;
   };
+  vehicleId: VehicleId;
+  paint: number;
+  /** Healthy HP in [0.25 * maxHp, maxHp]. Wrecked states are never saved. */
+  hp: number;
+  cameraMode: CameraMode;
+  /** Sanitized display name (1–14 chars) or empty string. */
+  playerName: string;
+  /** Last multiplayer room code (5 chars) when one was used. */
+  lastRoom?: string;
   /** Present when the save was taken on the endless highway. */
   endless?: SaveEndlessProgress;
 }
 
-const SAVE_KEY = 'horizon-drive.save.v1';
+/**
+ * Input accepted by `save()`: v2 fields are optional for backwards
+ * compatibility with v1 call sites and default from the selected vehicle.
+ */
+export type SaveInput = Omit<
+  SaveData,
+  'version' | 'savedAt' | 'vehicleId' | 'paint' | 'hp' | 'cameraMode' | 'playerName' | 'lastRoom'
+> &
+  Partial<
+    Pick<SaveData, 'vehicleId' | 'paint' | 'hp' | 'cameraMode' | 'playerName' | 'lastRoom'>
+  >;
+
+/** Local circuit records stored under `horizon-drive.circuit.v1`. */
+export interface CircuitRecords {
+  bestLap: number | null;
+  bestTotal: number | null;
+}
+
+const SAVE_KEY_V1 = 'horizon-drive.save.v1';
+const SAVE_KEY = 'horizon-drive.save.v2';
 const SETTINGS_KEY = 'horizon-drive.settings.v1';
+const CIRCUIT_KEY = 'horizon-drive.circuit.v1';
 const WORLD_LIMIT = 2500;
 const ENDLESS_S_LIMIT = 10_000_000;
 const ENDLESS_LATERAL_LIMIT = 60;
 const DEFAULT_TIME_OF_DAY = 10.5;
+const MIN_LOAD_HP_FRACTION = 0.25;
+
+const CAMERA_MODES: readonly CameraMode[] = ['chase', 'far', 'hood', 'driver'];
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_LENGTH = 5;
 
 const DEFAULT_SETTINGS: Readonly<GameSettings> = {
   quality: 'high',
@@ -47,6 +88,8 @@ const DEFAULT_SETTINGS: Readonly<GameSettings> = {
   dayCycleMinutes: 24,
   fov: 62,
   cameraShake: 0.6,
+  cameraMode: 'chase',
+  driverShake: true,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,6 +140,38 @@ function readNonNegative(value: unknown): number {
   return n !== null && n >= 0 ? n : 0;
 }
 
+function readCameraMode(value: unknown, fallback: CameraMode = 'chase'): CameraMode {
+  return typeof value === 'string' && (CAMERA_MODES as readonly string[]).includes(value)
+    ? (value as CameraMode)
+    : fallback;
+}
+
+/** Sanitize display names: trim, strip control chars, 1–14 chars. */
+export function sanitizePlayerName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned.slice(0, 14);
+}
+
+/** Normalize room codes to uppercase 5-char unambiguous alphabet; '' when invalid. */
+export function sanitizeRoomCode(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const up = value.trim().toUpperCase();
+  if (up.length !== ROOM_CODE_LENGTH) return '';
+  for (let i = 0; i < up.length; i++) {
+    if (!ROOM_CODE_ALPHABET.includes(up[i])) return '';
+  }
+  return up;
+}
+
+function sanitizePaint(value: unknown, fallback: number): number {
+  const n = finite(value);
+  if (n === null) return fallback;
+  const i = Math.round(n);
+  return i >= 0 && i <= 0xffffff ? i : fallback;
+}
+
 /** Optional endless progress; invalid or missing blocks are simply dropped. */
 function readEndless(value: unknown): SaveEndlessProgress | undefined {
   if (!isRecord(value)) return undefined;
@@ -136,8 +211,11 @@ function readEndless(value: unknown): SaveEndlessProgress | undefined {
   };
 }
 
-function sanitizeSave(input: unknown, now: number): SaveData | null {
-  if (!isRecord(input) || input.version !== 1) return null;
+/** Validate v1 or v2 payloads and return a normalized v2 save. */
+function sanitizeSave(input: unknown, now: number, clampLowHp: boolean): SaveData | null {
+  if (!isRecord(input)) return null;
+  const version = input.version;
+  if (version !== 1 && version !== 2) return null;
   const player = isRecord(input.player) ? input.player : null;
   if (!player) return null;
   const position = readPosition(player.position);
@@ -149,8 +227,24 @@ function sanitizeSave(input: unknown, now: number): SaveData | null {
   const timeOfDay = finite(input.timeOfDay);
   const endless = readEndless(input.endless);
 
+  const vehicleId: VehicleId = version === 2 ? clampVehicleId(input.vehicleId, DEFAULT_VEHICLE_ID) : DEFAULT_VEHICLE_ID;
+  const spec = specOf(vehicleId);
+  const paint = version === 2 ? sanitizePaint(input.paint, spec.defaultPaint) : spec.defaultPaint;
+
+  const rawHp = version === 2 ? finite(input.hp) : null;
+  const maxHp = spec.maxHp;
+  let hp = rawHp === null ? maxHp : clamp(rawHp, 0, maxHp);
+  // Wrecked cars are never valid saves: reject so Continue falls back to the
+  // previous healthy save instead of loading a dead car.
+  if (version === 2 && rawHp !== null && hp <= 0) return null;
+  if (clampLowHp) {
+    hp = Math.max(hp, Math.ceil(maxHp * MIN_LOAD_HP_FRACTION));
+  }
+  if (hp <= 0) hp = maxHp;
+  hp = clamp(hp, 1, maxHp);
+
   const data: SaveData = {
-    version: 1,
+    version: 2,
     savedAt: savedAt ?? now,
     player: { position, quaternion },
     timeOfDay: wrapHours(timeOfDay ?? DEFAULT_TIME_OF_DAY),
@@ -159,7 +253,16 @@ function sanitizeSave(input: unknown, now: number): SaveData | null {
       topSpeedKph: readNonNegative(stats.topSpeedKph),
       driftScore: readNonNegative(stats.driftScore),
     },
+    vehicleId,
+    paint,
+    hp,
+    cameraMode: version === 2 ? readCameraMode(input.cameraMode) : 'chase',
+    playerName: version === 2 ? sanitizePlayerName(input.playerName) : '',
   };
+  if (version === 2) {
+    const room = sanitizeRoomCode(input.lastRoom);
+    if (room) data.lastRoom = room;
+  }
   if (endless) data.endless = endless;
   return data;
 }
@@ -175,6 +278,7 @@ function sanitizeSettings(input: unknown): GameSettings {
   const dayCycle = finite(record.dayCycleMinutes);
   const fov = finite(record.fov);
   const shake = finite(record.cameraShake);
+  const shakeFlag = record.driverShake ?? record.firstPersonShake;
 
   return {
     quality,
@@ -187,6 +291,21 @@ function sanitizeSettings(input: unknown): GameSettings {
     fov: fov === null ? DEFAULT_SETTINGS.fov : clamp(fov, 50, 85),
     cameraShake:
       shake === null ? DEFAULT_SETTINGS.cameraShake : clamp(shake, 0, 1),
+    cameraMode: readCameraMode(record.cameraMode, DEFAULT_SETTINGS.cameraMode ?? 'chase'),
+    driverShake:
+      typeof shakeFlag === 'boolean' ? shakeFlag : DEFAULT_SETTINGS.driverShake ?? true,
+  };
+}
+
+function sanitizeRecords(input: unknown): CircuitRecords {
+  const record = isRecord(input) ? input : {};
+  const validTime = (value: unknown): number | null => {
+    const n = finite(value);
+    return n !== null && n >= 3 && n <= 3600 ? n : null;
+  };
+  return {
+    bestLap: validTime(record.bestLap),
+    bestTotal: validTime(record.bestTotal),
   };
 }
 
@@ -195,32 +314,66 @@ export class SaveSystem {
   private storageProbed = false;
   private storage: Storage | null = null;
 
-  /** Load and validate the v1 save. Returns null for missing/corrupt data. */
+  /**
+   * Load and validate the v2 save, migrating v1 if needed and writing v2.
+   * Returns null for missing/corrupt data. HP below 25% is clamped up on load;
+   * wrecked saves are rejected.
+   */
   load(): SaveData | null {
-    const raw = this.readRaw(SAVE_KEY);
-    if (raw === null) return null;
+    const rawV2 = this.readRaw(SAVE_KEY);
+    if (rawV2 !== null) {
+      try {
+        const parsed = sanitizeSave(JSON.parse(rawV2), Date.now(), true);
+        if (parsed) return parsed;
+      } catch {
+        /* fall through to v1 migration */
+      }
+    }
+    const rawV1 = this.readRaw(SAVE_KEY_V1);
+    if (rawV1 === null) return null;
     try {
-      return sanitizeSave(JSON.parse(raw), Date.now());
+      const migrated = sanitizeSave(JSON.parse(rawV1), Date.now(), true);
+      if (!migrated) return null;
+      // Keep v1 in place until the v2 write succeeds.
+      this.writeRaw(SAVE_KEY, JSON.stringify(migrated));
+      return migrated;
     } catch {
       return null;
     }
   }
 
-  /** Validate and persist a v1 save. Never throws. */
-  save(data: Omit<SaveData, 'version' | 'savedAt'>): boolean {
+  /**
+   * Validate and persist a v2 save. Refuses to persist a wrecked car (hp <= 0);
+   * missing v2 fields default from the selected vehicle. Never throws.
+   */
+  save(data: SaveInput): boolean {
     try {
       const now = Date.now();
-      const payload = sanitizeSave({ ...data, version: 1, savedAt: now }, now);
+      const vehicleId = clampVehicleId(data.vehicleId, DEFAULT_VEHICLE_ID);
+      const spec = specOf(vehicleId);
+      const hpRaw = data.hp === undefined ? spec.maxHp : data.hp;
+      if (!Number.isFinite(hpRaw) || hpRaw <= 0) return false;
+      const merged = {
+        ...data,
+        vehicleId,
+        paint: data.paint === undefined ? spec.defaultPaint : data.paint,
+        hp: hpRaw,
+        cameraMode: data.cameraMode ?? 'chase',
+        playerName: data.playerName ?? '',
+      };
+      const payload = sanitizeSave({ ...merged, version: 2, savedAt: now }, now, false);
       if (!payload) return false;
+      // Do not clamp healthy saves upward; keep the player's real HP.
       return this.writeRaw(SAVE_KEY, JSON.stringify(payload));
     } catch {
       return false;
     }
   }
 
-  /** Remove only the world save; settings are left untouched. */
+  /** Remove only the world save (v1 + v2); settings are left untouched. */
   clear(): void {
     this.removeRaw(SAVE_KEY);
+    this.removeRaw(SAVE_KEY_V1);
   }
 
   hasSave(): boolean {
@@ -238,13 +391,34 @@ export class SaveSystem {
     }
   }
 
-  /** Validate and import JSON produced by `exportSave()` (or a compatible v1). */
+  /** Validate and import JSON produced by `exportSave()` (v1 or v2). */
   importSave(json: string): boolean {
     if (typeof json !== 'string' || json.length === 0) return false;
     try {
-      const payload = sanitizeSave(JSON.parse(json), Date.now());
+      const payload = sanitizeSave(JSON.parse(json), Date.now(), false);
       if (!payload) return false;
       return this.writeRaw(SAVE_KEY, JSON.stringify(payload));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Load circuit Time Trial records (best lap / best total). */
+  loadCircuitRecords(): CircuitRecords {
+    const raw = this.readRaw(CIRCUIT_KEY);
+    if (raw === null) return { bestLap: null, bestTotal: null };
+    try {
+      return sanitizeRecords(JSON.parse(raw));
+    } catch {
+      return { bestLap: null, bestTotal: null };
+    }
+  }
+
+  /** Persist circuit records; invalid values clear that record. Never throws. */
+  saveCircuitRecords(records: CircuitRecords): boolean {
+    try {
+      const clean = sanitizeRecords(records);
+      return this.writeRaw(CIRCUIT_KEY, JSON.stringify(clean));
     } catch {
       return false;
     }

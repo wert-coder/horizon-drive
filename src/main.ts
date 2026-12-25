@@ -25,6 +25,12 @@ import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
 import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import { SpeedWind } from './fx/speed-wind';
+import {
+  DEFAULT_VEHICLE_ID,
+  clampVehicleId,
+  specOf,
+  type VehicleId,
+} from './shared/vehicle-specs';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -42,8 +48,22 @@ const defaultSettings: GameSettings = {
   dayCycleMinutes: 24,
   fov: 62,
   cameraShake: 0.6,
+  cameraMode: 'chase',
+  driverShake: true,
 };
 const settings: GameSettings = { ...defaultSettings, ...(save.loadSettings() ?? {}) };
+
+/** Persisted garage selection (save v2), used for new runs and live preview. */
+const initialSave = save.load();
+let garageVehicle: VehicleId = clampVehicleId(
+  initialSave?.vehicleId ?? DEFAULT_VEHICLE_ID,
+  DEFAULT_VEHICLE_ID,
+);
+let garagePaint: number =
+  initialSave && initialSave.vehicleId === garageVehicle
+    ? initialSave.paint
+    : specOf(garageVehicle).defaultPaint;
+let playerName = initialSave?.playerName ?? '';
 
 const terrain = new Terrain(scene);
 const roads = new Roads(scene, terrain);
@@ -119,6 +139,7 @@ const menus = new Menus(
     onRestart: () => restartGame(),
     onSaveQuit: () => saveAndQuit(),
     onSettingsChange: (updated) => applySettings(updated),
+    onVehicleChange: (vehicleId, paint) => selectGarageVehicle(vehicleId, paint),
   },
   settings,
 );
@@ -126,9 +147,42 @@ const menus = new Menus(
 type Mode = 'title' | 'playing' | 'paused';
 let mode: Mode = 'title';
 
+/** Keep HUD/audio/wind specs in sync with the active car. */
+function syncVehicleRefs(): void {
+  const spec = car.getVehicleSpec();
+  wind.setReference(spec.speedWindRefKph);
+}
+
+/**
+ * Garage selection callback (title/pause). In the title the parked car swaps
+ * live; mid-run the change applies on restart/next drive (Menus shows a note).
+ */
+function selectGarageVehicle(vehicleId: string, paint: number): void {
+  const id = clampVehicleId(vehicleId, garageVehicle);
+  const spec = specOf(id);
+  garageVehicle = id;
+  garagePaint =
+    Number.isFinite(paint) && spec.paints.includes(paint) ? paint : spec.defaultPaint;
+  if (mode === 'title') {
+    car.setVehicle(garageVehicle, garagePaint);
+    syncVehicleRefs();
+    chase.snap();
+  }
+}
+
+/** Persist the chosen camera mode when the player cycles with C / touch. */
+function onCameraCycled(): void {
+  settings.cameraMode = chase.getMode();
+  save.saveSettings(settings);
+  menus.setSettings(settings);
+}
+
 const touch = new TouchControls(input.touch, {
   onCamera: () => {
-    if (mode !== 'title') chase.toggle();
+    if (mode !== 'title') {
+      chase.toggle();
+      onCameraCycled();
+    }
   },
   onPause: () => togglePause(),
 });
@@ -165,6 +219,7 @@ function applySettings(updated: GameSettings): void {
   input.steerSensitivity = settings.steerSensitivity;
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
+  chase.setMode(settings.cameraMode ?? 'chase');
   sky.setDayLength(settings.dayCycleMinutes * 60);
 }
 
@@ -221,6 +276,9 @@ function exitEndless(): void {
 
 function startEndless(): void {
   sprint.stop();
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.restoreForNewRun();
   enterEndless(0, ENDLESS_START_LATERAL, null);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
   sky.setTime(10.5);
@@ -233,7 +291,9 @@ function startNew(): void {
   sprint.stop();
   exitEndless();
   const s = findSpawn();
-  car.reset(s.position, s.yaw);
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.restoreForNewRun(s.position, s.yaw);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
   sky.setTime(10.5);
   beginDrive();
@@ -247,7 +307,9 @@ function startSprint(): void {
     hud.toast('SPRINT UNAVAILABLE');
     return;
   }
-  car.reset(pose.position, pose.yaw);
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.restoreForNewRun(pose.position, pose.yaw);
   chase.snap();
   if (mode === 'paused') resumeGame();
   else if (mode === 'title') beginDrive();
@@ -255,6 +317,14 @@ function startSprint(): void {
 }
 
 function applySave(data: SaveData): void {
+  garageVehicle = clampVehicleId(data.vehicleId, DEFAULT_VEHICLE_ID);
+  garagePaint = data.paint;
+  playerName = data.playerName;
+  menus.setGarage(garageVehicle, garagePaint);
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.setHp(data.hp);
+  chase.setMode(data.cameraMode);
   if (data.endless) {
     enterEndless(data.endless.s, data.endless.lateral, data.endless.anchor);
   } else {
@@ -306,10 +376,12 @@ function saveAndQuit(): void {
   // after capturing its progress; Continue restores it from the save.
   if (endless.active) {
     exitEndless();
-    const s = findSpawn();
-    car.reset(s.position, s.yaw);
-    chase.snap();
   }
+  const s = findSpawn();
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.reset(s.position, s.yaw);
+  chase.snap();
   mode = 'title';
   hud.setVisible(false);
   audio.setPaused(true);
@@ -318,6 +390,12 @@ function saveAndQuit(): void {
 
 function saveGame(silent: boolean): boolean {
   const progress = endless.active ? endless.getProgress() : null;
+  const saveVehicle = garageVehicle;
+  const saveSpec = specOf(saveVehicle);
+  const hpForSave =
+    car.getVehicleId() === saveVehicle
+      ? car.getHp()
+      : saveSpec.maxHp;
   const ok = save.save({
     player: {
       position: [
@@ -334,6 +412,11 @@ function saveGame(silent: boolean): boolean {
     },
     timeOfDay: sky.timeOfDay,
     stats,
+    vehicleId: saveVehicle,
+    paint: garagePaint,
+    hp: hpForSave,
+    cameraMode: chase.getMode(),
+    playerName,
     ...(progress ? { endless: progress } : {}),
   });
   if (!silent) hud.toast(ok ? 'SAVED' : 'SAVE FAILED');
@@ -362,7 +445,10 @@ input.onReset = () => {
   hud.toast('RESET');
 };
 input.onCamera = () => {
-  if (mode !== 'title') chase.toggle();
+  if (mode !== 'title') {
+    chase.toggle();
+    onCameraCycled();
+  }
 };
 input.onSprint = () => {
   if (mode === 'playing') startSprint();
@@ -380,8 +466,12 @@ input.onMute = () => {
   hud.toast(settings.muted ? 'MUTED' : 'SOUND ON');
 };
 
+car.setVehicle(garageVehicle, garagePaint);
+syncVehicleRefs();
 car.reset(spawn.position, spawn.yaw);
+chase.setMode(settings.cameraMode ?? 'chase');
 chase.snap();
+menus.setGarage(garageVehicle, garagePaint);
 hud.setVisible(false);
 menus.showTitle(save.hasSave());
 engine.setQuality(settings.quality);
@@ -393,7 +483,12 @@ engine.onFrame((dt) => {
   const night = nightAmount(sky.timeOfDay);
   car.setNight(night);
   engine.setEnvironmentIntensity(0.9 - 0.62 * night);
-  engine.setSpeedFx(car.telemetry.speedKph, car.telemetry.boosting, dt);
+  engine.setSpeedFx(
+    car.telemetry.speedKph,
+    car.telemetry.boosting,
+    dt,
+    car.getVehicleSpec().hudMaxKph,
+  );
 
   touch.setActive(mode === 'playing');
   audio.setHorn(mode === 'playing' && input.controls.horn);
@@ -441,6 +536,8 @@ engine.onFrame((dt) => {
       timeOfDay: sky.timeOfDay,
       distanceKm: stats.distanceKm,
       driftScore: stats.driftScore,
+      cameraMode: chase.getMode(),
+      wrecked: car.isWrecked(),
     };
     hud.update(data);
 
@@ -538,6 +635,9 @@ declare global {
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
+      garageSelect(vehicleId: string, paint?: number): boolean;
+      cameraSet(mode: 'chase' | 'far' | 'hood' | 'driver'): string;
+      cameraMode(): string;
     };
   }
 }
@@ -548,12 +648,25 @@ window.__HD__ = {
     mode,
     world: endless.active ? 'endless' : 'static',
     fps: Math.round(fps),
+    vehicleId: car.getVehicleId(),
+    vehicleName: car.getVehicleSpec().name,
+    paint: car.getPaintColor(),
+    hp: +car.getHp().toFixed(2),
+    maxHp: car.getMaxHp(),
+    damageStage: car.getDamageStage(),
+    wrecked: car.isWrecked(),
+    invulnSeconds: +car.getInvulnSeconds().toFixed(2),
+    cameraMode: chase.getMode(),
+    speedCapKph: +car.getSpeedCapKph().toFixed(1),
+    garage: { vehicleId: garageVehicle, paint: garagePaint },
     pos: car.telemetry.position.toArray().map((n) => +n.toFixed(2)),
     speedKph: +car.telemetry.speedKph.toFixed(1),
     heading: +Math.atan2(car.telemetry.forward.x, car.telemetry.forward.z).toFixed(3),
     damage: +(car.telemetry.damage ?? 0).toFixed(3),
     crashHold: +car.getCrashHold().toFixed(2),
     carModel: car.usesGlb,
+    hasInterior: car.hasGlbInterior,
+    modelInfo: car.modelInfo,
     gear: car.telemetry.gear,
     rpm: +car.telemetry.rpm.toFixed(2),
     surface: car.telemetry.surface,
@@ -649,6 +762,28 @@ window.__HD__ = {
   physics: () => car.getPhysicsState(),
   collisionProbe: (spec) => car.debugContact(spec),
   mapDebug: () => hud.getMapDebug(),
+  garageSelect: (vehicleId, paint) => {
+    const id = clampVehicleId(vehicleId, garageVehicle);
+    const spec = specOf(id);
+    garageVehicle = id;
+    garagePaint =
+      typeof paint === 'number' && Number.isFinite(paint) && spec.paints.includes(paint)
+        ? paint
+        : spec.defaultPaint;
+    menus.setGarage(garageVehicle, garagePaint);
+    car.setVehicle(garageVehicle, garagePaint);
+    syncVehicleRefs();
+    if (mode === 'title') chase.snap();
+    return car.getVehicleId() === garageVehicle;
+  },
+  cameraSet: (modeName) => {
+    chase.setMode(modeName);
+    settings.cameraMode = chase.getMode();
+    save.saveSettings(settings);
+    menus.setSettings(settings);
+    return chase.getMode();
+  },
+  cameraMode: () => chase.getMode(),
   roadPoints: () =>
     roads.splines.map((s) => ({
       id: s.id,

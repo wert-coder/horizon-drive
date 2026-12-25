@@ -26,6 +26,22 @@ export const CAR_PAINTS = [
   0x4b2a7a, // violet
 ] as const;
 
+export interface CarModelInfo {
+  /** [width, height, length] of the body (with wheels) in metres. */
+  dims: [number, number, number];
+  /** Wheel centres relative to the ground-centre origin (FL/FR/RL/RR). */
+  wheelCenters: [number, number, number][];
+  /** Visual wheel radius derived from the front axle height (m). */
+  wheelRadius: number;
+  /** Front/rear axle distance (m). */
+  wheelbase: number;
+  /** Track width between left/right wheel centres (m). */
+  track: number;
+  hasInterior: boolean;
+  hasSteerWheel: boolean;
+  hasDriverEye: boolean;
+}
+
 export interface CarModel {
   /** Ground-centre hierarchy; safe for NPCs. */
   root: THREE.Group;
@@ -42,6 +58,18 @@ export interface CarModel {
   setBoost(on: boolean): void;
   /** 0..1 crash wear: darkens/scuffs the paint. */
   setDamage(level: number): void;
+  /** Optional GLB cockpit nodes (Interior / Steer_Wheel / DriverEye). */
+  interior: THREE.Object3D | null;
+  steerWheel: THREE.Object3D | null;
+  driverEye: THREE.Object3D | null;
+  hasInterior: boolean;
+  /** Body bounds in the model's ground-centre space (after reparenting). */
+  info: CarModelInfo;
+  setInteriorVisible(visible: boolean): void;
+  /** Rotate the model's steering wheel node (radians, + = right). */
+  setSteerAngle(rad: number): void;
+  /** Driver-eye POV: show interior, hide windshield/glass blockers. */
+  setDriverView(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -50,23 +78,25 @@ interface LoadedTemplate {
   animations: THREE.AnimationClip[];
 }
 
-let templatePromise: Promise<LoadedTemplate> | null = null;
+const templateCache = new Map<string, Promise<LoadedTemplate>>();
 
 function loadTemplate(url: string): Promise<LoadedTemplate> {
-  if (!templatePromise) {
-    templatePromise = new Promise((resolve, reject) => {
+  let pending = templateCache.get(url);
+  if (!pending) {
+    pending = new Promise((resolve, reject) => {
       new GLTFLoader().load(
         url,
         (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations }),
         undefined,
         (err) => {
-          templatePromise = null;
+          templateCache.delete(url);
           reject(err instanceof Error ? err : new Error(String(err)));
         },
       );
     });
+    templateCache.set(url, pending);
   }
-  return templatePromise;
+  return pending;
 }
 
 function requireNode(root: THREE.Object3D, name: string): THREE.Object3D {
@@ -125,6 +155,7 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
   const reverseMaterials: THREE.MeshStandardMaterial[] = [];
   const headlightMaterials: THREE.MeshStandardMaterial[] = [];
   const boostMaterials: THREE.MeshStandardMaterial[] = [];
+  const glassMeshes: THREE.Mesh[] = [];
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -149,6 +180,9 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
           break;
         case 'BoostGlow':
           boostMaterials.push(material as THREE.MeshStandardMaterial);
+          break;
+        case 'Glass':
+          glassMeshes.push(mesh);
           break;
       }
     }
@@ -175,11 +209,80 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
   for (const wheel of wheels) cleanRoot.add(wheel);
 
   const basePaint = paintMaterials[0]?.color.clone() ?? new THREE.Color(0xc4121f);
+  // Look the cockpit nodes up on the rebuilt hierarchy: `body` (and its
+  // Interior / Steer_Wheel subtrees) was re-parented out of `root` above.
+  const interior = cleanRoot.getObjectByName('Interior') ?? null;
+  const steerWheel = cleanRoot.getObjectByName('Steer_Wheel') ?? null;
+  const driverEye = cleanRoot.getObjectByName('DriverEye') ?? null;
+  const hasInterior = interior !== null || steerWheel !== null;
+
+  cleanRoot.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(body);
+  const size = bounds.getSize(new THREE.Vector3());
+  const centres = wheels.map((w) => w.position);
+  const fl = centres[0];
+  const fr = centres[1];
+  const rl = centres[2];
+  const frontAxleZ = fl && fr ? (fl.z + fr.z) * 0.5 : 0;
+  const rearAxleZ = rl ? rl.z : 0;
+  const info: CarModelInfo = {
+    dims: [size.x, size.y, size.z],
+    wheelCenters: centres.map((c) => [c.x, c.y, c.z] as [number, number, number]),
+    wheelRadius: fl ? Math.abs(fl.y) : 0.34,
+    wheelbase: Math.abs(frontAxleZ - rearAxleZ),
+    track: fl && fr ? Math.abs(fl.x - fr.x) : 0,
+    hasInterior,
+    hasSteerWheel: steerWheel !== null,
+    hasDriverEye: driverEye !== null,
+  };
+  let driverView = false;
+  let interiorShown = false;
+
+  const syncInterior = (): void => {
+    if (interior) interior.visible = interiorShown || driverView;
+    if (steerWheel && !interior) steerWheel.visible = driverView;
+    for (let i = 0; i < glassMeshes.length; i++) glassMeshes[i].visible = !driverView;
+  };
+  if (hasInterior) {
+    // Keep the optional cockpit cheap and hidden in exterior chase views.
+    if (interior) interior.visible = false;
+    if (steerWheel && !interior) steerWheel.visible = false;
+    // The whole cockpit subtree is hidden behind the opaque glass in
+    // exterior views; skip it in the shadow pass entirely.
+    const noShadow = (obj: THREE.Object3D): void => {
+      obj.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+      });
+    };
+    if (interior) noShadow(interior);
+    if (steerWheel) noShadow(steerWheel);
+  }
 
   return {
     root: cleanRoot,
     body,
     wheels,
+    interior,
+    steerWheel,
+    driverEye,
+    hasInterior,
+    info,
+    setInteriorVisible(visible: boolean): void {
+      interiorShown = visible;
+      syncInterior();
+    },
+    setSteerAngle(rad: number): void {
+      // Steer_Wheel's local +Z is the steering column (toward the driver):
+      // a positive (left) steer turns the rim counter-clockwise about it.
+      if (steerWheel) steerWheel.rotation.z = clampNum(finiteNum(rad), -1, 1) * 2.4;
+    },
+    setDriverView(enabled: boolean): void {
+      driverView = enabled;
+      syncInterior();
+    },
     setPaint(color: number): void {
       basePaint.set(color);
       for (const m of paintMaterials) {
@@ -209,14 +312,22 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
       }
     },
     dispose(): void {
+      // Geometry is shared through the cached template; only cloned
+      // per-instance materials are owned by this model.
       root.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
-        mesh.geometry.dispose();
         for (const m of asMaterial(mesh.material)) m.dispose();
       });
     },
   };
+}
+
+function finiteNum(v: number): number {
+  return Number.isFinite(v) ? v : 0;
+}
+function clampNum(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
 /** Traffic paint helper (stable per index). */
@@ -277,17 +388,19 @@ function buildLowWheel(): THREE.BufferGeometry {
   return merged;
 }
 
-let trafficKitPromise: Promise<TrafficKit> | null = null;
+const trafficKitCache = new Map<string, Promise<TrafficKit>>();
 
-/** Load + merge the traffic kit once; shared geometry across every NPC. */
+/** Load + merge the traffic kit once per model URL; shared geometry across every NPC. */
 export function loadTrafficKit(url = 'models/car.glb'): Promise<TrafficKit> {
-  if (!trafficKitPromise) {
-    trafficKitPromise = buildTrafficKit(url).catch((err) => {
-      trafficKitPromise = null;
+  let pending = trafficKitCache.get(url);
+  if (!pending) {
+    pending = buildTrafficKit(url).catch((err) => {
+      trafficKitCache.delete(url);
       throw err;
     });
+    trafficKitCache.set(url, pending);
   }
-  return trafficKitPromise;
+  return pending;
 }
 
 async function buildTrafficKit(url: string): Promise<TrafficKit> {
@@ -346,9 +459,19 @@ async function buildTrafficKit(url: string): Promise<TrafficKit> {
 
   const root = tpl.scene;
   const body = root.getObjectByName('Body');
+  const inCockpit = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== body) {
+      const n = cur.name;
+      if (n === 'Interior' || n === 'Steer_Wheel' || n === 'DriverEye') return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
   body?.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
+    if (inCockpit(mesh)) return;
     const name = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material)?.name ?? '';
     const matrix = mesh.matrixWorld.clone();
     if (name === 'Paint') pushPart(buckets.paint, mesh, matrix, false);

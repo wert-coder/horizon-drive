@@ -52,6 +52,7 @@ export class SpeedWind {
   private length = 1.6;
   private active = false;
   private speedKph = 0;
+  private refKph = 175;
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.camera = camera;
@@ -139,15 +140,21 @@ export class SpeedWind {
     camera.add(this.group);
   }
 
+  /** Reference top speed (km/h) of the active vehicle, from its spec. */
+  setReference(kph: number): void {
+    if (Number.isFinite(kph) && kph >= 60) this.refKph = kph;
+  }
+
   /** Advance and redraw the streaks. `dt` is clamped for tab-switch safety. */
   update(dt: number, speedKph: number, boosting: boolean): void {
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
     const sp = Math.max(0, Number.isFinite(speedKph) ? speedKph : 0);
     this.speedKph = sp;
+    const ref = this.refKph;
     const over = Math.max(0, sp - MIN_SPEED);
-    const speedNorm = clamp(over / 170, 0, 1) * (boosting ? 1.22 : 1);
+    const speedNorm = clamp(over / (ref * 0.68), 0, 1) * (boosting ? 1.22 : 1);
     const targetOpacity =
-      clamp(over / 150, 0, 1) * MAX_OPACITY * (boosting ? 1.18 : 1);
+      clamp(over / (ref * 0.6), 0, 1) * MAX_OPACITY * (boosting ? 1.18 : 1);
 
     const k = 1 - Math.exp(-5.5 * step);
     this.opacity += (targetOpacity - this.opacity) * k;

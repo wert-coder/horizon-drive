@@ -1,4 +1,5 @@
 import type { CarTelemetry } from '../core/types';
+import { clampVehicleId, specOf } from '../shared/vehicle-specs';
 
 /**
  * Procedural WebAudio for Horizon Drive.
@@ -20,7 +21,7 @@ const PAD_FREQS = [110, 164.81, 246.94] as const;
 const PAD_DETUNE = [-6, 5, 9] as const;
 const PAD_VOLUME = 0.02;
 const SHIFT_TIME = 0.16;
-const MAX_SPEED_KPH = 300;
+const DEFAULT_MAX_SPEED_KPH = 300;
 const MASTER_SCALE = 0.9;
 
 function clamp(value: number, min: number, max: number): number {
@@ -138,6 +139,12 @@ export class EngineAudio {
   private smoothedLoad = 0;
   private lastGear: number | null = null;
   private shiftTimer = 0;
+  /** Per-vehicle audio scaling refreshed whenever telemetry changes vehicle. */
+  private audioVehicleId = '';
+  private maxSpeedKph = DEFAULT_MAX_SPEED_KPH;
+  private pitchBase = 1;
+  private pitchRedline = 1;
+  private timbre = 0;
   private boostPhase = 0;
   private popCooldown = 0;
 
@@ -502,15 +509,24 @@ export class EngineAudio {
     if (ctx.state === 'suspended') this.tryResume();
 
     const step = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 0;
+    const vehicleId = clampVehicleId(telemetry.vehicleId, 'gt');
+    if (vehicleId !== this.audioVehicleId) {
+      this.audioVehicleId = vehicleId;
+      const spec = specOf(vehicleId);
+      this.maxSpeedKph = Math.max(1, spec.audioMaxSpeedKph);
+      this.pitchBase = spec.engineProfile.basePitch;
+      this.pitchRedline = spec.engineProfile.redlinePitch;
+      this.timbre = clamp(spec.engineProfile.timbre, 0, 1);
+    }
     const speed = Number.isFinite(telemetry.speedKph) ? Math.abs(telemetry.speedKph) : 0;
-    const speedNorm = clamp(speed / MAX_SPEED_KPH, 0, 1);
+    const speedNorm = clamp(speed / this.maxSpeedKph, 0, 1);
 
     // rpm is normalized 0..1 in the contract; fall back to speed for stubs.
     const rawRpm = Number.isFinite(telemetry.rpm) ? clamp(telemetry.rpm, 0, 1) : 0;
     const rpm = rawRpm > 0.001
       ? rawRpm
       : speed > 3
-        ? clamp(speed / (MAX_SPEED_KPH * 0.8), 0.05, 0.8)
+        ? clamp(speed / (this.maxSpeedKph * 0.8), 0.05, 0.8)
         : 0;
     const rpmEff = Math.max(rpm, 0.06);
 
@@ -532,7 +548,12 @@ export class EngineAudio {
     const shiftMix = this.shiftTimer / SHIFT_TIME;
 
     const gearFactor = gear < 0 ? 0.9 : 1 - clamp(gear, 0, 6) * 0.008;
-    const base = Math.max(20, (38 + rpmEff * 168) * gearFactor - shiftMix * 16);
+    const pitchScale = this.pitchBase + (this.pitchRedline - this.pitchBase) * rpmEff;
+    const timbrePitch = 1 - this.timbre * 0.06 * (1 - rpmEff);
+    const base = Math.max(
+      20,
+      (38 + rpmEff * 168) * gearFactor * pitchScale * timbrePitch - shiftMix * 16,
+    );
     this.engineLevel = (0.065 + rpmEff * 0.17 + load * 0.06 + (telemetry.boosting ? 0.015 : 0))
       * (1 - shiftMix * 0.35);
     this.applyEngineGain();
@@ -543,7 +564,7 @@ export class EngineAudio {
     this.setParam(this.subOsc?.frequency ?? null, base * 0.5, 0.04);
     this.setParam(this.subGain?.gain ?? null, 0.16 + rpm * 0.1, 0.08);
     this.setParam(this.burbleOsc?.frequency ?? null, Math.max(4, base * 0.25), 0.08);
-    this.setParam(this.burbleGain?.gain ?? null, 0.012 + load * 0.012, 0.1);
+    this.setParam(this.burbleGain?.gain ?? null, 0.012 + load * 0.012 + this.timbre * 0.018, 0.1);
     this.setParam(
       this.engineFilter?.frequency ?? null,
       clamp(300 + Math.pow(rpmEff, 1.2) * 2400 + load * 650 + speedNorm * 200, 220, 7000),

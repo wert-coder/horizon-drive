@@ -23,7 +23,14 @@ until each release is approved.
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
   behaviour changed yet.
-- Next: W13–W19 (v0.6.0) and W20–W23 (v0.7.0).
+- **W13 done** on `feat/v0.6-foundation` (`docs/handoffs/W13.md`):
+  4-vehicle roster + caps, garage/paint UI, save/settings v2, spec-scaled
+  HUD/audio/wind/camera, four new GLB exteriors with cockpit nodes
+  (`public/models/{gt,hatch,muscle,trail}.glb`, `car.glb` = GT), spec-driven
+  `Car`, `qa:garage` + retuned QA. Driver-eye POV rig is still W15; `KeyC`
+  cycles the original 3 exterior modes until then.
+- Next: W14 (damage 2.0 + wear + Game Over), W15 (driver POV), W16–W19
+  (v0.6.0), then W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 

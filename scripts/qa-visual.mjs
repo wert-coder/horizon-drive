@@ -83,6 +83,18 @@ await shot('03-settings');
 await page.keyboard.press('Escape');
 await sleep(400);
 
+// Garage: roster cards, live model preview while switching vehicles.
+await click('garage');
+await sleep(700);
+await shot('03b-garage-gt');
+await page.locator('.hd-car-card[data-vehicle="trail"]').click();
+await sleep(900);
+await shot('03c-garage-trail');
+await page.locator('.hd-car-card[data-vehicle="gt"]').click();
+await sleep(700);
+await page.locator('.hd-garage [data-action="garage-back"]').first().click();
+await sleep(500);
+
 await click('new');
 await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 5000 });
 await sleep(900);

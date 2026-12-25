@@ -64,7 +64,7 @@ const glb = await page.evaluate(async () => {
   const res = await fetch('models/car.glb');
   return { status: res.status, bytes: (await res.arrayBuffer()).byteLength };
 });
-check('car.glb served', glb.status === 200 && glb.bytes > 500_000, `${glb.bytes} bytes`);
+check('car.glb served (≤ 1.5 MB)', glb.status === 200 && glb.bytes > 500_000 && glb.bytes <= 1_500_000, `${glb.bytes} bytes`);
 check('title actions visible', (await page.locator('button[data-action]:visible').count()) >= 4);
 
 await page.locator('button[data-action="new"]:visible').first().click();
@@ -72,6 +72,28 @@ await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', n
 await sleep(900);
 let s = await snap();
 check('GLB model attached', s.carModel === true, JSON.stringify({ carModel: s.carModel }));
+{
+  const mi = s.modelInfo;
+  const footprintOk =
+    !!mi &&
+    Math.abs(mi.wheelbase - 2.7) <= 0.06 &&
+    Math.abs(mi.track - 1.71) <= 0.06 &&
+    Math.abs(mi.wheelRadius - 0.36) <= 0.03 &&
+    mi.dims[2] >= 4.3 - 0.1 &&
+    mi.dims[2] <= 4.3 + 0.75;
+  const cockpitOk = mi?.hasInterior && mi?.hasSteerWheel && mi?.hasDriverEye && s.hasInterior;
+  check(
+    'GLB footprint matches GT spec + cockpit nodes present',
+    footprintOk && cockpitOk,
+    JSON.stringify({
+      wheelbase: mi && +mi.wheelbase.toFixed(2),
+      track: mi && +mi.track.toFixed(2),
+      radius: mi && +mi.wheelRadius.toFixed(2),
+      length: mi && +mi.dims[2].toFixed(2),
+      cockpit: !!cockpitOk,
+    }),
+  );
+}
 
 // Steering: W then A must move the car to the left of its initial heading.
 const p0 = await page.evaluate(() => window.__HD__.snapshot().pos);

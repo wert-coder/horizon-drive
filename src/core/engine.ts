@@ -189,8 +189,9 @@ export class Engine {
    * Speed-driven radial blur + vignette (high quality only). `dt` smooths
    * the ramp so lifting off or braking eases the effect out.
    */
-  setSpeedFx(speedKph: number, boosting: boolean, dt: number): void {
-    const sp = Math.max(0, Math.min(1.25, (Number.isFinite(speedKph) ? speedKph : 0) / 260));
+  setSpeedFx(speedKph: number, boosting: boolean, dt: number, refKph = 260): void {
+    const ref = Number.isFinite(refKph) && refKph > 20 ? refKph : 260;
+    const sp = Math.max(0, Math.min(1.25, (Number.isFinite(speedKph) ? speedKph : 0) / ref));
     /* Ramp from a slow cruise to a hard edge smear: the blur grows faster
      * than the speedo needle, so 200 km/h reads dramatically different from
      * 100 km/h instead of merely being 2x. */

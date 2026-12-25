@@ -29,19 +29,20 @@ src/
     sky.ts              sky/cloud shader, sun/moon, stars, fog, day cycle
   vehicle/
     car.ts              player vehicle physics + visuals + effects
-    car-model.ts        Blender GLB loader, material tuning, per-instance paint
+    car-model.ts        keyed GLB loader, material tuning, paint/lights, cockpit nodes
     traffic.ts          AI cars following road splines + dynamic colliders
-  camera/chase.ts       chase/far/hood camera
+  camera/chase.ts       chase/far/hood camera, per-spec framing (driver POV in W15)
   game/
     sprint.ts           Horizon Sprint gates, timing, overlay, best time
     endless.ts          infinite streamed highway, traffic, local map source
     sprint.css          Sprint overlay styles
   ui/
     hud.ts              speedo, minimap, clock, drift score, toasts
-    menus.ts            title/pause/settings
+    menus.ts            title/pause/settings/garage
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings
-tools/blender/          build_car.py + car_lib.py: hero car → public/models/car.glb
+tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
+                        build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
 
 ## Frame order
@@ -84,9 +85,44 @@ geometry and race validation stay identical everywhere.
   race clock, wrong-way detection, standings, upstream respawn selection
   (~14 m back, clamped inside the current sector, free lane), format helpers.
 
-Runtime code migrates to these modules wave by wave (W13+). Until then the
-existing v0.5.5 behaviour and public APIs remain in place; new contracts in
-`src/core/types.ts` are additive and optional.
+Runtime code migrates to these modules wave by wave (W13+). New contracts
+in `src/core/types.ts` are additive and optional.
+
+## Vehicle fleet, garage and models (W13)
+
+- **Roster**: `hatch` (145/160 km/h, 1050 kg, 90 HP), `gt` (175/195,
+  1280 kg, 100 HP, default), `muscle` (205/225, 1560 kg, 120 HP), `trail`
+  (125/140, 1900 kg, 150 HP). `Car` reads the active spec on
+  `setVehicle(id, paint)` (resets HP/boost, swaps the GLB model or the
+  per-vehicle procedural fallback), `reset()` preserves HP/wreck state, and
+  `restoreForNewRun(pos?, yaw?)` restores full health.
+- **Spec-scaled feel**: HUD gauge max (`hudMaxKph`), engine audio
+  (`audioMaxSpeedKph`, `engineProfile`), speed wind (`speedWindRefKph`),
+  radial blur (`engine.setSpeedFx(..., refKph)`) and chase/far/hood camera
+  framing all follow the active spec.
+- **Garage**: title/pause `GARAGE` opens a 4-card roster with live backdrop
+  preview, 8-swatch paint palette and 4 stats (top speed, boost, mass,
+  durability). Choices persist with the save; mid-run changes apply on the
+  next run (the garage shows a note).
+- **GLB contract** (`public/models/{gt,car,hatch,muscle,trail}.glb`): +Z
+  forward, +Y up, +X car left, ground-centre origin; nodes `Body` (with
+  joined per-material meshes), `Wheel_FL/FR/RL/RR` (front at +Z, origins at
+  wheel centres), and the cockpit subtree `Interior` → `Interior_Cabin`,
+  `Steer_Wheel` → `SteerWheel_Mesh`, plus `DriverEye` under `Body`.
+  `Steer_Wheel` local +Z is the steering column (toward the driver), so
+  `setSteerAngle` writes `rotation.z`. Cockpit nodes stay hidden in exterior
+  views and are excluded from the shadow pass and the traffic kit.
+- **Loader**: `loadCarModel(url)` caches templates per URL, clones materials
+  per instance (Paint/Taillight/ReverseLight/Headlight/BoostGlow/Glass) and
+  reports `CarModelInfo` (dims, wheel centres, radius, wheelbase, track,
+  cockpit node presence) that QA compares against the roster footprint.
+- **Traffic** keeps the `gt` GLB merged into a vertex-coloured `TrafficKit`
+  (cockpit nodes stripped). Per-vehicle NPC bodies are a later win.
+- **Blender pipeline**: `tools/blender/build_fleet.py -- <outdir> [--only
+  gt,hatch] [--render <dir>]` builds all four cars from station profiles +
+  canopy curves + detail builders + the shared cockpit builder; `gt.glb` is
+  copied to `car.glb`. `--render` writes exterior 3/4 studio previews and a
+  driver-eye cockpit preview per vehicle. Each GLB is 0.9–1.4 MB.
 
 ## Conventions
 
@@ -96,8 +132,8 @@ existing v0.5.5 behaviour and public APIs remain in place; new contracts in
 - Y up. Car forward is local **+Z**. Yaw = `atan2(forward.x, forward.z)`.
 - Strict TypeScript; no `any` unless unavoidable.
 - No new npm dependencies, no external assets, no network calls at runtime.
-  The hero car is the one shipped asset, built in Blender and exported to
-  `public/models/car.glb` (`docs/handoffs/car-model.md`).
+  The fleet GLBs in `public/models/` are the only shipped art assets, built
+  in Blender by `tools/blender/build_fleet.py` (`docs/handoffs/W13.md`).
 - Hot paths avoid allocations (reuse scratch vectors).
 - Module boundaries are the interfaces in `src/core/types.ts`; do not change
   exported signatures without updating the orchestrator.
@@ -115,11 +151,15 @@ existing v0.5.5 behaviour and public APIs remain in place; new contracts in
 
 ## Save schema
 
-`horizon-drive.save.v1` in localStorage:
-player position/quaternion, timeOfDay, stats, and optional `endless`
-(`s`, `lateral`, welded `anchor`) when saving on the highway. Settings live
-under `horizon-drive.settings.v1`; the Sprint best time lives under
-`horizon-drive.sprint.v1`. All are validated on load; corrupt data is ignored.
+`horizon-drive.save.v2` in localStorage: player position/quaternion,
+timeOfDay, stats, `vehicleId`, `paint`, healthy `hp` (25–100% of max; wrecked
+states are never saved), `cameraMode`, sanitized `playerName`, optional
+`lastRoom` and optional `endless` (`s`, `lateral`, welded `anchor`). A v1 save
+under `horizon-drive.save.v1` is migrated on load with GT defaults and then
+removed. Settings live under `horizon-drive.settings.v1` (now including
+`cameraMode` and `driverShake`); the Sprint best time under
+`horizon-drive.sprint.v1`; circuit records under `horizon-drive.circuit.v1`.
+All are validated on load; corrupt data is ignored.
 
 ## Link previews
 

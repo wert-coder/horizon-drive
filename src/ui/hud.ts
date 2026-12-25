@@ -1,5 +1,6 @@
 import './ui.css';
 import type { HudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
+import { clampVehicleId, specOf } from '../shared/vehicle-specs';
 
 /**
  * Horizon Drive — in-game HUD.
@@ -147,6 +148,9 @@ export class HUD {
   private lastResizeCheck = 0;
   private needleKph = 0;
   private shownRpm = 0;
+  /** Active speedometer scale (km/h), driven by the vehicle spec. */
+  private gaugeMaxKph = GAUGE_MAX_KPH;
+  private gaugeVehicleId = 'gt';
 
   private hintStart = 0;
   private hintFaded = false;
@@ -401,8 +405,18 @@ export class HUD {
     this.lastUpdate = now;
 
     const telemetry = data.telemetry;
+    const vehicleId = clampVehicleId(telemetry.vehicleId, 'gt');
+    if (vehicleId !== this.gaugeVehicleId) {
+      this.gaugeVehicleId = vehicleId;
+      const max = specOf(vehicleId).hudMaxKph;
+      if (Number.isFinite(max) && max >= 100) {
+        this.gaugeMaxKph = max;
+        this.gaugeStatic = null;
+        this.ensureGauge();
+      }
+    }
     const speedKph = Math.abs(finiteOr(telemetry.speedKph, 0));
-    const targetKph = Math.min(GAUGE_MAX_KPH, speedKph);
+    const targetKph = Math.min(this.gaugeMaxKph, speedKph);
     const targetRpm = clamp01(finiteOr(telemetry.rpm, 0));
     const boost = clamp01(finiteOr(telemetry.boost, 0));
     const boosting = telemetry.boosting === true;
@@ -688,9 +702,9 @@ export class HUD {
     for (let i = 0; i <= TICK_COUNT; i += LABEL_EVERY) {
       const angle = GAUGE_START + (i / TICK_COUNT) * GAUGE_SWEEP;
       const radius = r - 27 * s;
-      const value = Math.round((i / TICK_COUNT) * GAUGE_MAX_KPH);
+      const value = Math.round((i / TICK_COUNT) * this.gaugeMaxKph);
       c.fillStyle =
-        value >= 200 ? 'rgba(255, 138, 92, 0.9)' : 'rgba(245, 247, 252, 0.42)';
+        value >= this.gaugeMaxKph * 0.8 ? 'rgba(255, 138, 92, 0.9)' : 'rgba(245, 247, 252, 0.42)';
       c.fillText(String(value), cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius);
     }
 
@@ -736,7 +750,7 @@ export class HUD {
     if (!ctx) return;
     const { cx, cy, r, s } = this.gauge;
     const dpr = this.gaugeDpr;
-    const frac = clamp01(this.needleKph / GAUGE_MAX_KPH);
+    const frac = clamp01(this.needleKph / this.gaugeMaxKph);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.gaugeCanvas.width, this.gaugeCanvas.height);

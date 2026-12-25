@@ -4,14 +4,34 @@ import type {
   CarTelemetry,
   Collider,
   ColliderKind,
+  ColliderTag,
   ColliderWorld,
+  ImpactEvent,
   ImpactKind,
   RoadQuery,
   SurfaceType,
   WorldSampler,
 } from '../core/types';
-import { CAR_PAINTS, loadCarModel } from './car-model';
-import type { CarModel } from './car-model';
+import { loadCarModel } from './car-model';
+import type { CarModel, CarModelInfo } from './car-model';
+import {
+  clampVehicleId,
+  DEFAULT_VEHICLE_ID,
+  specOf,
+  type VehicleId,
+  type VehicleSpec,
+} from '../shared/vehicle-specs';
+import {
+  computeImpactDamage,
+  damageFraction,
+  directionFromLocalContact,
+  leakRate,
+  stageEffects,
+  stageFor,
+  wearRate,
+  type DamageColliderKind,
+  type ImpactDirection,
+} from '../shared/damage-rules';
 
 /* ------------------------------------------------------------------ */
 /* Tuning                                                              */
@@ -21,80 +41,16 @@ const FIXED_STEP = 1 / 120;
 const MAX_SUBSTEPS = 8;
 
 const GRAVITY = 9.81;
-const RIDE_HEIGHT = 0.62;
 const MIN_CLEARANCE = 0.32;
 /** Static suspension sag at rest (m). Kept in sync with K below. */
 const STATIC_SAG = GRAVITY / 75;
 const SPRING_K = 75;
 const SPRING_DAMP = 15.5;
-
-const WHEELBASE = 2.7;
-const TRACK = 1.64;
-const WHEEL_RADIUS = 0.34;
-const CAR_RADIUS = 1.3;
-
-/* Player footprint for solid car-to-car contacts. The body is approximated by
- * two overlapping circles along its centreline, so nose/tail and door-to-door
- * hits land on the real bodywork instead of a single oversized bubble. */
-const BODY_CIRCLE_RADIUS = 1.0;
-const BODY_CIRCLE_OFFSET = 1.12;
-
-/* Steering: generous lock that tapers with speed. The yaw limit below still
- * caps the actual turn rate at the tyre grip, so the car turns in eagerly
- * without the front washing out at speed. */
-const MAX_STEER = 0.60;
-const STEER_RATE = 24;
-const STEER_RETURN = 26;
-
-/* Lateral grip. 25 m/s^2 base, rising to 30 m/s^2 at speed (downforce):
- * 2.6-3.1 g on asphalt. Lateral velocity bleeds at 20/s so slides are
- * killed in ~2 frames instead of lingering. Drift comes from the
- * handbrake, not from constant slide. */
-const LAT_ACCEL_MAX = 25.0;
-const DOWNFORCE_ACCEL = 5.0;
-const DOWNFORCE_REF_SPEED = 70;
-const LAT_RATE = 20.0;
-const MAX_YAW_RATE = 3.6;
-const YAW_RESPONSE = 24;
-
-/* Handbrake: rear grip drops and yaw authority rises for a catchable slide,
- * but the slide is still damped and snaps back as soon as X is released. */
-const HANDBRAKE_LAT_RATE = 0.55;
-const HANDBRAKE_LAT_LIMIT = 0.72;
-const HANDBRAKE_YAW_MULT = 1.95;
-const HANDBRAKE_RESPONSE = 20;
-const HANDBRAKE_DECEL = 7.0;
-
-/* Longitudinal. Traction-capped launch + flat torque curve gives
- * 0-100 ~4.3 s, 0-200 ~13.4 s, top 250 km/h (300 boost). */
-const ENGINE_ACCEL = 10.5;
-const TRACTION_CAP = 7.6;
-const TORQUE_BASE = 0.78;
-const TORQUE_PEAK = 0.22;
-const BRAKE_ACCEL = 15.0;
-const REVERSE_ACCEL = 5.8;
-const DRAG = 0.00045;
-const ROLLING = 0.55;
-const ENGINE_BRAKE = 3.4;
-/** Extra linear coast-down (m/s^2 per m/s) so lifting off sheds speed. */
-const COAST_DRAG = 0.08;
-const OFFROAD_DRAG = 0.72;
-const BOOST_ACCEL = 5.0;
-const BOOST_TRACTION = 1.6;
-const BOOST_DRAIN = 0.075;
-const BOOST_REGEN = 0.04;
-
-const MAX_FORWARD_SPEED = 250 / 3.6;
-const MAX_BOOST_SPEED = 300 / 3.6;
 const MAX_REVERSE_SPEED = 12;
 
-const GEAR_RATIOS = [3.2, 2.35, 1.85, 1.5, 1.27, 1.1];
-const REVERSE_RATIO = 3.4;
-const FINAL_DRIVE = 3.6;
-const REDLINE = 7800;
-const SHIFT_UP = 0.92;
-const SHIFT_DOWN = 0.46;
-const SHIFT_TIME = 0.14;
+/* Fallback body is authored around the GT coupe's proportions and scaled per
+ * vehicle spec so every roster entry reads distinctly before/without GLBs. */
+const FALLBACK_RADIUS = 0.34;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
   asphalt: 1,
@@ -103,20 +59,22 @@ const SURFACE_GRIP: Record<SurfaceType, number> = {
   sand: 0.65,
 };
 
-/* Crash response: fully inelastic normal kill + impact-proportional loss. */
+/* Crash response: fully inelastic normal kill + impact-proportional loss.
+ * HP loss now comes from shared/damage-rules.ts; these constants shape the
+ * physical momentum response and post-impact hold only. */
 interface CrashResponse {
   loss: number;
   refSpeed: number;
-  damage: number;
 }
 const CRASH_RESPONSE: Record<ImpactKind, CrashResponse> = {
-  building: { loss: 0.95, refSpeed: 24, damage: 0.12 },
-  rock: { loss: 0.88, refSpeed: 24, damage: 0.1 },
-  tree: { loss: 0.68, refSpeed: 26, damage: 0.075 },
-  pole: { loss: 0.5, refSpeed: 24, damage: 0.06 },
-  traffic: { loss: 0.55, refSpeed: 22, damage: 0.04 },
-  boundary: { loss: 0.7, refSpeed: 26, damage: 0.06 },
+  building: { loss: 0.95, refSpeed: 24 },
+  rock: { loss: 0.88, refSpeed: 24 },
+  tree: { loss: 0.68, refSpeed: 26 },
+  pole: { loss: 0.5, refSpeed: 24 },
+  traffic: { loss: 0.55, refSpeed: 22 },
+  boundary: { loss: 0.7, refSpeed: 26 },
 };
+const WRECK_BRAKE = 10.5;
 const CRASH_TANGENT_KEEP = 0.72;
 const CRASH_COOLDOWN = 0.25;
 const CRASH_MAX_YAW_KICK = 0.14;
@@ -301,6 +259,29 @@ function disposeModelInstanceMaterials(model: CarModel): void {
   });
 }
 
+function mapDamageKind(tag: string | undefined, kind: ImpactKind): DamageColliderKind {
+  switch (tag) {
+    case 'traffic':
+    case 'tree':
+    case 'rock':
+    case 'building':
+    case 'pole':
+    case 'guardrail':
+    case 'rail':
+    case 'wall':
+    case 'bench':
+    case 'bale':
+    case 'animal':
+    case 'boundary':
+      return tag;
+    default:
+      break;
+  }
+  return kind === 'traffic' || kind === 'tree' || kind === 'rock' || kind === 'building' || kind === 'pole' || kind === 'boundary'
+    ? kind
+    : 'wall';
+}
+
 /* ------------------------------------------------------------------ */
 /* Car                                                                 */
 /* ------------------------------------------------------------------ */
@@ -311,11 +292,29 @@ export class Car {
 
   /** Fired once per impact (0..1 intensity, collider kind). */
   onCrash: ((intensity: number, kind: ImpactKind) => void) | null = null;
+  /** Structured impact for HUD/audio/QA. */
+  onImpact: ((event: ImpactEvent) => void) | null = null;
+  /** Fired once when HP reaches 0 (cause = damage kind). */
+  onWreck: ((cause: string) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
   private readonly roads: RoadQuery;
   private readonly colliders: ColliderWorld;
+
+  private spec: VehicleSpec = specOf(DEFAULT_VEHICLE_ID);
+  private hp = this.spec.maxHp;
+  private wrecked = false;
+  private wreckCause: string | null = null;
+  private invulnUntil = -1;
+  private leakRateNow = 0;
+  private damageSide = 1;
+  private driverView = false;
+  private interiorShown = false;
+  private paintColor = this.spec.defaultPaint;
+  private modelToken = 0;
+  private attachedUrl: string | null = null;
+  private attachedWheels: THREE.Group[] = [];
 
   private readonly pos = new THREE.Vector3();
   private readonly vel = new THREE.Vector3();
@@ -382,16 +381,32 @@ export class Car {
   private reverseMat!: THREE.MeshStandardMaterial;
   private headMat!: THREE.MeshStandardMaterial;
   private paintMat!: THREE.MeshPhysicalMaterial;
-  private readonly fallbackPaintBase = new THREE.Color(CAR_PAINTS[0]);
+  private readonly fallbackPaintBase = new THREE.Color(specOf(DEFAULT_VEHICLE_ID).defaultPaint);
   private model: CarModel | null = null;
 
-  /** True once the Blender GLB has attached (false = procedural fallback). */
+  /** True once the active vehicle's GLB has attached (false = fallback). */
   get usesGlb(): boolean {
     return this.model !== null;
   }
-  private modelRequested = false;
+  /** Optional GLB cockpit nodes (driver-eye camera integration). */
+  get interior(): THREE.Object3D | null {
+    return this.model?.interior ?? null;
+  }
+  get steerWheel(): THREE.Object3D | null {
+    return this.model?.steerWheel ?? null;
+  }
+  get driverEye(): THREE.Object3D | null {
+    return this.model?.driverEye ?? null;
+  }
+  get hasGlbInterior(): boolean {
+    return !!this.model?.hasInterior;
+  }
+  /** Bounds / axle metrics of the attached GLB (null = procedural fallback). */
+  get modelInfo(): CarModelInfo | null {
+    return this.model?.info ?? null;
+  }
   private disposed = false;
-  private visualWheelRadius = WHEEL_RADIUS;
+  private visualWheelRadius = specOf(DEFAULT_VEHICLE_ID).wheelRadius;
   private wheelSpin = 0;
   private rearSpin = 0;
   private bodyPitch = 0;
@@ -442,6 +457,7 @@ export class Car {
   private debrisCursor = 0;
   private smokeAccum = 0;
   private dustAccum = 0;
+  private smokeIdleAccum = 0;
   private randState = 0x2f6e2b1;
   private readonly headlights: THREE.SpotLight[] = [];
 
@@ -474,42 +490,75 @@ export class Car {
       surface: 'asphalt',
       wheels: this.wheelWorld,
       airborne: false,
+      vehicleId: this.spec.id,
+      hp: this.hp,
+      maxHp: this.spec.maxHp,
+      damageStage: 'healthy',
+      wrecked: false,
+      leakRate: 0,
+      speedCapKph: this.spec.topSpeedKph,
+      steerAngle: 0,
+      invulnSeconds: 0,
     };
 
     this.buildVisuals();
+    this.applySpecVisuals();
     this.buildEffects();
     scene.add(this.group);
 
     this.reset(new THREE.Vector3(0, world.heightAt(0, 0), 0), 0);
-    void this.loadModel();
+    void this.loadModel(this.spec.modelUrl);
   }
 
   /* ---------------------------------------------------------------- */
   /* Model loading                                                    */
   /* ---------------------------------------------------------------- */
 
-  private async loadModel(): Promise<void> {
-    if (this.modelRequested) return;
-    this.modelRequested = true;
+  private async loadModel(url: string): Promise<void> {
+    const token = ++this.modelToken;
     try {
-      const model = await loadCarModel();
-      if (this.disposed) {
-        disposeModelInstanceMaterials(model);
+      const model = await loadCarModel(url);
+      if (this.disposed || token !== this.modelToken) {
+        model.dispose();
         return;
       }
-      this.attachModel(model);
+      this.detachModel();
+      this.attachModel(model, url);
     } catch {
       /* Keep the procedural fallback; never throw or log. */
     }
   }
 
-  private attachModel(model: CarModel): void {
+  private detachModel(): void {
+    const model = this.model;
+    if (!model) return;
+    this.bodyPivot.remove(model.body);
+    for (let i = 0; i < this.attachedWheels.length; i++) {
+      const w = this.attachedWheels[i];
+      if (w.parent) w.parent.remove(w);
+    }
+    this.attachedWheels.length = 0;
+    model.dispose();
+    this.model = null;
+    this.attachedUrl = null;
+    this.showFallback(true);
+  }
+
+  private showFallback(show: boolean): void {
+    this.fallbackBody.visible = show && !this.driverView;
+    for (let i = 0; i < this.fallbackWheels.length; i++) {
+      this.fallbackWheels[i].visible = show && !this.driverView;
+    }
+  }
+
+  private attachModel(model: CarModel, url: string): void {
     this.model = model;
+    this.attachedUrl = url;
 
     model.root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model.body);
 
-    const bodyOffsetY = -(RIDE_HEIGHT - STATIC_SAG);
+    const bodyOffsetY = -(this.spec.rideHeight - STATIC_SAG);
     model.body.position.set(0, bodyOffsetY, 0);
     this.bodyPivot.add(model.body);
 
@@ -521,6 +570,7 @@ export class Car {
       if (centre.y > 0.1) this.visualWheelRadius = centre.y;
       wheel.position.set(0, 0, 0);
       this.wheelSpins[i].add(wheel);
+      this.attachedWheels.push(wheel);
       this.wheelPivots[i].position.x = centre.x;
       this.wheelPivots[i].position.z = centre.z;
     }
@@ -535,28 +585,29 @@ export class Car {
       });
     }
 
-    this.fallbackBody.visible = false;
-    for (let i = 0; i < this.fallbackWheels.length; i++) {
-      this.fallbackWheels[i].visible = false;
-    }
+    this.showFallback(false);
 
-    // Reposition lamps + flames from the real body bounds.
+    // Reposition lamps from the real body bounds.
     const bodyTop = Number.isFinite(box.max.y) ? box.max.y : 1.2;
     const headZ = Number.isFinite(box.max.z) ? box.max.z - 0.12 : 2.1;
     const headY = clamp(bodyTop * 0.55, 0.42, 0.78) + bodyOffsetY;
+    const lampX = this.spec.track * 0.34;
     for (let i = 0; i < this.headlights.length; i++) {
       const light = this.headlights[i];
-      const x = i === 0 ? -0.58 : 0.58;
+      const x = i === 0 ? -lampX : lampX;
       light.position.set(x, headY, headZ);
       light.target.position.set(x * 0.55, -0.75, headZ + 22);
     }
 
-    model.setPaint(CAR_PAINTS[0]);
+    model.setPaint(this.paintColor);
     model.setDamage(this.damage);
     model.setHeadlights(this.night);
     model.setBrakes(0);
     model.setReverse(this.gear === -1);
     model.setBoost(this.boosting);
+    model.setDriverView(this.driverView);
+    model.setSteerAngle(this.steerAngle);
+    model.setInteriorVisible(this.interiorShown);
     this.lastDamageVisual = this.damage;
     this.lastBrakeLevel = 0;
     this.lastReverse = this.gear === -1;
@@ -565,13 +616,32 @@ export class Car {
     this.updateVisuals(0, this.neutralControls);
   }
 
+  /** Scale/position the procedural fallback for the active spec. */
+  private applySpecVisuals(): void {
+    const dims = this.spec.fallbackDims;
+    this.fallbackBody.scale.set(dims[0] / 1.9, dims[1] / 1.28, dims[2] / 4.3);
+    const wheelScale = this.spec.wheelRadius / FALLBACK_RADIUS;
+    const modelActive = this.model !== null;
+    for (let i = 0; i < 4; i++) {
+      const fallbackWheel = this.fallbackWheels[i];
+      if (fallbackWheel) fallbackWheel.scale.setScalar(wheelScale);
+      if (!modelActive) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const axle = i < 2 ? 1 : -1;
+        this.wheelPivots[i].position.x = side * (this.spec.track / 2);
+        this.wheelPivots[i].position.z = axle * (this.spec.wheelbase / 2);
+        this.visualWheelRadius = this.spec.wheelRadius;
+      }
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Visual construction (procedural fallback)                        */
   /* ---------------------------------------------------------------- */
 
   private buildVisuals(): void {
     this.paintMat = new THREE.MeshPhysicalMaterial({
-      color: CAR_PAINTS[0],
+      color: this.fallbackPaintBase,
       metalness: 0.7,
       roughness: 0.26,
       clearcoat: 1,
@@ -676,8 +746,8 @@ export class Car {
     add(exhaustGeo, chrome, 0.34, -0.3, -2.12);
 
     // Wheels: FL, FR, RL, RR. Shared pivots/spins for fallback + GLB.
-    const wheelX = [-TRACK / 2, TRACK / 2, -TRACK / 2, TRACK / 2];
-    const wheelZ = [WHEELBASE / 2, WHEELBASE / 2, -WHEELBASE / 2, -WHEELBASE / 2];
+    const wheelX = [-this.spec.track / 2, this.spec.track / 2, -this.spec.track / 2, this.spec.track / 2];
+    const wheelZ = [this.spec.wheelbase / 2, this.spec.wheelbase / 2, -this.spec.wheelbase / 2, -this.spec.wheelbase / 2];
     for (let i = 0; i < 4; i++) {
       const pivot = new THREE.Group();
       pivot.position.set(wheelX[i], -0.15, wheelZ[i]);
@@ -707,7 +777,7 @@ export class Car {
 
   private buildWheel(): THREE.Group {
     const spin = new THREE.Group();
-    const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.26, 16);
+    const tireGeo = new THREE.CylinderGeometry(FALLBACK_RADIUS, FALLBACK_RADIUS, 0.26, 16);
     tireGeo.rotateZ(Math.PI / 2);
     const tire = new THREE.Mesh(
       tireGeo,
@@ -749,6 +819,175 @@ export class Car {
   /* ---------------------------------------------------------------- */
   /* Public API                                                       */
   /* ---------------------------------------------------------------- */
+
+  /* ---------------------------------------------------------------- */
+  /* Vehicle roster, paint, health and cockpit accessors              */
+  /* ---------------------------------------------------------------- */
+
+  getVehicleId(): VehicleId {
+    return this.spec.id;
+  }
+
+  getVehicleSpec(): VehicleSpec {
+    return this.spec;
+  }
+
+  getPaintColor(): number {
+    return this.paintColor;
+  }
+
+  setPaintColor(color: number): void {
+    const c = Number.isFinite(color)
+      ? Math.max(0, Math.min(0xffffff, Math.round(color)))
+      : this.spec.defaultPaint;
+    this.paintColor = c;
+    this.fallbackPaintBase.set(c);
+    this.applyDamageVisual(true);
+  }
+
+  /** Switch active vehicle spec (physics, caps, model, health) and restore HP. */
+  setVehicle(id: VehicleId | string, paint?: number): void {
+    const next = clampVehicleId(id, DEFAULT_VEHICLE_ID);
+    const spec = specOf(next);
+    this.spec = spec;
+    this.hp = spec.maxHp;
+    this.wrecked = false;
+    this.wreckCause = null;
+    this.invulnUntil = -1;
+    this.leakRateNow = 0;
+    this.damageSide = 1;
+    this.damage = 0;
+    this.boost = 1;
+    this.boostLocked = false;
+    this.boosting = false;
+    this.gear = 1;
+    this.shiftTimer = 0;
+    this.rpm = 0.12;
+    this.paintColor =
+      paint !== undefined && Number.isFinite(paint) && paint >= 0 && paint <= 0xffffff
+        ? Math.round(paint)
+        : spec.defaultPaint;
+    this.fallbackPaintBase.set(this.paintColor);
+    this.lastDamageVisual = -1;
+    this.applySpecVisuals();
+    this.restoreEffects();
+    if (spec.modelUrl !== this.attachedUrl) {
+      this.detachModel();
+      this.applySpecVisuals();
+      this.showFallback(true);
+      void this.loadModel(spec.modelUrl);
+    } else if (this.model) {
+      this.model.setPaint(this.paintColor);
+      this.model.setDamage(this.damage);
+    }
+    this.syncTelemetry();
+  }
+
+  getHp(): number {
+    return this.hp;
+  }
+
+  getMaxHp(): number {
+    return this.spec.maxHp;
+  }
+
+  getDamageStage(): ReturnType<typeof stageFor> {
+    return stageFor(this.hp, this.spec.maxHp);
+  }
+
+  getDamageFraction(): number {
+    return damageFraction(this.hp, this.spec.maxHp);
+  }
+
+  getLeakRate(): number {
+    return this.leakRateNow;
+  }
+
+  /** Current effective top-speed cap after damage stage (km/h). */
+  getSpeedCapKph(): number {
+    const fx = stageEffects(stageFor(this.hp, this.spec.maxHp));
+    const base = this.boosting ? this.spec.boostSpeedKph : this.spec.topSpeedKph;
+    return Math.max(0, base * fx.topSpeed);
+  }
+
+  isWrecked(): boolean {
+    return this.wrecked;
+  }
+
+  getWreckCause(): string | null {
+    return this.wreckCause;
+  }
+
+  isInvulnerable(): boolean {
+    return this.time < this.invulnUntil;
+  }
+
+  getInvulnSeconds(): number {
+    return Math.max(0, this.invulnUntil - this.time);
+  }
+
+  /** Grant temporary damage invulnerability (multiplayer respawn grace). */
+  setInvulnerable(seconds: number): void {
+    const s = Math.max(0, finite(seconds, 0));
+    this.invulnUntil = s > 0 ? this.time + s : -1;
+    this.syncTelemetry();
+  }
+
+  /**
+   * Reset to full health for a fresh run (new game / multiplayer restart).
+   * Pass a pose to also reposition; R/reset() deliberately never does this.
+   */
+  restoreForNewRun(position?: THREE.Vector3, yaw?: number): void {
+    this.hp = this.spec.maxHp;
+    this.wrecked = false;
+    this.wreckCause = null;
+    this.invulnUntil = -1;
+    this.leakRateNow = 0;
+    this.damageSide = 1;
+    this.boost = 1;
+    this.boostLocked = false;
+    this.lastDamageVisual = -1;
+    this.applyDamageVisual(true);
+    this.restoreEffects();
+    if (position) this.reset(position, yaw ?? 0);
+    else this.syncTelemetry();
+  }
+
+  /** Restore full health and clear the wrecked state without moving. */
+  repairFull(): void {
+    this.setHp(this.spec.maxHp);
+  }
+
+  /** Direct HP set for save restore / respawn (clamped 0..maxHp). */
+  setHp(hp: number): void {
+    const v = clamp(finite(hp, 0), 0, this.spec.maxHp);
+    this.hp = v;
+    if (v <= 0) {
+      this.wreck(this.wreckCause ?? 'damage');
+      return;
+    }
+    this.wrecked = false;
+    this.wreckCause = null;
+    this.leakRateNow = 0;
+    this.applyDamageVisual(true);
+    this.syncTelemetry();
+  }
+
+  /** Driver-eye POV helpers: reveal cockpit / hide glass + fallback body. */
+  setDriverView(enabled: boolean): void {
+    this.driverView = enabled;
+    this.model?.setDriverView(enabled);
+    this.showFallback(!this.model);
+  }
+
+  setInteriorVisible(visible: boolean): void {
+    this.interiorShown = visible;
+    this.model?.setInteriorVisible(visible);
+  }
+
+  setSteerAngle(rad: number): void {
+    this.model?.setSteerAngle(rad);
+  }
 
   /** 0 = full daylight, 1 = night. Keeps headlight beams subtle in daylight. */
   setNight(night: number): void {
@@ -817,9 +1056,13 @@ export class Car {
       radius: 2.3,
       height: 1.45,
       kind,
-      halfLength: 2.12,
-      halfWidth: 0.98,
+      halfLength: this.spec.bodyOffset + this.spec.bodyRadius,
+      halfWidth: Math.max(0.8, this.spec.track / 2),
       yaw: kind === 'traffic' ? Math.atan2(cvx, cvz) : 0,
+      id: 'debug-contact',
+      shape: 'obb',
+      tag: kind,
+      mass: kind === 'traffic' ? 1280 : undefined,
     };
     if (kind === 'traffic') {
       collider.vx = cvx;
@@ -829,7 +1072,15 @@ export class Car {
     this.yawRate = 0;
     this.impactYawRate = 0;
     this.crashHold = 0;
+    this.hp = this.spec.maxHp;
+    this.wrecked = false;
+    this.wreckCause = null;
+    this.invulnUntil = -1;
+    this.leakRateNow = 0;
+    this.damageSide = 1;
     this.damage = 0;
+    this.lastDamageVisual = -1;
+    this.applyDamageVisual(true);
     this.crashCooldowns = new WeakMap<Collider, number>();
     this.applySolidContact(
       collider,
@@ -899,7 +1150,7 @@ export class Car {
     );
     this.yaw = finite(yaw, 0);
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
-    this.pos.y = avgGround + RIDE_HEIGHT - STATIC_SAG;
+    this.pos.y = avgGround + this.spec.rideHeight - STATIC_SAG;
     this.groundY = avgGround;
     this.prevGround = avgGround;
     this.groundInit = true;
@@ -923,7 +1174,6 @@ export class Car {
     this.slip = 0;
     this.drifting = false;
     this.airborne = false;
-    this.damage = 0;
     this.accelLong = 0;
     this.accelLat = 0;
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
@@ -943,6 +1193,15 @@ export class Car {
     this.crashHold = 0;
     this.impactYawRate = 0;
 
+    // HP, wrecked state and invulnerability are intentionally preserved:
+    // R/reset must never repair the car (use restoreForNewRun for a new run).
+    this.restoreEffects();
+    this.updateVisuals(0, this.neutralControls);
+    this.syncTelemetry();
+  }
+
+  /** Clear pooled FX and re-apply current paint/damage to the visuals. */
+  private restoreEffects(): void {
     const pools = [this.smokeData, this.dustData, this.sparkData, this.debrisData];
     for (let p = 0; p < pools.length; p++) {
       const d = pools[p];
@@ -960,23 +1219,20 @@ export class Car {
     this.debrisAlpha.needsUpdate = true;
     this.smokeAccum = 0;
     this.dustAccum = 0;
+    this.smokeIdleAccum = 0;
 
     const model = this.model;
     if (model) {
-      model.setDamage(0);
+      model.setPaint(this.paintColor);
       model.setBoost(false);
       model.setReverse(false);
       model.setBrakes(0);
     }
-    this.lastDamageVisual = 0;
+    this.lastDamageVisual = -1;
+    this.applyDamageVisual(true);
     this.lastBoostGlow = false;
     this.lastReverse = false;
     this.lastBrakeLevel = 0;
-    this.paintMat.color.copy(this.fallbackPaintBase);
-    this.paintMat.roughness = 0.26;
-
-    this.updateVisuals(0, this.neutralControls);
-    this.syncTelemetry();
   }
 
   /* ---------------------------------------------------------------- */
@@ -1018,6 +1274,14 @@ export class Car {
       this.crashHold = Math.max(0, this.crashHold - h);
       controls = this.neutralControls;
     }
+    if (this.wrecked) controls = this.neutralControls;
+
+    const spec = this.spec;
+    const maxHp = spec.maxHp;
+    const stage = stageFor(this.hp, maxHp);
+    const fxStage = stageEffects(stage);
+    const damagePower = fxStage.power;
+    const steerPull = this.damageSide * fxStage.steerPull;
 
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
     const startCenter = this.world.heightAt(this.pos.x, this.pos.z);
@@ -1028,15 +1292,11 @@ export class Car {
     const normal = this.world.normalAt(this.pos.x, this.pos.z, this.normal);
 
     /* ---------------- Vertical suspension / air ---------------- */
-    // Ground height under the car changes as it climbs/descends. Feed that
-    // vertical velocity into the damper (relative-velocity damping) so the
-    // spring settles at rest height on a steady grade instead of sagging
-    // uphill and floating downhill, which reads as the body hopping.
     let groundVy = this.groundInit ? (avgGround - this.prevGround) / h : 0;
     this.prevGround = avgGround;
     this.groundInit = true;
     groundVy = clamp(finite(groundVy, 0), -30, 30);
-    const targetY = avgGround + RIDE_HEIGHT;
+    const targetY = avgGround + spec.rideHeight;
     if (this.pos.y <= targetY + 0.02) {
       this.vy +=
         (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - groundVy)) * h;
@@ -1049,7 +1309,7 @@ export class Car {
       if (this.vy < 0) this.vy = 0;
     }
     const wasAirborne = this.airborne;
-    this.airborne = this.pos.y - avgGround > RIDE_HEIGHT + 0.18;
+    this.airborne = this.pos.y - avgGround > spec.rideHeight + 0.18;
     const grounded = !this.airborne;
     if (wasAirborne && !this.airborne) {
       if (this.vy < 0) this.vy *= 0.1;
@@ -1066,42 +1326,45 @@ export class Car {
     const speedAbs = Math.hypot(this.vel.x, this.vel.z);
 
     const handbrake = controls.handbrake && grounded && speedAbs > 1.2;
-    const damagePower = 1 - CRASH_MAX_DAMAGE_LOSS * this.damage;
-    const damageSteer = 1 - 0.16 * this.damage;
-
     const baseLatLimit =
-      (LAT_ACCEL_MAX + DOWNFORCE_ACCEL * clamp(speedAbs / DOWNFORCE_REF_SPEED, 0, 1)) * grip;
+      (spec.latAccelMax +
+        spec.downforceAccel * clamp(speedAbs / spec.downforceRefSpeed, 0, 1)) *
+      grip;
     /* Keep a usable wheel angle at speed; the grip-derived yaw limit below
      * still decides how fast the car can actually rotate. */
     const speedLock = 1 - 0.5 * clamp(speedAbs / 60, 0, 1);
-    const maxSteer = MAX_STEER * damageSteer * speedLock;
-    const steerTarget = clamp(controls.steer, -1, 1) * maxSteer;
+    const damageSteer = 1 - 0.2 * (1 - damagePower);
+    const maxSteer = spec.maxSteer * damageSteer * speedLock;
+    const steerInput = clamp(controls.steer, -1, 1) * maxSteer;
+    const steerTarget = clamp(steerInput + steerPull * maxSteer, -maxSteer, maxSteer);
     const steerResponse =
-      Math.abs(steerTarget) < Math.abs(this.steerAngle) ? STEER_RETURN : STEER_RATE;
+      Math.abs(steerTarget) < Math.abs(this.steerAngle) ? spec.steerReturn : spec.steerRate;
     this.steerAngle +=
       (steerTarget - this.steerAngle) * Math.min(1, steerResponse * h);
 
     /* ---------------- Automatic gearbox ---------------- */
-    if (vF < -0.6) this.gear = -1;
+    const gears = spec.gears;
+    if (this.gear !== -1 && vF < -0.6) this.gear = -1;
     else if (vF > 0.6) {
       if (this.gear < 1) this.gear = 1;
-    } else this.gear = 0;
+    } else if (Math.abs(vF) <= 0.6) this.gear = 0;
 
     if (this.gear >= 1) {
-      this.rpm = this.computeRpm(vF, GEAR_RATIOS[this.gear - 1]);
+      const gi = Math.min(this.gear - 1, gears.length - 1);
+      this.rpm = this.computeRpm(vF, gears[gi]);
       if (this.shiftTimer <= 0) {
-        if (this.rpm > SHIFT_UP && this.gear < 6) {
+        if (this.rpm > spec.shiftUp && this.gear < gears.length) {
           this.gear++;
-          this.shiftTimer = SHIFT_TIME;
-          this.rpm = this.computeRpm(vF, GEAR_RATIOS[this.gear - 1]);
-        } else if (this.rpm < SHIFT_DOWN && this.gear > 1) {
+          this.shiftTimer = spec.shiftTime;
+          this.rpm = this.computeRpm(vF, gears[this.gear - 1]);
+        } else if (this.rpm < spec.shiftDown && this.gear > 1) {
           this.gear--;
-          this.shiftTimer = SHIFT_TIME;
-          this.rpm = this.computeRpm(vF, GEAR_RATIOS[this.gear - 1]);
+          this.shiftTimer = spec.shiftTime;
+          this.rpm = this.computeRpm(vF, gears[this.gear - 1]);
         }
       }
     } else if (this.gear === -1) {
-      this.rpm = this.computeRpm(vF, REVERSE_RATIO);
+      this.rpm = this.computeRpm(vF, spec.reverseRatio);
     } else {
       this.rpm = 0.12;
     }
@@ -1113,6 +1376,7 @@ export class Car {
     if (this.boost <= 0.005) this.boostLocked = true;
     if (this.boost > 0.2) this.boostLocked = false;
     const wantBoost =
+      !this.wrecked &&
       controls.boost &&
       throttle > 0.15 &&
       grounded &&
@@ -1121,77 +1385,84 @@ export class Car {
       vF > -0.5;
     this.boosting = wantBoost;
     if (wantBoost) {
-      this.boost = Math.max(0, this.boost - BOOST_DRAIN * h);
+      this.boost = Math.max(0, this.boost - spec.boostDrain * h);
     } else {
-      this.boost = Math.min(1, this.boost + BOOST_REGEN * h);
+      this.boost = Math.min(1, this.boost + spec.boostRegen * h);
     }
 
     /* ---------------- Longitudinal forces ---------------- */
     const driveRatio =
       this.gear >= 1
-        ? GEAR_RATIOS[this.gear - 1]
+        ? gears[Math.min(this.gear - 1, gears.length - 1)]
         : this.gear === -1
-          ? REVERSE_RATIO
-          : GEAR_RATIOS[0];
+          ? spec.reverseRatio
+          : gears[0];
     const torque =
-      TORQUE_BASE +
-      TORQUE_PEAK * Math.sin(Math.PI * clamp(this.rpm, 0, 1));
+      spec.torqueBase + spec.torquePeak * Math.sin(Math.PI * clamp(this.rpm, 0, 1));
 
     let aLong = 0;
     if (grounded) {
       if (throttle > 0) {
         if (vF < -0.5) {
-          aLong += BRAKE_ACCEL * 0.75 * throttle;
+          aLong += spec.brakeAccel * fxStage.brake * 0.75 * throttle;
         } else {
           const shiftCut = this.shiftTimer > 0 ? 0.15 : 1;
           let drive =
-            ENGINE_ACCEL *
+            spec.engineAccel *
             throttle *
             shiftCut *
             torque *
-            (driveRatio / GEAR_RATIOS[0]) *
+            (driveRatio / gears[0]) *
             (0.72 + 0.28 * grip) *
             damagePower;
           const traction =
-            TRACTION_CAP * grip +
+            spec.tractionCap * grip +
             Math.min(1.2, speedAbs * 0.02) +
-            (wantBoost ? BOOST_TRACTION : 0);
+            (wantBoost ? spec.boostTraction : 0);
           if (drive > traction) drive = traction;
           aLong += drive;
-          if (wantBoost) aLong += BOOST_ACCEL * throttle;
+          if (wantBoost) aLong += spec.boostAccel * throttle;
         }
       }
       if (brake > 0) {
         if (vF > 0.6) {
-          aLong -= BRAKE_ACCEL * brake * (0.7 + 0.3 * grip);
+          aLong -= spec.brakeAccel * fxStage.brake * brake * (0.7 + 0.3 * grip);
         } else if (vF > -MAX_REVERSE_SPEED) {
-          aLong -= REVERSE_ACCEL * brake * (0.7 + 0.3 * grip);
+          aLong -= spec.reverseAccel * brake * (0.7 + 0.3 * grip);
         }
       }
       aLong += GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
-      if (handbrake) aLong -= Math.sign(vF) * HANDBRAKE_DECEL;
+      if (handbrake) aLong -= Math.sign(vF) * spec.handbrakeDecel;
       if (throttle < 0.05 && brake < 0.05 && speedAbs > 0.2) {
-        aLong -= Math.sign(vF) * (ENGINE_BRAKE + speedAbs * COAST_DRAG);
+        aLong -= Math.sign(vF) * (spec.engineBrake + speedAbs * spec.coastDrag);
       }
       if (throttle < 0.05 && brake < 0.05 && !handbrake && speedAbs < 1.5) {
-        /* Hold at rest: without this, slope gravity creeps the car downhill
-         * "on its own" after the player lifts off. Friction decays vF to zero
-         * and cancels the residual slope pull once nearly stopped. */
         const slopePull = GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
         aLong -= clamp(vF * 5, -5, 5);
         if (speedAbs < 0.6) aLong -= slopePull;
       }
-      aLong -= (1 - grip) * OFFROAD_DRAG * clamp(speedAbs / 12, 0, 1);
+      aLong -= (1 - grip) * spec.offroadDrag * clamp(speedAbs / 12, 0, 1);
     }
-    aLong -= DRAG * vF * Math.abs(vF);
-    if (speedAbs > 0.05) aLong -= Math.sign(vF) * ROLLING;
+    aLong -= spec.drag * vF * Math.abs(vF);
+    if (speedAbs > 0.05) aLong -= Math.sign(vF) * spec.rolling;
 
-    const maxForward = wantBoost ? MAX_BOOST_SPEED : MAX_FORWARD_SPEED;
-    if (vF > maxForward) aLong -= (vF - maxForward) * 5;
-    if (vF < -MAX_REVERSE_SPEED) aLong += (-MAX_REVERSE_SPEED - vF) * 5;
+    const topCap =
+      this.wrecked
+        ? 0
+        : ((wantBoost ? spec.boostSpeedKph : spec.topSpeedKph) / 3.6) * fxStage.topSpeed;
+    if (!this.wrecked) {
+      if (vF > topCap) aLong -= (vF - topCap) * 5;
+      if (vF < -MAX_REVERSE_SPEED) aLong += (-MAX_REVERSE_SPEED - vF) * 5;
+    }
     vF += aLong * h;
-    if (wantBoost && vF > MAX_BOOST_SPEED) vF = MAX_BOOST_SPEED;
-    if (vF < -MAX_REVERSE_SPEED) vF = -MAX_REVERSE_SPEED;
+    if (!this.wrecked) {
+      if (vF > topCap) vF = Math.max(topCap, vF - (vF - topCap) * Math.min(1, 8 * h));
+      if (vF < -MAX_REVERSE_SPEED) vF = -MAX_REVERSE_SPEED;
+    } else {
+      vF -= clamp(vF, -WRECK_BRAKE * h, WRECK_BRAKE * h);
+      vL -= clamp(vL, -WRECK_BRAKE * h, WRECK_BRAKE * h);
+      aLong = 0;
+    }
     this.accelLong = aLong;
 
     /* Rebuild world velocity before rotating the chassis. */
@@ -1205,32 +1476,33 @@ export class Car {
       brake < 0.05 &&
       speedAbs > 8 &&
       Math.abs(controls.steer) > 0.2;
-    /* Steering authority: part-lock gives proportionally less lateral g,
-     * so small keyboard/touch taps make tidy corrections instead of
-     * snapping to the full grip limit. Full lock still reaches the limit. */
-    const steerFrac = clamp(Math.abs(this.steerAngle) / maxSteer, 0, 1);
+    const steerFrac = clamp(Math.abs(this.steerAngle) / Math.max(maxSteer, 1e-4), 0, 1);
     let yawLimit =
       (baseLatLimit / Math.max(Math.abs(vF), 2.5)) *
       steerFrac *
-      (handbrake ? HANDBRAKE_YAW_MULT : liftOff ? 0.98 : 1);
-    yawLimit = Math.min(yawLimit, MAX_YAW_RATE);
+      (handbrake ? spec.handbrakeYawMult : liftOff ? 0.98 : 1);
+    yawLimit = Math.min(yawLimit, spec.maxYawRate);
 
-    let targetYaw = (vF / WHEELBASE) * Math.tan(this.steerAngle);
+    let targetYaw = (vF / spec.wheelbase) * Math.tan(this.steerAngle);
     targetYaw = clamp(targetYaw, -yawLimit, yawLimit);
+    if (this.wrecked) targetYaw = 0;
     if (grounded) {
-      const response = handbrake ? HANDBRAKE_RESPONSE : YAW_RESPONSE;
+      const response = handbrake ? spec.handbrakeResponse : spec.yawResponse;
       this.yawRate += (targetYaw - this.yawRate) * Math.min(1, response * h);
-      if (Math.abs(controls.steer) < 0.05 && Math.abs(this.steerAngle) < maxSteer * 0.05 && !handbrake) {
+      if (
+        Math.abs(controls.steer) < 0.05 &&
+        Math.abs(this.steerAngle) < maxSteer * 0.05 &&
+        !handbrake
+      ) {
         this.yawRate *= 1 - 6.0 * h;
       }
     } else {
       this.yawRate += controls.steer * 0.55 * h;
       this.yawRate *= 1 - 0.45 * h;
     }
-    this.yawRate = clamp(this.yawRate, -MAX_YAW_RATE, MAX_YAW_RATE);
+    if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
+    this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
     this.yaw += this.yawRate * h;
-    /* Off-centre impacts spin the chassis briefly, independent of tyre grip
-     * (otherwise neutral steering would cancel the kick in a couple frames). */
     if (this.impactYawRate !== 0) {
       this.yaw += this.impactYawRate * h;
       this.impactYawRate *= Math.exp(-TRAFFIC_YAW_DECAY * h);
@@ -1246,13 +1518,12 @@ export class Car {
     const rz2 = -Math.sin(this.yaw);
     vF = this.vel.x * fx2 + this.vel.z * fz2;
     vL = this.vel.x * rx2 + this.vel.z * rz2;
-    let latRate = LAT_RATE * grip;
+    let latRate = spec.latRate * grip;
     let latLimit = baseLatLimit;
     if (handbrake) {
-      latRate *= HANDBRAKE_LAT_RATE;
-      latLimit *= HANDBRAKE_LAT_LIMIT;
+      latRate *= spec.handbrakeLatRate;
+      latLimit *= spec.handbrakeLatLimit;
     } else if (liftOff) {
-      /* Lift-off should tuck the car back in line, not loosen the rear. */
       latRate *= 1.3;
     }
     if (grounded && speedAbs > 0.12) {
@@ -1280,8 +1551,31 @@ export class Car {
       this.pos.y = endFloor;
       if (this.vy < 0) this.vy = 0;
     }
-    this.airborne = this.pos.y - centerGround > RIDE_HEIGHT + 0.18;
+    this.airborne = this.pos.y - centerGround > spec.rideHeight + 0.18;
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
+
+    /* ---------------- Passive damage over time ---------------- */
+    if (!this.wrecked) {
+      const speedKphNow = this.speed * 3.6;
+      const leakNow = leakRate(this.hp, maxHp, speedKphNow, spec.leakRate);
+      const wearNow = wearRate(
+        this.hp,
+        maxHp,
+        this.rpm,
+        throttle,
+        this.boosting,
+        this.surface === 'asphalt',
+        speedKphNow,
+      );
+      this.leakRateNow = leakNow + wearNow;
+      const drain = (leakNow + wearNow) * h;
+      if (drain > 0) {
+        this.hp = Math.max(0, this.hp - drain);
+        if (this.hp <= 0) this.wreck('leak');
+      }
+    } else {
+      this.leakRateNow = 0;
+    }
 
     /* ---------------- Slip + drift bookkeeping ---------------- */
     const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
@@ -1290,14 +1584,16 @@ export class Car {
     const steering = Math.abs(controls.steer) > 0.1;
     this.drifting =
       grounded &&
+      !this.wrecked &&
       Math.abs(vF) > 5 &&
       this.slip > 0.26 &&
       (steering || handbrake);
   }
 
   private computeRpm(vF: number, ratio: number): number {
-    const wheelRps = Math.abs(vF) / (Math.PI * 2 * WHEEL_RADIUS);
-    const raw = (wheelRps * ratio * FINAL_DRIVE * 60) / REDLINE;
+    const spec = this.spec;
+    const wheelRps = Math.abs(vF) / (Math.PI * 2 * spec.wheelRadius);
+    const raw = (wheelRps * ratio * spec.finalDrive * 60) / spec.redlineRpm;
     return clamp(raw, 0.12, 1);
   }
 
@@ -1359,7 +1655,7 @@ export class Car {
       const list = this.colliders.queryNear(
         this.pos.x,
         this.pos.z,
-        CAR_RADIUS + 2.6,
+        this.spec.bodyOffset + this.spec.bodyRadius + 2.8,
         this.colliderScratch,
       );
       let pushed = false;
@@ -1384,7 +1680,8 @@ export class Car {
 
         const dx = this.pos.x - c.x;
         const dz = this.pos.z - c.z;
-        const minDist = CAR_RADIUS + c.radius;
+        const carRadius = this.spec.bodyRadius + 0.3;
+        const minDist = carRadius + c.radius;
         const distSq = dx * dx + dz * dz;
         if (distSq >= minDist * minDist) continue;
 
@@ -1401,8 +1698,8 @@ export class Car {
           nz = dz / dist;
         }
         const push = minDist - dist;
-        const cx = this.pos.x - nx * CAR_RADIUS;
-        const cz = this.pos.z - nz * CAR_RADIUS;
+        const cx = this.pos.x - nx * carRadius;
+        const cz = this.pos.z - nz * carRadius;
         if (this.applySolidContact(c, nx, nz, push, cx, cz)) pushed = true;
       }
       if (!pushed) break;
@@ -1430,9 +1727,11 @@ export class Car {
     let bestCx = 0;
     let bestCz = 0;
 
+    const circleRadius = this.spec.bodyRadius;
+    const circleOffset = this.spec.bodyOffset;
     for (let end = -1; end <= 1; end += 2) {
-      const px = this.pos.x + fx * BODY_CIRCLE_OFFSET * end;
-      const pz = this.pos.z + fz * BODY_CIRCLE_OFFSET * end;
+      const px = this.pos.x + fx * circleOffset * end;
+      const pz = this.pos.z + fz * circleOffset * end;
       const dx = px - c.x;
       const dz = pz - c.z;
       const localF = dx * sinYaw + dz * cosYaw;
@@ -1450,8 +1749,8 @@ export class Car {
       let pointR: number;
       if (d2 > 1e-8) {
         const dist = Math.sqrt(d2);
-        if (dist >= BODY_CIRCLE_RADIUS) continue;
-        pen = BODY_CIRCLE_RADIUS - dist;
+        if (dist >= circleRadius) continue;
+        pen = circleRadius - dist;
         nF = dF / dist;
         nR = dR / dist;
         pointF = nearF;
@@ -1462,14 +1761,14 @@ export class Car {
         const faceR = halfWidth - Math.abs(localR);
         if (faceF < faceR) {
           const sign = localF >= 0 ? 1 : -1;
-          pen = faceF + BODY_CIRCLE_RADIUS;
+          pen = faceF + circleRadius;
           nF = sign;
           nR = 0;
           pointF = sign * halfLength;
           pointR = nearR;
         } else {
           const sign = localR >= 0 ? 1 : -1;
-          pen = faceR + BODY_CIRCLE_RADIUS;
+          pen = faceR + circleRadius;
           nF = 0;
           nR = sign;
           pointF = nearF;
@@ -1623,10 +1922,25 @@ export class Car {
     const sideSign = nr >= 0 ? 1 : -1;
     const kick =
       clamp(impact * 0.006, 0, CRASH_MAX_YAW_KICK) * (0.6 + response.loss) * -sideSign;
-    this.yawRate = clamp(this.yawRate + kick, -MAX_YAW_RATE, MAX_YAW_RATE);
+    this.yawRate = clamp(this.yawRate + kick, -this.spec.maxYawRate, this.spec.maxYawRate);
 
     this.handleCrash(c, impact, kind, cx, this.pos.y - 0.12, cz, nx, nz);
     return true;
+  }
+
+  private wreck(cause: string): void {
+    if (this.wrecked) return;
+    this.hp = 0;
+    this.wrecked = true;
+    this.wreckCause = cause;
+    this.leakRateNow = 0;
+    this.boosting = false;
+    this.boostLocked = true;
+    this.impactYawRate = 0;
+    this.drifting = false;
+    this.applyDamageVisual(true);
+    this.syncTelemetry();
+    this.onWreck?.(cause);
   }
 
   private handleCrash(
@@ -1650,8 +1964,35 @@ export class Car {
       this.lastBoundaryCrash = now;
     }
 
-    const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
+    const damageKind = mapDamageKind(collider?.tag, kind);
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const dx = cx - this.pos.x;
+    const dz = cz - this.pos.z;
+    const localLong = dx * fx + dz * fz;
+    const localLat = dx * rx + dz * rz;
+    const halfWidth = Math.max(0.7, this.spec.track / 2);
+    const direction: ImpactDirection = directionFromLocalContact(localLat, localLong, 1.1, halfWidth);
+    const otherMass =
+      damageKind === 'traffic'
+        ? typeof collider?.mass === 'number' && collider.mass > 0
+          ? collider.mass
+          : 1280
+        : this.spec.mass;
+    const invulnerable = this.isInvulnerable();
+    const result = computeImpactDamage({
+      closingSpeed: impact,
+      ownMass: this.spec.mass,
+      otherMass,
+      colliderKind: damageKind,
+      direction,
+      invulnerable,
+    });
+    const hpLoss = result.hpLoss * this.spec.damageTaken;
     const intensity = clamp(impact / 28, 0, 1);
+
     if (holdOverride !== undefined) {
       if (holdOverride > this.crashHold) this.crashHold = holdOverride;
     } else if (impact >= CRASH_HOLD_IMPACT_FLOOR) {
@@ -1659,15 +2000,29 @@ export class Car {
       if (hold > this.crashHold) this.crashHold = hold;
     }
 
-    this.damage = clamp(this.damage + intensity * response.damage, 0, 1);
-    this.applyDamageVisual();
+    if (hpLoss > 0) {
+      this.hp = Math.max(0, this.hp - hpLoss);
+      if (Math.abs(localLat) > 0.08) this.damageSide = localLat >= 0 ? 1 : -1;
+      this.applyDamageVisual();
+      if (this.hp <= 0) this.wreck(damageKind);
+    }
+
     this.onCrash?.(intensity, kind);
+    this.onImpact?.({
+      kind: collider?.tag ?? kind,
+      colliderId: collider?.id,
+      closingSpeed: impact,
+      intensity,
+      hpLoss,
+      direction,
+      x: cx,
+      y: cy,
+      z: cz,
+      nx,
+      nz,
+    });
 
     // Body jolt (spring settles quickly; no upward hop of the chassis).
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
-    const rx = Math.cos(this.yaw);
-    const rz = -Math.sin(this.yaw);
     const frontal = -(nx * fx + nz * fz);
     const side = nx * rx + nz * rz;
     this.joltPitchVel += intensity * (1.1 + 2.4 * frontal);
@@ -1678,31 +2033,35 @@ export class Car {
     this.spawnCrashBurst(cx, cy, cz, intensity, kind, nx, nz);
   }
 
-  private applyDamageVisual(): void {
-    if (Math.abs(this.damage - this.lastDamageVisual) < 0.002) return;
-    this.lastDamageVisual = this.damage;
+  private applyDamageVisual(force = false): void {
+    const next = damageFraction(this.hp, this.spec.maxHp);
+    this.damage = next;
+    if (!force && Math.abs(next - this.lastDamageVisual) < 0.002) return;
+    this.lastDamageVisual = next;
     if (this.model) {
-      this.model.setDamage(this.damage);
+      this.model.setPaint(this.paintColor);
+      this.model.setDamage(next);
     } else {
-      this.paintMat.color.copy(this.fallbackPaintBase).multiplyScalar(1 - 0.38 * this.damage);
-      this.paintMat.roughness = 0.26 + 0.45 * this.damage;
+      this.paintMat.color.copy(this.fallbackPaintBase).multiplyScalar(1 - 0.38 * next);
+      this.paintMat.roughness = 0.26 + 0.45 * next;
     }
   }
 
   private sampleWheels(x: number, z: number, yaw: number): number {
+    const spec = this.spec;
     const fx = Math.sin(yaw);
     const fz = Math.cos(yaw);
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
     let sum = 0;
     for (let i = 0; i < 4; i++) {
-      const lx = (i % 2 === 0 ? -1 : 1) * (TRACK / 2);
-      const lz = (i < 2 ? 1 : -1) * (WHEELBASE / 2);
+      const lx = (i % 2 === 0 ? -1 : 1) * (spec.track / 2);
+      const lz = (i < 2 ? 1 : -1) * (spec.wheelbase / 2);
       const wx = x + rx * lx + fx * lz;
       const wz = z + rz * lx + fz * lz;
       const gy = this.world.heightAt(wx, wz);
       this.wheelGroundY[i] = gy;
-      this.wheelWorld[i].set(wx, gy + WHEEL_RADIUS, wz);
+      this.wheelWorld[i].set(wx, gy + spec.wheelRadius, wz);
       sum += gy;
     }
     return sum / 4;
@@ -1710,7 +2069,9 @@ export class Car {
 
   private syncTelemetry(): void {
     const t = this.telemetry;
-    t.damage = this.damage;
+    const maxHp = this.spec.maxHp;
+    const stage = stageFor(this.hp, maxHp);
+    t.damage = damageFraction(this.hp, maxHp);
     t.position.copy(this.renderPos);
     t.quaternion.copy(this.group.quaternion);
     t.forward.set(Math.sin(this.renderYaw), 0, Math.cos(this.renderYaw));
@@ -1724,6 +2085,15 @@ export class Car {
     t.slip = this.slip;
     t.surface = this.surface;
     t.airborne = this.airborne;
+    t.vehicleId = this.spec.id;
+    t.hp = this.hp;
+    t.maxHp = maxHp;
+    t.damageStage = stage;
+    t.wrecked = this.wrecked;
+    t.leakRate = this.leakRateNow;
+    t.speedCapKph = this.getSpeedCapKph();
+    t.steerAngle = this.steerAngle;
+    t.invulnSeconds = this.getInvulnSeconds();
   }
 
   /* ---------------------------------------------------------------- */
@@ -1743,10 +2113,10 @@ export class Car {
     const speed = Math.hypot(this.vel.x, this.vel.z);
 
     /* Wheels: spin, steer, per-wheel terrain contact. */
-    this.wheelSpin += (vF / WHEEL_RADIUS) * dt;
+    this.wheelSpin += (vF / this.spec.wheelRadius) * dt;
     const rearLocked = controls.handbrake && Math.abs(vF) > 1;
-    if (!rearLocked) this.rearSpin += (vF / WHEEL_RADIUS) * dt;
-    const radius = this.model ? this.visualWheelRadius : WHEEL_RADIUS;
+    if (!rearLocked) this.rearSpin += (vF / this.spec.wheelRadius) * dt;
+    const radius = this.model ? this.visualWheelRadius : this.spec.wheelRadius;
     for (let i = 0; i < 4; i++) {
       const pivot = this.wheelPivots[i];
       pivot.position.y = clamp(
@@ -1763,8 +2133,8 @@ export class Car {
     const rearH = (this.wheelGroundY[2] + this.wheelGroundY[3]) * 0.5;
     const leftH = (this.wheelGroundY[0] + this.wheelGroundY[2]) * 0.5;
     const rightH = (this.wheelGroundY[1] + this.wheelGroundY[3]) * 0.5;
-    let pitchTarget = Math.atan2(rearH - frontH, WHEELBASE);
-    let rollTarget = Math.atan2(rightH - leftH, TRACK);
+    let pitchTarget = Math.atan2(rearH - frontH, this.spec.wheelbase);
+    let rollTarget = Math.atan2(rightH - leftH, this.spec.track);
 
     if (this.airborne) {
       pitchTarget = clamp(
@@ -1805,7 +2175,7 @@ export class Car {
     this.bodyPivot.rotation.x = this.bodyPitch + this.joltPitch;
     this.bodyPivot.rotation.z = this.bodyRoll + this.joltRoll;
 
-    const restY = avgGround + RIDE_HEIGHT - STATIC_SAG;
+    const restY = avgGround + this.spec.rideHeight - STATIC_SAG;
     const heaveTarget = clamp((this.pos.y - restY) * 0.5, -0.055, 0.055);
     this.bodyHeave += (heaveTarget - this.bodyHeave) * k;
     this.bodyPivot.position.y = this.bodyHeave;
@@ -1813,6 +2183,7 @@ export class Car {
     /* Lights + flames. */
     const braking =
       this.crashHold > 0 ||
+      this.wrecked ||
       (controls.brake > 0.08 && vF > 0.5) ||
       (controls.throttle > 0.08 && vF < -0.5) ||
       (controls.handbrake && speed > 2);
@@ -1833,7 +2204,9 @@ export class Car {
       this.model.setBoost(this.boosting);
       this.lastBoostGlow = this.boosting;
     }
-
+    if (this.model && this.driverView) {
+      this.model.setSteerAngle(this.steerAngle);
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -1936,6 +2309,17 @@ export class Car {
 
     const speed = Math.hypot(this.vel.x, this.vel.z);
     const grounded = !this.airborne;
+    const stage = stageFor(this.hp, this.spec.maxHp);
+    if (dt > 0 && (this.wrecked || stage === 'critical' || stage === 'heavy')) {
+      const rate = this.wrecked ? 24 : stage === 'critical' ? 10 : 3.5;
+      this.smokeIdleAccum += rate * dt;
+      while (this.smokeIdleAccum >= 1) {
+        this.smokeIdleAccum -= 1;
+        this.spawnEngineSmoke();
+      }
+    } else if (dt > 0) {
+      this.smokeIdleAccum = 0;
+    }
     if (dt > 0 && grounded && speed > 3) {
       const offroad = this.surface !== 'asphalt';
       const hardBrake = controls.brake > 0.75 && speed > 16;
@@ -2036,7 +2420,7 @@ export class Car {
       const w = this.wheelWorld[wi];
       const x = w.x;
       const z = w.z;
-      const y = w.y - WHEEL_RADIUS + 0.035;
+      const y = w.y - this.spec.wheelRadius + 0.035;
       const last = this.skidLast[idx];
       if (!this.skidLastValid[idx]) {
         last.set(x, y, z);
@@ -2089,7 +2473,7 @@ export class Car {
     const w = this.wheelWorld[wi];
     const i3 = cursor * 3;
     d.pos[i3] = w.x + (this.rand() - 0.5) * 0.35;
-    d.pos[i3 + 1] = w.y - WHEEL_RADIUS + 0.1 + this.rand() * 0.1;
+    d.pos[i3 + 1] = w.y - this.spec.wheelRadius + 0.1 + this.rand() * 0.1;
     d.pos[i3 + 2] = w.z + (this.rand() - 0.5) * 0.35;
     const spread = dust ? 2.1 : 1.5;
     d.vel[i3] = this.vel.x * 0.18 + (this.rand() - 0.5) * spread;
@@ -2105,6 +2489,29 @@ export class Car {
     d.alpha[cursor] = dust ? 0.38 : 0.42;
     if (dust) this.dustCursor = (cursor + 1) % PARTICLE_MAX;
     else this.smokeCursor = (cursor + 1) % PARTICLE_MAX;
+  }
+
+  /** Damage smoke from under the bonnet (heavy/critical/wrecked). */
+  private spawnEngineSmoke(): void {
+    const fx = Math.sin(this.renderYaw);
+    const fz = Math.cos(this.renderYaw);
+    const c = this.smokeCursor;
+    const i3 = c * 3;
+    const ox = (this.rand() - 0.5) * 0.4;
+    const oz = (this.rand() - 0.5) * 0.4;
+    this.smokeData.pos[i3] = this.renderPos.x + fx * this.spec.bodyOffset * 0.7 + ox;
+    this.smokeData.pos[i3 + 1] = this.renderPos.y + this.rand() * 0.25;
+    this.smokeData.pos[i3 + 2] = this.renderPos.z + fz * this.spec.bodyOffset * 0.7 + oz;
+    this.smokeData.vel[i3] = this.vel.x * 0.2 + (this.rand() - 0.5) * 1.2;
+    this.smokeData.vel[i3 + 1] = 0.8 + this.rand() * 1.2;
+    this.smokeData.vel[i3 + 2] = this.vel.z * 0.2 + (this.rand() - 0.5) * 1.2;
+    const life = 0.7 + this.rand() * 0.9;
+    this.smokeData.life[c] = life;
+    this.smokeData.maxLife[c] = life;
+    this.smokeData.baseSize[c] = this.wrecked ? 0.5 + this.rand() * 0.45 : 0.28 + this.rand() * 0.3;
+    this.smokeData.size[c] = this.smokeData.baseSize[c];
+    this.smokeData.alpha[c] = 0.45;
+    this.smokeCursor = (c + 1) % PARTICLE_MAX;
   }
 
   /** Emit sparks, debris and smoke at a crash point. Allocation-free. */

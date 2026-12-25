@@ -7,3 +7,6 @@ qa-shots
 qa-sprint-shots
 qa-visual
 .wrangler
+.dev.vars
+__pycache__
+*.pyc

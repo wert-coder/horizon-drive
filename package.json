@@ -19,7 +19,8 @@
     "qa:handling": "node scripts/qa-handling.mjs",
     "qa:crash": "node scripts/qa-crash.mjs",
     "og": "node scripts/og-image.mjs",
-    "qa:preview": "node scripts/qa-preview.mjs"
+    "qa:preview": "node scripts/qa-preview.mjs",
+    "qa:garage": "node scripts/qa-garage.mjs"
   },
   "dependencies": {
     "three": "0.170.0"

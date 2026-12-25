@@ -5,7 +5,8 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 `scripts/qa-sprint.mjs` (`npm run qa:sprint`), `scripts/qa-aaa.mjs`
 (`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`),
 `scripts/qa-mobile.mjs` (`npm run qa:mobile`), `scripts/qa-crash.mjs`
-(`npm run qa:crash`), `scripts/qa-handling.mjs` (`npm run qa:handling`) and
+(`npm run qa:crash`), `scripts/qa-handling.mjs`
+(`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`) and
 `scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
@@ -553,13 +554,30 @@ real crashes.
 | QA | Local: `check` + `build` pass; `qa:crash` 11/11, `qa:mobile` 20/20, `qa:endless` 18/18, `qa:aaa` 19/19, `qa:handling` 9/9, `qa:preview` 21/21, `qa:visual` pass; 0 console issues |
 | Live (production) | Bundle `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version `676f43ef-69b7-4139-a9ac-388bec650b8a`. `qa:crash` 11/11, `qa:mobile` 20/20, `qa:endless` 18/18, `qa:aaa` 19/19, `qa:handling` 9/9, `qa:preview` 21/21; 0 console issues |
 
+### v0.6.0 W13 — vehicle roster, speed caps, garage & fleet models
+
+User request: real vehicle roster/speed limits + garage, Blender exteriors
+for the three new vehicles, spec-scaled HUD/audio/wind/camera and save v2.
+
+| Area | Result |
+|---|---|
+| Roster + caps | `hatch` 145/160 km/h (1050 kg, 90 HP), `gt` 175/195 (1280 kg, 100 HP, default), `muscle` 205/225 (1560 kg, 120 HP), `trail` 125/140 (1900 kg, 150 HP); HUD gauge max 180/220/240/160 from spec |
+| Garage (`qa:garage` 10/10) | 4 cards / 8 swatches / 4 stats render; each vehicle selects live, loads its GLB, matches spec cap/HP/mass/paint and GLB footprint: `hatch` wb 2.50 / track 1.56 / r 0.31 / L 3.91, `gt` 2.70 / 1.71 / 0.36 / 4.88, `muscle` 2.85 / 1.66 / 0.36 / 4.89, `trail` 3.00 / 1.72 / 0.40 / 5.38; cockpit nodes (`Interior`, `Steer_Wheel`, `DriverEye`) present on all 4 |
+| Paint | Third `muscle` swatch applies live (default `0xd8a018`), selection updates card swatch + `aria-checked`, new drive uses it; save → reload → Continue restores vehicle + paint + HP |
+| Models | `hatch.glb` 914 KB, `car.glb`/`gt.glb` 1332 KB, `muscle.glb` 1090 KB, `trail.glb` 1219 KB — all ≤ 1.5 MB, 4 distinct exteriors + panel-station cockpits (dash/binnacle/cluster/steering wheel/pillars/header/mirror/seats/console) |
+| Fallback | Blocking all `models/*.glb` falls back to the procedural car per vehicle (`carModel: false`, `trail` 150 HP) and still drives to ~32 km/h with 0 page errors |
+| Phone garage | 844×390 touch: 4 cards + 8 swatches + SELECT/back fit inside viewport, no horizontal overflow |
+| Handling (`qa:handling` 9/9) | GT default: 0–100 4.93 s, 100 km/h tap 6.6° / 3.2 m / 0.03 slip, full lock 15.0° / 0.05 slip, 165 km/h lane change 5.6° / 0.02 slip, 100–0 brake 1.76 s, handbrake drift catches to 0 slip |
+| Suite | Local: `check` + `build` pass (JS 975.91 kB / 275.10 kB gzip, CSS 68.20 kB); `qa` smoke, `qa:sprint`, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
+| Live (production) | Pending deploy — recorded below after `npm run deploy` |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
    `npm run qa:mobile`, `npm run qa:crash`, `npm run qa:handling`,
-   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
-   Chromium is found).
+   `npm run qa:garage`, `npm run qa:visual` (need `playwright-core`; set
+   `CHROME_PATH` if no Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

@@ -114,7 +114,10 @@ const reset = () =>
     [arc.a[0] + lx * arc.offset, arc.a[1] + lz * arc.offset, arc.yaw],
   );
 
-// Accelerate from rest and time 0–100 km/h.
+// Accelerate from rest and time 0–100 km/h. The default GT is the handling
+// baseline (175 km/h cap); roster-wide caps are covered by qa:garage.
+const capKph = (await snap()).speedCapKph;
+const highKph = Math.max(120, capKph - 10);
 await reset();
 await sleep(250);
 let t0 = Date.now();
@@ -124,7 +127,7 @@ await page.waitForFunction(() => window.__HD__.snapshot().speedKph >= 100, null,
   polling: 16,
 });
 const launch = (Date.now() - t0) / 1000;
-check('0–100 km/h under 4.7 s', launch < 4.7, `${launch.toFixed(2)} s`);
+check('0–100 km/h under 6.0 s (GT baseline)', launch < 6.0, `${launch.toFixed(2)} s`);
 
 /* Drive to a target speed, run a steering input, and sample the settle.
  * `run` returns the samples plus the start snapshot. */
@@ -234,12 +237,12 @@ check(
   }),
 );
 
-// 180 km/h lane change: planted and predictable, no snap or slide.
-r = await run({ speed: 178, steerMs: 200, postMs: 900 });
+// High-speed lane change (top speed − 10 km/h): planted, no snap or slide.
+r = await run({ speed: highKph, steerMs: 200, postMs: 900 });
 settle = r.at(0.5) ?? r.samples[r.samples.length - 1];
 heading = r.unwrap(settle.h);
 check(
-  '180 km/h steering stays stable',
+  `${highKph} km/h steering stays stable`,
   heading >= 3 && heading <= 12 && r.maxSlip <= 0.15 && r.damage < 0.001 && settle.surface === 'asphalt',
   JSON.stringify({
     heading: +heading.toFixed(1),

@@ -168,7 +168,7 @@ export const VEHICLES: Readonly<Record<VehicleId, VehicleSpec>> = {
     chaseHeight: 2.0,
     farDistance: 8.5,
     hoodOffset: [0, 1.16, 0.72],
-    driverEye: [0, 1.12, 0.18],
+    driverEye: [0, 1.12, 0.02],
     cockpitFov: 68,
     nearPlane: 0.05,
     hudMaxKph: 180,

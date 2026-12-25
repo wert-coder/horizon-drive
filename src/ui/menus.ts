@@ -1,4 +1,13 @@
 import type { GameSettings, MenuCallbacks } from '../core/types';
+import {
+  VEHICLES,
+  VEHICLE_IDS,
+  VEHICLE_PAINTS,
+  clampVehicleId,
+  specOf,
+  type VehicleId,
+  type VehicleSpec,
+} from '../shared/vehicle-specs';
 
 /**
  * Horizon Drive — title, pause and settings menus.
@@ -15,10 +24,10 @@ import type { GameSettings, MenuCallbacks } from '../core/types';
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, muted
  */
 
-type MenuView = 'title' | 'pause' | 'settings';
-type RootView = Exclude<MenuView, 'settings'>;
+type MenuView = 'title' | 'pause' | 'settings' | 'garage';
+type RootView = 'title' | 'pause';
 
-const VIEWS: MenuView[] = ['title', 'pause', 'settings'];
+const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage'];
 
 /** Mirrors the defaults in `src/save/save.ts`. */
 const DEFAULTS: Readonly<GameSettings> = {
@@ -29,6 +38,8 @@ const DEFAULTS: Readonly<GameSettings> = {
   dayCycleMinutes: 24,
   fov: 62,
   cameraShake: 0.6,
+  cameraMode: 'chase',
+  driverShake: true,
 };
 
 const GO_SVG = `
@@ -77,8 +88,16 @@ const MENU_HTML = `
             </span>
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
-          <button type="button" class="hd-btn hd-btn-endless" data-action="endless">
+          <button type="button" class="hd-btn hd-btn-garage" data-action="garage">
             <span class="hd-btn-index">03</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">GARAGE <span class="hd-btn-tag">4 CARS</span></span>
+              <span class="hd-btn-sub">VEHICLES &middot; PAINT &middot; STATS</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-endless" data-action="endless">
+            <span class="hd-btn-index">04</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">ENDLESS HIGHWAY <span class="hd-btn-tag">INFINITE</span></span>
               <span class="hd-btn-sub">NO FINISH LINE &middot; INFINITE PROCEDURAL ROAD</span>
@@ -86,7 +105,7 @@ const MENU_HTML = `
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
           <button type="button" class="hd-btn hd-btn-sprint" data-action="sprint">
-            <span class="hd-btn-index">04</span>
+            <span class="hd-btn-index">05</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">HORIZON SPRINT <span class="hd-btn-tag">TIMED RUN</span></span>
               <span class="hd-btn-sub">10 GATES &middot; HIGHWAY LOOP</span>
@@ -94,7 +113,7 @@ const MENU_HTML = `
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
           <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
-            <span class="hd-btn-index">05</span>
+            <span class="hd-btn-index">06</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">SETTINGS</span>
               <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
@@ -124,7 +143,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.5 &middot; ENDLESS HORIZON</span>
+        <span class="hd-title-foot-right">V0.6 &middot; OPEN HORIZON</span>
       </div>
     </section>
 
@@ -192,6 +211,13 @@ const MENU_HTML = `
                 <span class="hd-btn-body">
                   <span class="hd-btn-label">RESTART DRIVE</span>
                   <span class="hd-btn-sub">RESET TO THE COAST ROAD</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-garage" data-action="garage">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">GARAGE</span>
+                  <span class="hd-btn-sub">VEHICLE &middot; PAINT &middot; NEXT RUN</span>
                 </span>
                 <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
               </button>
@@ -375,6 +401,43 @@ const MENU_HTML = `
         </div>
       </div>
     </section>
+
+    <section class="hd-view hd-garage" data-view="garage" aria-label="Garage">
+      <div class="hd-scrim hd-garage-scrim" aria-hidden="true"></div>
+      <div class="hd-garage-wrap">
+        <div class="hd-garage-card">
+          <header class="hd-garage-head">
+            <button type="button" class="hd-back" data-action="garage-back" aria-label="Back to previous menu">
+              <span class="hd-back-icon" aria-hidden="true"></span>BACK
+            </button>
+            <div class="hd-garage-title">
+              <div class="hd-kicker">FOUR CARS &middot; ONE ROAD</div>
+              <h2>GARAGE</h2>
+            </div>
+            <div class="hd-garage-current">
+              <span class="hd-garage-current-name" data-garage="name">HORIZON GT</span>
+              <span class="hd-garage-current-meta" data-garage="meta">SPORTS COUPE</span>
+            </div>
+          </header>
+          <div class="hd-garage-body">
+            <div class="hd-garage-cards" role="listbox" aria-label="Select vehicle"></div>
+            <div class="hd-garage-detail">
+              <div class="hd-garage-stats" data-garage="stats"></div>
+              <p class="hd-garage-desc" data-garage="desc"></p>
+              <div class="hd-garage-paints">
+                <span class="hd-garage-paints-label">PAINT</span>
+                <div class="hd-garage-swatches" role="radiogroup" aria-label="Paint colour"></div>
+              </div>
+              <p class="hd-garage-note" data-garage="note"></p>
+            </div>
+          </div>
+          <footer class="hd-garage-foot">
+            <span class="hd-garage-hint">CHANGES APPLY IMMEDIATELY &middot; SAVED AUTOMATICALLY</span>
+            <button type="button" class="hd-reset hd-garage-done" data-action="garage-back">SELECT</button>
+          </footer>
+        </div>
+      </div>
+    </section>
   </div>
 `;
 
@@ -402,6 +465,13 @@ function normalizeSettings(input: Partial<GameSettings> | null | undefined): Gam
     ),
     fov: Math.round(num(source.fov, DEFAULTS.fov, 50, 85)),
     cameraShake: num(source.cameraShake, DEFAULTS.cameraShake, 0, 1),
+    cameraMode:
+      source.cameraMode === 'far' ||
+      source.cameraMode === 'hood' ||
+      source.cameraMode === 'driver'
+        ? source.cameraMode
+        : 'chase',
+    driverShake: source.driverShake !== false,
   };
 }
 
@@ -429,6 +499,16 @@ export class Menus {
   private readonly shakeInput: HTMLInputElement;
   private readonly shakeValue: HTMLOutputElement;
   private readonly settingsBody: HTMLElement;
+  private readonly garageCards: HTMLElement;
+  private readonly garageSwatches: HTMLElement;
+  private readonly garageStats: HTMLElement;
+  private readonly garageName: HTMLElement;
+  private readonly garageMeta: HTMLElement;
+  private readonly garageDesc: HTMLElement;
+  private readonly garageNote: HTMLElement;
+
+  private garageVehicle: VehicleId = 'gt';
+  private garagePaint = specOf('gt').defaultPaint;
 
   private open = false;
   private current: MenuView = 'title';
@@ -452,6 +532,7 @@ export class Menus {
       title: this.must<HTMLElement>('[data-view="title"]'),
       pause: this.must<HTMLElement>('[data-view="pause"]'),
       settings: this.must<HTMLElement>('[data-view="settings"]'),
+      garage: this.must<HTMLElement>('[data-view="garage"]'),
     };
     // The active view itself receives focus when a menu opens: it is the
     // dialog surface, so Enter/Space on the title screen cannot accidentally
@@ -482,9 +563,18 @@ export class Menus {
     this.shakeInput = this.must<HTMLInputElement>('#hd-shake');
     this.shakeValue = this.must<HTMLOutputElement>('#hd-shake-value');
     this.settingsBody = this.must<HTMLElement>('.hd-settings-body');
+    this.garageCards = this.must<HTMLElement>('.hd-garage-cards');
+    this.garageSwatches = this.must<HTMLElement>('.hd-garage-swatches');
+    this.garageStats = this.must<HTMLElement>('[data-garage="stats"]');
+    this.garageName = this.must<HTMLElement>('[data-garage="name"]');
+    this.garageMeta = this.must<HTMLElement>('[data-garage="meta"]');
+    this.garageDesc = this.must<HTMLElement>('[data-garage="desc"]');
+    this.garageNote = this.must<HTMLElement>('[data-garage="note"]');
 
+    this.buildGarage();
     this.bind();
     this.renderAll();
+    this.renderGarage();
     this.setClosed();
   }
 
@@ -515,6 +605,18 @@ export class Menus {
           break;
         case 'settings':
           this.openSettings();
+          break;
+        case 'garage':
+          this.openGarage();
+          break;
+        case 'garage-back':
+          this.backFromGarage();
+          break;
+        case 'garage-vehicle':
+          this.chooseGarageVehicle(button.dataset.vehicle);
+          break;
+        case 'garage-paint':
+          this.chooseGaragePaint(button.dataset.paint);
           break;
         case 'resume':
           this.cb.onResume();
@@ -658,11 +760,12 @@ export class Menus {
   }
 
   private onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (!this.open || this.current !== 'settings') return;
+    if (!this.open || (this.current !== 'settings' && this.current !== 'garage')) return;
     if (event.key !== 'Escape' && event.code !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    this.backFromSettings();
+    if (this.current === 'settings') this.backFromSettings();
+    else this.backFromGarage();
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
@@ -781,7 +884,7 @@ export class Menus {
 
   private openSettings(): void {
     if (!this.open || this.current === 'settings') return;
-    this.previousView = this.current === 'pause' ? 'pause' : 'title';
+    if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
     this.syncSettings();
     this.renderAll();
     this.settingsBody.scrollTop = 0;
@@ -791,6 +894,55 @@ export class Menus {
   private backFromSettings(): void {
     if (this.current !== 'settings') return;
     this.showView(this.previousView);
+  }
+
+  /** Open the garage from the title or pause menu. */
+  private openGarage(): void {
+    if (!this.open || this.current === 'garage') return;
+    if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
+    this.renderGarage();
+    this.showView('garage');
+  }
+
+  private backFromGarage(): void {
+    if (this.current !== 'garage') return;
+    this.showView(this.previousView);
+  }
+
+  private chooseGarageVehicle(id: string | undefined): void {
+    const next = clampVehicleId(id, this.garageVehicle);
+    if (next === this.garageVehicle) return;
+    const spec = specOf(next);
+    this.garageVehicle = next;
+    this.garagePaint = spec.defaultPaint;
+    this.renderGarage();
+    this.cb.onVehicleChange?.(next, this.garagePaint);
+  }
+
+  private chooseGaragePaint(value: string | undefined): void {
+    const paint = Number(value);
+    const spec = specOf(this.garageVehicle);
+    if (!Number.isFinite(paint) || !spec.paints.includes(paint)) return;
+    if (paint === this.garagePaint) return;
+    this.garagePaint = paint;
+    this.renderGarage();
+    this.cb.onVehicleChange?.(this.garageVehicle, paint);
+  }
+
+  /** Sync the garage selection (from save / settings / multiplayer lobby). */
+  setGarage(vehicleId: string, paint?: number): void {
+    const id = clampVehicleId(vehicleId, 'gt');
+    const spec = specOf(id);
+    this.garageVehicle = id;
+    this.garagePaint =
+      typeof paint === 'number' && Number.isFinite(paint) && spec.paints.includes(paint)
+        ? paint
+        : spec.defaultPaint;
+    this.renderGarage();
+  }
+
+  getGarage(): { vehicleId: VehicleId; paint: number } {
+    return { vehicleId: this.garageVehicle, paint: this.garagePaint };
   }
 
   private resetSettings(): void {
@@ -823,6 +975,7 @@ export class Menus {
       title: 'Main menu',
       pause: 'Pause menu',
       settings: 'Settings',
+      garage: 'Garage',
     };
     this.overlay.setAttribute('aria-label', labels[view]);
     this.open = true;
@@ -871,6 +1024,98 @@ export class Menus {
 
   private emit(): void {
     this.cb.onSettingsChange({ ...this.settings });
+  }
+
+  private buildGarage(): void {
+    this.garageCards.textContent = '';
+    for (const id of VEHICLE_IDS) {
+      const spec: VehicleSpec = VEHICLES[id];
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'hd-car-card';
+      card.dataset.action = 'garage-vehicle';
+      card.dataset.vehicle = id;
+      card.setAttribute('role', 'option');
+      card.setAttribute('aria-selected', 'false');
+      card.innerHTML = `
+        <span class="hd-car-card-swatch" aria-hidden="true"></span>
+        <span class="hd-car-card-body">
+          <span class="hd-car-card-name">${spec.name}</span>
+          <span class="hd-car-card-class">${spec.className}</span>
+        </span>
+        <span class="hd-car-card-speed"><b>${spec.topSpeedKph}</b><i>KM/H</i></span>
+      `;
+      this.garageCards.appendChild(card);
+    }
+    this.garageSwatches.textContent = '';
+    for (const paint of VEHICLE_PAINTS) {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.className = 'hd-paint-swatch';
+      swatch.dataset.action = 'garage-paint';
+      swatch.dataset.paint = String(paint);
+      swatch.setAttribute('role', 'radio');
+      swatch.setAttribute('aria-checked', 'false');
+      const hex = `#${paint.toString(16).padStart(6, '0')}`;
+      swatch.style.setProperty('--swatch', hex);
+      swatch.setAttribute('aria-label', `Paint ${hex}`);
+      this.garageSwatches.appendChild(swatch);
+    }
+  }
+
+  private renderGarage(): void {
+    const spec = specOf(this.garageVehicle);
+    this.garageName.textContent = spec.name.toUpperCase();
+    this.garageMeta.textContent = spec.className.toUpperCase();
+    this.garageDesc.textContent = spec.description;
+
+    for (const card of Array.from(this.garageCards.querySelectorAll<HTMLButtonElement>('.hd-car-card'))) {
+      const id = card.dataset.vehicle;
+      const selected = id === this.garageVehicle;
+      card.classList.toggle('hd-selected', selected);
+      card.setAttribute('aria-selected', selected ? 'true' : 'false');
+      const swatch = card.querySelector<HTMLElement>('.hd-car-card-swatch');
+      if (swatch && id && (VEHICLE_IDS as readonly string[]).includes(id)) {
+        const cardSpec = specOf(id as VehicleId);
+        swatch.style.setProperty(
+          '--swatch',
+          `#${(id === this.garageVehicle ? this.garagePaint : cardSpec.defaultPaint)
+            .toString(16)
+            .padStart(6, '0')}`,
+        );
+      }
+    }
+    for (const swatch of Array.from(this.garageSwatches.querySelectorAll<HTMLButtonElement>('.hd-paint-swatch'))) {
+      const active = Number(swatch.dataset.paint) === this.garagePaint;
+      swatch.classList.toggle('hd-selected', active);
+      swatch.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+
+    const stats: Array<[string, string, string]> = [
+      ['topSpeed', 'TOP SPEED', `${spec.topSpeedKph} KM/H`],
+      ['boost', 'BOOST', `${spec.boostSpeedKph} KM/H`],
+      ['mass', 'MASS', `${spec.mass} KG`],
+      ['hp', 'DURABILITY', `${spec.maxHp} HP`],
+    ];
+    this.garageStats.textContent = '';
+    for (const [key, label, value] of stats) {
+      const cell = document.createElement('div');
+      cell.className = 'hd-garage-stat';
+      cell.dataset.stat = key;
+      const name = document.createElement('span');
+      name.className = 'hd-garage-stat-label';
+      name.textContent = label;
+      const val = document.createElement('span');
+      val.className = 'hd-garage-stat-value';
+      val.textContent = value;
+      cell.append(name, val);
+      this.garageStats.appendChild(cell);
+    }
+
+    const midRun = this.previousView === 'pause' && this.current === 'garage';
+    this.garageNote.textContent = midRun
+      ? 'PAUSED MID-RUN: NEW CAR APPLIES ON RESTART OR NEXT DRIVE'
+      : 'LIVE PREVIEW IN THE BACKGROUND · CAR SAVED WITH YOUR RUN';
   }
 
   private renderAll(): void {

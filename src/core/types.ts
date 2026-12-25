@@ -91,6 +91,8 @@ export interface Collider {
    */
   vx?: number;
   vz?: number;
+  /** Optional body mass (kg) of a moving collider for damage exchange. */
+  mass?: number;
 
   /* ---- Schema v2 additive fields ---- */
   /** Stable identity for cooldown/contact arbitration (required for moving colliders). */
@@ -293,6 +295,72 @@ export interface MenuCallbacks {
   onQuitToTitle?(): void;
   /** Additive: leave the active multiplayer race. */
   onLeaveRace?(): void;
+  /** Additive v0.6 garage: vehicle or paint selection changed (live preview). */
+  onVehicleChange?(vehicleId: string, paint: number): void;
+  /** Additive v0.6 camera settings: 4-mode selector. */
+  onCameraModeChange?(mode: CameraMode): void;
+  /** Additive v0.7 multiplayer: quick/create/join request from the lobby UI. */
+  onRaceConnect?(request: RaceConnectRequest): void;
+  /** Additive v0.7 multiplayer: local ready state / vehicle / paint changed in lobby. */
+  onRaceReady?(ready: boolean, vehicleId: string, paint: number): void;
+  /** Additive v0.7 multiplayer: host starts the race with selected laps. */
+  onRaceStart?(laps: number): void;
+  /** Additive v0.7 multiplayer: rematch from results (host). */
+  onRaceRematch?(): void;
+  /** Additive v0.7 multiplayer: leave room / disconnect from lobby or race. */
+  onRaceLeave?(): void;
+}
+
+export interface RaceConnectRequest {
+  mode: 'quick' | 'create' | 'join';
+  roomCode?: string;
+  name: string;
+  vehicleId: string;
+  paint: number;
+}
+
+export interface LobbyPlayerView {
+  id: string;
+  name: string;
+  vehicleId: string;
+  paint: number;
+  ready: boolean;
+  host: boolean;
+  connected: boolean;
+}
+
+export interface LobbyView {
+  roomCode: string;
+  hostId: string | null;
+  players: readonly LobbyPlayerView[];
+  laps: number;
+  phase: 'lobby' | 'countdown' | 'racing' | 'finished';
+  /** Seconds remaining on countdown when phase === 'countdown'. */
+  countdown?: number;
+  maxPlayers: number;
+  /** Local player id (for host detection in UI). */
+  localId?: string;
+}
+
+export interface RaceResultRow {
+  position: number;
+  id: string;
+  name: string;
+  vehicleId: string;
+  bestLap: number | null;
+  lastLap?: number | null;
+  totalTime: number | null;
+  finished: boolean;
+  abandoned?: boolean;
+  isLocal?: boolean;
+}
+
+export interface RaceResultsView {
+  mode: 'time-trial' | 'race';
+  rows: readonly RaceResultRow[];
+  winnerName?: string;
+  /** Time Trial only: new personal best flag. */
+  newBest?: boolean;
 }
 
 export interface SprintState {

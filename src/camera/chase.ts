@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { WorldSampler } from '../core/types';
+import type { CameraMode, WorldSampler } from '../core/types';
 import type { Car } from '../vehicle/car';
 
 /* ------------------------------------------------------------------ */
@@ -10,7 +10,7 @@ import type { Car } from '../vehicle/car';
 const MIN_BASE_FOV = 50;
 const MAX_BASE_FOV = 85;
 
-/** Reference speed for boom length, look-ahead and FOV kick (km/h). */
+/** Default reference speed fallback (km/h); active spec overrides it. */
 const SPEED_REF = 250;
 
 const FOV_RATE = 4.2;
@@ -96,6 +96,14 @@ export class ChaseCamera {
   private impact = 0;
   private lean = 0;
   private time = 0;
+  private speedRef = SPEED_REF;
+  private backScale = 1;
+  private farScale = 1;
+  private heightScale = 1;
+  private hoodForward = HOOD_FORWARD;
+  private hoodUp = HOOD_UP;
+  private hoodX = 0;
+  private specVehicle = '';
 
   constructor(
     private camera: THREE.PerspectiveCamera,
@@ -110,6 +118,19 @@ export class ChaseCamera {
   /** Cycle chase -> far -> hood. The new angle is placed immediately. */
   toggle(): void {
     this.mode = (this.mode + 1) % 3;
+    this.snap();
+  }
+
+  /** Active camera mode as its settings/save name. */
+  getMode(): CameraMode {
+    return this.mode === 1 ? 'far' : this.mode === 2 ? 'hood' : this.mode === 3 ? 'driver' : 'chase';
+  }
+
+  /** Select a camera mode by name (save restore / settings); placed immediately. */
+  setMode(mode: CameraMode): void {
+    const next = mode === 'far' ? 1 : mode === 'hood' ? 2 : mode === 'driver' ? 3 : 0;
+    if (next === this.mode) return;
+    this.mode = next;
     this.snap();
   }
 
@@ -138,8 +159,24 @@ export class ChaseCamera {
     this.impact = Math.min(1.5, Math.max(this.impact, s) + s * 0.2);
   }
 
+  /** Refresh per-vehicle framing references when the active vehicle changes. */
+  private syncSpec(): void {
+    const spec = this.car.getVehicleSpec();
+    if (spec.id === this.specVehicle) return;
+    this.specVehicle = spec.id;
+    this.speedRef = clamp(spec.hudMaxKph, 120, 320);
+    this.backScale = spec.chaseDistance / 6.4;
+    this.farScale = spec.farDistance / 9.6;
+    this.heightScale = spec.chaseHeight / 2.25;
+    const hood = spec.hoodOffset;
+    this.hoodForward = clamp(hood[2], 0.4, 2.2) + 0.18;
+    this.hoodUp = clamp(hood[1] - 0.52, 0.4, 1.5);
+    this.hoodX = clamp(hood[0], -0.6, 0.6);
+  }
+
   /** Place the camera immediately behind the car (after spawn / reset). */
   snap(): void {
+    this.syncSpec();
     const t = this.car.telemetry;
     const px = finite(t.position.x);
     const py = finite(t.position.y);
@@ -156,7 +193,7 @@ export class ChaseCamera {
     const vy = finite(t.velocity.y);
     this.ff.set(vx, vy, vz);
 
-    const sp = clamp(finite(t.speedKph, 0) / SPEED_REF, 0, 1.2);
+    const sp = clamp(finite(t.speedKph, 0) / this.speedRef, 0, 1.2);
     if (this.mode === 2) {
       this.rigHood(px, py, pz, fx, fz, vx, vz, clamp(finite(this.car.getSteerAngle(), 0), -0.8, 0.8));
       this.camPos.copy(this.desired);
@@ -179,6 +216,7 @@ export class ChaseCamera {
 
   update(dt: number): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
+    this.syncSpec();
     const step = Math.min(dt, 0.05);
     const t = this.car.telemetry;
     const px = t.position.x;
@@ -209,7 +247,7 @@ export class ChaseCamera {
 
     const yaw = Math.atan2(fwd.x, fwd.z);
     const speedKph = Math.max(0, finite(t.speedKph));
-    const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
+    const sp = clamp(speedKph / this.speedRef, 0, 1.2);
     const vx = finite(t.velocity.x);
     const vz = finite(t.velocity.z);
     const vy = finite(t.velocity.y);
@@ -297,7 +335,7 @@ export class ChaseCamera {
   /* ---------------------------------------------------------------- */
 
   private targetFov(speedKph: number, boosting: boolean): number {
-    const sp = clamp(speedKph / SPEED_REF, 0, 1.2);
+    const sp = clamp(speedKph / this.speedRef, 0, 1.2);
     const kick =
       this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
     const boostKick = boosting && this.mode !== 2 ? 3.0 : 0;
@@ -325,9 +363,12 @@ export class ChaseCamera {
     const portrait = aspect > 0 && aspect < 1 ? 1 - aspect : 0;
     const frame = 1 + portrait * 0.42;
     const back =
-      ((far ? FAR_BACK : CHASE_BACK) + sp * (far ? FAR_BACK_SPEED : CHASE_BACK_SPEED)) * frame;
+      ((far ? 12.4 * this.farScale : 6.9 * this.backScale) +
+        sp * (far ? FAR_BACK_SPEED * this.farScale : CHASE_BACK_SPEED * this.backScale)) *
+      frame;
     const height =
-      ((far ? FAR_HEIGHT : CHASE_HEIGHT) + sp * (far ? FAR_HEIGHT_SPEED : CHASE_HEIGHT_SPEED)) *
+      ((far ? 4.7 * this.heightScale : 2.5 * this.heightScale) +
+        sp * (far ? FAR_HEIGHT_SPEED : CHASE_HEIGHT_SPEED) * this.heightScale) *
       (1 + portrait * 0.16);
     const sy = Math.sin(this.camYaw);
     const cy = Math.cos(this.camYaw);
@@ -371,9 +412,9 @@ export class ChaseCamera {
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
     this.desired.set(
-      px + fx * HOOD_FORWARD,
-      py + HOOD_UP,
-      pz + fz * HOOD_FORWARD,
+      px + fx * this.hoodForward + rx * this.hoodX,
+      py + this.hoodUp,
+      pz + fz * this.hoodForward + rz * this.hoodX,
     );
 
     const n = this.world.normalAt(px, pz, this.normal);

@@ -274,8 +274,8 @@ Do not claim until the plan is approved and the wave's feature branch exists.
 - [x] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
       road profile, lanes, collision, circuit path, race rules) + additive
       `src/core/types.ts` — done, `docs/handoffs/W12.md`
-- [ ] W13 Vehicles, speed caps, garage, exterior models, HUD/audio/wind
-      rescale, save/settings v2
+- [x] W13 Vehicles, speed caps, garage, exterior models, HUD/audio/wind
+      rescale, save/settings v2 — done, `docs/handoffs/W13.md`
 - [ ] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP
       save rules
 - [ ] W15 Driver-eye POV, interiors, animated steering wheel, camera
