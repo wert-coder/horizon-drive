@@ -588,7 +588,8 @@ Game Over overlay with restart/title, staged visuals & audio, HP save rules.
 | Restart | Direct `setHp(0)` wreck opens Game Over `CHASSIS FAILURE`; RESTART resets to 100/100 HP, distance < 0.02 km, drift 0, session < 1.5 s, controls unlocked, smoke/fire/sparks 0, overlay closed, HUD live |
 | FX / audio | Pooled engine fire (drag/rise/grow), staged smoke, wear sparks (light/moderate), wrecked hazard blink 0.85 Hz, night headlamp flicker at heavy+; audio stage roughness, boost health scaling, misfire pops, critical chime, fire crackle, Game Over stinger, crash crunch scaled by HP loss |
 | Visual review | Game Over overlay 1440×900 and 390×844; damaged HUD at 40/100 HP |
-| Local suite | `check` + `build` pass; `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
+| Local suite | `check` + `build` pass (JS 992.23 kB / 279.64 kB gzip, CSS 77.42 kB / 15.03 kB gzip); `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
+| Live (production) | Bundle `assets/index-BLEWG1rX.js` + `assets/index-zZx2reA9.css`, Worker version `6832fb5d-b4e8-42f6-9d61-4c269a320b7c`. Live: `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9, `qa:garage` 10/10, `qa:smoke` pass, `qa:preview` 21/21; 0 console issues |
 
 ## Reproduce manually
 

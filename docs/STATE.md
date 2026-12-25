@@ -38,6 +38,10 @@ until each release is approved.
   integrity + warning lamps + directional hit popup, Game Over overlay with
   RESTART/TITLE, R never repairs/escapes, save/continue HP rules (wrecked
   never saved, low saves load clamped ≥25%), `qa:damage` (36 checks).
+  Deployed: Worker version `6832fb5d-b4e8-42f6-9d61-4c269a320b7c`, bundle
+  `assets/index-BLEWG1rX.js` + `assets/index-zZx2reA9.css`. Live QA:
+  `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9,
+  `qa:garage` 10/10, `qa:smoke` pass, `qa:preview` 21/21; 0 console issues.
 - Next: W15 (driver-eye POV + interiors + steering wheel), W16–W19 (v0.6.0),
   then W20–W23 (v0.7.0).
 
