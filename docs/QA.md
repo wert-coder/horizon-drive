@@ -613,7 +613,7 @@ settings + mobile camera button, and solid-prop camera clearance.
 | Visual review | 65 shots (desktop + fallback + phone portrait/landscape): driver views for hatch/gt/muscle/trail, steer left/right, driver at speed, settings camera panel, title with saved DRIVER, resume driver, wall/tree chase+far+hood clip views, fallback cockpit, phone driver + toast |
 | Suites updated | `qa:smoke` cycles C ×4 with explicit order assert + `06-camera` in DRIVER; `qa:visual` adds `06c-driver-cam` + driver/wrap asserts |
 | Local suite | `check` + `build` pass (JS 1,007.08 kB / 283.73 kB gzip, CSS 77.72 kB / 15.10 kB gzip); `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:pov` 106/106, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
-| Live (production) | Pending deploy (recorded in follow-up docs commit) |
+| Live (production) | Bundle `assets/index-C_QhVweo.js` + `assets/index-DzFokzJr.css`, Worker version `c4c601ae-03cb-4558-88b0-e2ee7b5b285c`. Live (0 console issues): `qa:pov` 106/106 + 65 shots (cycle, per-vehicle POV/steering/framing, wall/tree clip pull-in, fallback cockpit, phone portrait/landscape), `qa:smoke` pass, `qa:visual` pass (20 shots), `qa:mobile` 20/20, `qa:garage` 10/10, `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9, `qa:preview` 21/21 |
 
 ## Reproduce manually
 

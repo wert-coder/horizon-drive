@@ -52,7 +52,12 @@ until each release is approved.
   `CAMERA · <MODE>` toasts on keyboard/touch/settings, title orbit stays
   exterior-only with saved DRIVER, solid-prop boom clearance for
   chase/far/hood (early W17 slice), `qa:pov` (106 checks, 65 shots),
-  `qa:smoke`/`qa:visual` updated.
+  `qa:smoke`/`qa:visual` updated. Deployed: Worker version
+  `c4c601ae-03cb-4558-88b0-e2ee7b5b285c`, bundle `assets/index-C_QhVweo.js`
+  + `assets/index-DzFokzJr.css`. Live QA (0 console issues): `qa:pov`
+  106/106, `qa:smoke` pass, `qa:visual` pass, `qa:mobile` 20/20, `qa:garage`
+  10/10, `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20,
+  `qa:handling` 9/9, `qa:preview` 21/21.
 - Next: W16 lane discipline, W17 solidity + boundary, W18 roads/streaming,
   W19 Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).
 
