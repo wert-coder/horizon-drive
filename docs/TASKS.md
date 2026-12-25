@@ -265,3 +265,35 @@ task changes state. Keep IDs stable.
 - [x] W11-06 QA: `__HD__.collisionProbe` + `Car.debugContact`, `qa:crash`
       11 checks, staged `qa:endless` lane/contact scenarios (18 checks);
       docs, deploy v0.5.5
+
+## Planned waves 12–23 — v0.6.0 / v0.7.0 expansion (proposal, not started)
+
+Full plan: `docs/plans/multiplayer-v2.md` (branch `plan/multiplayer-v2`).
+Do not claim until the plan is approved and the wave's feature branch exists.
+
+- [ ] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
+      road profile, lanes, collision, circuit path, race rules) + additive
+      `src/core/types.ts`
+- [ ] W13 Vehicles, speed caps, garage, exterior models, HUD/audio/wind
+      rescale, save/settings v2
+- [ ] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP
+      save rules
+- [ ] W15 Driver-eye POV, interiors, animated steering wheel, camera
+      settings, mobile camera button
+- [ ] W16 Lane discipline: static opposing-lane fix, shared lane state
+      machine, blind-spot lane changes, recovery, recycle occupancy, SAT
+- [ ] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
+      matched colliders, capsule rails, visible boundary, swept solver,
+      NPC/deer solidity, camera clearance
+- [ ] W18 Roads, junctions, highway, streaming: profile/topology, trims/
+      aprons/surface resolver, median/paint, budgeted streaming, seam
+      normals, skirt, plane-crossing sprint gates, minimap
+- [ ] W19 Horizon Ring circuit + solo Time Trial + race rules; release
+      v0.6.0 after approval
+- [ ] W20 Worker + Durable Object room skeleton, protocol, local dev proxy
+      (requires DO eligibility)
+- [ ] W21 Multiplayer lobby + race sync + remote car rendering
+- [ ] W22 Race rules, contact damage arbitration, upstream respawn,
+      results/rematch/reconnect/host migration
+- [ ] W23 Mobile/audio/polish, 8-client soak, live deploy + live race QA,
+      release v0.7.0

@@ -12,6 +12,16 @@ version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-21.
 
+## Planned expansion (proposal — not started)
+
+Master plan for v0.6.0 (vehicles/caps + garage, damage 2.0 + wear + game
+over, driver-eye POV, lane discipline, solidity/borders/anti-phasing, roads/
+junctions/highway/streaming fixes, `Horizon Ring` circuit + solo Time Trial)
+and v0.7.0 (live multiplayer race on Cloudflare Worker + Durable Objects):
+`docs/plans/multiplayer-v2.md`. Planning branch `plan/multiplayer-v2`; no
+runtime code written; `main` remains at v0.5.5 (`47df423`) until the plan is
+approved. Planned wave IDs W12–W23 are listed in `docs/TASKS.md`.
+
 ## How to resume in a fresh session
 
 1. `cd horizon-drive && npm install`
