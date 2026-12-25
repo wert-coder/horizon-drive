@@ -615,14 +615,40 @@ settings + mobile camera button, and solid-prop camera clearance.
 | Local suite | `check` + `build` pass (JS 1,007.08 kB / 283.73 kB gzip, CSS 77.72 kB / 15.10 kB gzip); `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:pov` 106/106, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
 | Live (production) | Bundle `assets/index-C_QhVweo.js` + `assets/index-DzFokzJr.css`, Worker version `c4c601ae-03cb-4558-88b0-e2ee7b5b285c`. Live (0 console issues): `qa:pov` 106/106 + 65 shots (cycle, per-vehicle POV/steering/framing, wall/tree clip pull-in, fallback cockpit, phone portrait/landscape), `qa:smoke` pass, `qa:visual` pass (20 shots), `qa:mobile` 20/20, `qa:garage` 10/10, `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9, `qa:preview` 21/21 |
 
+### v0.6.0 W16 — lane discipline, safe lane changes, recovery & recycling
+
+User request: fix static opposing-lane traffic, give every static/endless NPC
+a shared explicit lane state machine with safe margins, blind-spot-aware
+speed-scaled lane changes, path-aligned yaw (no crab), contact recovery to a
+legal lane centre, occupancy-safe recycling, no U-turn flips at route ends or
+connectors, and true 2D SAT overlaps — preserving the 96 static / 40 endless
+fleets.
+
+| Area | Result |
+|---|---|
+| Shared contracts | `LaneState` (`dir, lane, targetLane, recoveryLane, lateral, lateralVel, laneCooldown, phase, timer` + change trajectory), phases `cruise → signal (0.55 s) → change (1.2–1.8 s cubic ease) → cruise`, `recover`; `isLaneChangeSafe` blind spot 6.24 m (`2·halfLength+2`) inside the swept corridor, target-lane lateral clearance `+0.55`, front gap `max(18, 8+0.55·closing+0.25·speed)`, behind gap `max(11, 6+0.5·closingBehind+0.15·speed)`, `blockedLaneMask`; `travelPathYaw = tangentYaw + atan2(lateralVel·dir, max(\|speed\|,1.5))`; `pickRecycleSlot`/`resetLaneAt`/`applyLaneImpulse`/`enterLaneRecovery`; `satObbContactNumbers` + `satObbOverlapNumbers` (allocation-free 2D SAT/MTV); `lane-ai.ts` pooled `LaneBlockerList`, preallocated step params, `computeCruiseOffset` (`safeMargin × 0.14` wobble) |
+| Static fleet (`qa:lanes`) | 96 cars / 96 GLB / 10 routes preserved, 47 visible; tangent-fixed right `R=(tz,-tx)` with signed `dir·(lane+0.5)·laneWidth`: highway 3 lanes/dir (±1.583/4.75/7.917, laneWidth 19/6), mountain ±2.8, town ±2.575, valley ±2.55, connectors ±2.3/±2.55; opposite-direction cars on opposite sides (min lateral gap 3.167 m); static lane-obstacle probe validated 1403 samples / 0 blocked; 0 SAT overlaps / 0 NaN |
+| Static soak (6 anchors) | highway 0.10 + 0.42, mountain 0.40, town 0.50, valley 0.40, connector-east 0.50 × 10 × 250 ms: 60 fleet samples / 5760 car samples, 0 violations, 0 overlaps; max cruise offset 0.233 m (inside 0.483 m connector / 1.7 m mountain safe margin); yaw formula error 5.55e-17 |
+| Closed-loop seam | valley #70 (dir 1) wraps `s 1964.1 → 1.8` with 2.01 m world step (expected ~2.05 m), 0.008 rad yaw step, same direction, in-lane offset |
+| Static staged lane change | follower lane 1 → target 2: `signal → change → cruise`, final offset −0.003 m, `laneChanges +1`; clearance deficit 0 across all signal/change samples; tilt Δyaw 0.194 rad, yaw formula error 4.4e-16, motion-yaw error 0.026 rad; 0 contacts/overlaps |
+| Static staged contact | lateral 4.750 → 6.950 m (peak 7.917) → `recover → cruise` lane 2 offset 0.000, `recoveries +1`; tilt 0.151 rad, formula error 0, motion-yaw error 0.019 rad; 0 contacts/overlaps |
+| Open-route recycle (`connector-origin`) | routed car parked hidden at `s 3.000`; occupied single-lane entry defers respawn (`deferred +3` over 1.7 s, stays parked/hidden); `releaseStage()` → respawn in 162 ms at `s 3.711` lane 0 lateral 2.278 m; blocker moves on; released car clears `s > 46.5` in 3071 ms |
+| Open-route route end | staged at `s 1663.84 / 1667.44`; despawns/parkes at `s 1664.52` hidden with no yaw step; re-enters at `s 3.000`, dir 1, lane 0, `cruise`, 0 neighbors within 40 m, yaw formula error 0 (no U-turn) |
+| Endless fleet | 40 cars = 20 forward + 20 backward, 40 GLB, visible 36; 3 lanes/dir at ±[1.583, 4.75, 7.917] m; 0 overlaps/NaN |
+| Endless staged flows | lane: lane 1 → 2, `signal → change → cruise`, offset 0.005, `npcLaneChanges +1`, deficit 0, tilt 0.124, motion error 0.015; recover: peak offset 0.631 → 0.000, `npcRecoveries +1`, tilt 0.105, motion error 0.014; recycle: base s −576 with lanes 0/1 blocked, wraps same frame into lane 2 (centre 7.917, offset −0.009 → −0.042), `npcRecycles +2`; contact: `npcContacts +1`, 8 clean samples after SAT separation, 0 residual overlap; blind: initial deficits lane 0 = 9 m (behind) / lane 2 = 16 m (front), holds lane 1 target 1 `cruise` over 17 samples (1.7 s), `laneChanges Δ0`, 0 contacts/overlaps |
+| Endless natural soak | 14.07 s, 131 samples: 26 natural signal samples, 67 change samples, worst clearance deficit 0, `npcLaneChanges 3 → 8`, contacts Δ0, 0 overlaps, max yaw formula error 5.6e-17 |
+| Combined soak | 38.775 s total (static 103 samples, open-route 56, endless 131): 0 SAT overlaps, 0 side/lane violations, 0 NaN, 0 console issues; `qa:lanes` 27/27 |
+| Local suite | `check` + `build` pass (JS 1,034.86 kB / 292.51 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-DO_CZBg2.js` + `assets/index-DzFokzJr.css`); `qa:lanes` 27/27, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:pov` 106/106, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21; 0 console issues |
+| Live (production) | Pending deploy (recorded in follow-up docs commit) |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
-   `npm run qa:mobile`, `npm run qa:crash`, `npm run qa:handling`,
-   `npm run qa:garage`, `npm run qa:damage`, `npm run qa:pov`,
-   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
-   Chromium is found).
+   `npm run qa:lanes`, `npm run qa:mobile`, `npm run qa:crash`,
+   `npm run qa:handling`, `npm run qa:garage`, `npm run qa:damage`,
+   `npm run qa:pov`, `npm run qa:visual` (need `playwright-core`; set
+   `CHROME_PATH` if no Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

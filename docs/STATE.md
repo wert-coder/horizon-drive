@@ -58,8 +58,25 @@ until each release is approved.
   106/106, `qa:smoke` pass, `qa:visual` pass, `qa:mobile` 20/20, `qa:garage`
   10/10, `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20,
   `qa:handling` 9/9, `qa:preview` 21/21.
-- Next: W16 lane discipline, W17 solidity + boundary, W18 roads/streaming,
-  W19 Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).
+- **W16 done** on `feat/v0.6-foundation` (`docs/handoffs/W16.md`):
+  shared lane state machine (`src/shared/lanes.ts`: `LaneState`,
+  `cruise → signal → change → cruise` + `recover`, blind-spot 6.24 m +
+  speed-scaled gap clearance, `blockedLaneMask`, `pickRecycleSlot`,
+  `travelPathYaw`) and allocation-free 2D SAT (`satObbContactNumbers`/
+  `satObbOverlapNumbers`); `src/vehicle/lane-ai.ts` pooled `LaneBlockerList`,
+  preallocated params, cruise wobble; static traffic (96 cars / 10 routes /
+  own-side profile lane centres, static lane-obstacle probe via
+  `props.queryNear` validated 1403 samples / 0 blocked, SAT contacts +
+  recovery, open-route end despawn + same-direction free-slot respawn with
+  60 m player / 40 m spawn-window deferral, staged `'lane'|'contact'|
+  'recycle'|'routeEnd'` + `releaseStage()`); endless traffic (40 cars 20/20
+  on shared lane AI, blind-spot overtakes, impulse recovery, free-slot
+  recycle, SAT separation + SAT `overlaps`, staged `'lane'|'contact'|
+  'recover'|'recycle'|'blind'`); `qa:lanes` (27 checks, 38.8 s combined
+  soak, 0 overlaps/console issues).
+- Next: W17 solidity + boundary ring (extend W15 camera clearance to
+  rails/piers + shared `cameraClearance()`), W18 roads/streaming, W19
+  Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 
@@ -196,18 +213,34 @@ until each release is approved.
 - Roads: procedural asphalt now carries tar seams, resurfacing patches,
   branched hairline cracks and edge dust, with a matching roughness map that
   darkens the polished wheel tracks for a sunlit sheen.
-- Traffic: 96 GLB AI coupes across all 10 static routes (loops, highway and
-  open connectors, weighted by kind/length), alternating direction, lane
-  centres derived from spline width (3 lanes each way on the highway), merged
-  shared geometry with per-car paint, far-LOD wheels/shadows beyond 72 m,
-  hidden beyond 1050 m; they follow splines, avoid the player, collide, yield
-  after a bump and recover. NPCs also collide with each other: oriented-box
-  contacts push the rear car back, match speeds, brake opposing traffic and
-  bias side-by-side pairs apart, with `overlaps` asserted at zero. The endless
-  highway runs its own 40-car fleet (20 forward / 20 backward, ~35 visible)
-  with the same visuals, a faster follow model and lane-changing overtakes;
-  the calmer fleet removes the wall-of-cars feel while staged QA scenarios
-  still exercise merges and contacts deterministically.
+- Traffic (W16 lane discipline): 96 GLB AI coupes across all 10 static
+  routes (loops, highway and open connectors, weighted by kind/length),
+  placed at `profileForRoad` lane centres on the fixed right vector
+  `R=(tz,-tx)` as `dir·(lane+0.5)·laneWidth` — 3 lanes each way on the
+  highway (±1.583/4.75/7.917 m, width 19/6), 1 lane each way elsewhere
+  (mountain ±2.8, town ±2.575, valley ±2.55, connectors ±2.3/±2.55) — so
+  opposing directions always sit on opposite sides. Every car runs the shared
+  `LaneState` machine: cruise within `±safeMargin` (≤0.483 m on the highway,
+  1.7 m on the mountain), only signalling a lane change when full clearance
+  holds (6.24 m blind spot inside the swept corridor, speed-scaled front and
+  behind gaps, static lane obstacles probed via `props.queryNear` and masked
+  out), cubic 1.2–1.8 s lateral moves with yaw along the real travel path
+  (`tangentYaw + atan2(lateralVel·dir, max(|speed|,1.5))`, no crabbing),
+  abort/recover when clearance is lost, and contact pushes via
+  `applyLaneImpulse`/`enterLaneRecovery` back to the nearest legal lane
+  centre. NPC-NPC/player contacts use true 2D OBB SAT (4 iterations, 6 cm
+  margin) and feed recovery (no frozen off-centre lanes); `overlaps` is a
+  SAT count. Open-route (`connector-*`) cars despawn at the travel end into
+  a hidden parked state and re-enter at the route start in the same direction
+  only with the player ≥60 m away and the spawn window free (within 40 m;
+  8 m lane margin, 0.6 s deferral retries) — never a U-turn. Merged shared
+  geometry with per-car paint, far-LOD wheels/shadows beyond 72 m, hidden
+  beyond 1050 m. The endless highway runs its own 40-car fleet (20 forward /
+  20 backward, ~35 visible) on the same 3-lane profile and lane machine
+  (blind-spot-aware overtakes, impulse recovery, free-slot recycle at the
+  span edge, SAT separation and SAT `overlaps`), preserving the calmer
+  fleet while staged QA scenarios exercise lane changes, contact, recovery,
+  recycle, blind-spot hold and route-end behaviour deterministically.
 - Wildlife: 6 deer herds (24 deer, doe/buck antlers) and 6 bird flocks (54
   birds) around forest/valley; graze → alert → flee from the car, scatter at
   the horn; dynamic colliders with low damage.
@@ -266,7 +299,10 @@ until each release is approved.
   `qa:garage` (10 checks), `qa:damage` (36 checks), `qa:pov` (106 checks,
   65 screenshots: 4-mode cycle, per-vehicle driver POV/steering/framing,
   speed FX, settings persistence, title/resume, wall/tree boom clearance,
-  fallback cockpit, phone portrait + landscape), `qa:preview` (21 checks),
+  fallback cockpit, phone portrait + landscape), `qa:lanes` (27 checks:
+  static spawn/soak/seam wrap/staged lane + contact/open-route recycle +
+  route end/endless spawn + staged lane, recover, recycle, contact, blind +
+  natural soak; 38.8 s combined soak, 0 overlaps), `qa:preview` (21 checks),
   `qa:visual` (18 shots) all pass with 0 console issues; screenshots
   refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
@@ -341,10 +377,12 @@ integration, QA and commits.
 ## Next actions
 
 0. Continue the approved v0.6.0/v0.7.0 plan on `feat/v0.6-foundation`:
-   W16 lane discipline → W17 solidity/boundary ring (extend W15 camera
-   clearance to rails/piers + shared `cameraClearance()`) → W18 roads/
-   streaming → W19 Horizon Ring + Time Trial, then release v0.6.0 after
-   approval; confirm Durable Object eligibility before W20.
+   W17 solidity/boundary ring (collider schema v2, geometry-matched
+   colliders, capsule rails, visible boundary barrier, swept/adaptive solver,
+   NPC/deer solidity, full camera clearance incl. rails/piers + shared
+   `cameraClearance()`) → W18 roads/streaming → W19 Horizon Ring + Time
+   Trial, then release v0.6.0 after approval; confirm Durable Object
+   eligibility before W20.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -362,8 +400,10 @@ integration, QA and commits.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
 - Traffic is solid against the player and other traffic (oriented boxes,
-  multi-pass separation); it still does not collide with props or guardrails,
-  and guardrails keep the car on the endless highway.
+  multi-pass separation, SAT contacts + lane recovery since W16); static
+  NPCs only *avoid* props via the lane-obstacle probe/mask — they still do
+  not physically collide with props or guardrails (W17), and guardrails keep
+  the player car on the endless highway.
 - Endless off-road terrain is scenery: trees/rocks on the outer tiles are
   visual only, and continuous guardrails keep the car on the highway.
 - The endless minimap is a local north-up ribbon with terrain relief; it is
@@ -397,6 +437,7 @@ npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
 npm run qa:endless # endless streaming, traffic, crash, save/resume
+npm run qa:lanes # lane discipline: own-sided traffic, clearance, recovery, recycle, SAT
 npm run qa:mobile # touch controls on an emulated phone
 npm run qa:crash  # deterministic direction-aware crash physics probe
 npm run qa:handling # grip, steering precision and handbrake recovery probe

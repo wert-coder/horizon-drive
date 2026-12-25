@@ -20,6 +20,11 @@ import { SkySystem } from './world/sky';
 import { WildlifeSystem } from './world/wildlife';
 import { Car } from './vehicle/car';
 import { TrafficSystem } from './vehicle/traffic';
+import type {
+  TrafficCarState,
+  TrafficScenarioMode,
+  TrafficScenarioResult,
+} from './vehicle/traffic';
 import { ChaseCamera } from './camera/chase';
 import { HUD } from './ui/hud';
 import { Menus } from './ui/menus';
@@ -29,6 +34,7 @@ import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
 import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
+import type { EndlessNpcStageResult } from './game/endless';
 import { SpeedWind } from './fx/speed-wind';
 import {
   DEFAULT_VEHICLE_ID,
@@ -75,7 +81,15 @@ const roads = new Roads(scene, terrain);
 terrain.setRoads(roads);
 const props = new PropSystem(scene, terrain, roads);
 const sky = new SkySystem(scene);
-const traffic = new TrafficSystem(scene, terrain, roads);
+/* Static-obstacle probe for lane clearance (reuses one scratch array). */
+const laneProbeScratch: Collider[] = [];
+const traffic = new TrafficSystem(scene, terrain, roads, (x, z, radius) => {
+  const hits = props.queryNear(x, z, radius, laneProbeScratch);
+  for (let i = 0; i < hits.length; i++) {
+    if (hits[i].kind !== 'traffic') return true;
+  }
+  return false;
+});
 const wildlife = new WildlifeSystem(scene, terrain, roads);
 const endless = new EndlessDrive(scene, terrain, roads);
 
@@ -713,18 +727,14 @@ declare global {
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
-      endlessStageNpcScenario(mode: 'lane' | 'contact'): { s: number; lane: number } | null;
+      endlessStageNpcScenario(
+        mode: 'lane' | 'contact' | 'recover' | 'recycle' | 'blind',
+      ): EndlessNpcStageResult | null;
       endlessRoad(range?: number): number[];
-      trafficCars(): Array<{
-        x: number;
-        z: number;
-        yaw: number;
-        speed: number;
-        stun: number;
-        s?: number;
-        lane?: number;
-        dir?: number;
-      }>;
+      trafficCars(includeHidden?: boolean): TrafficCarState[];
+      trafficLaneState(includeHidden?: boolean): TrafficCarState[];
+      trafficStageScenario(mode: TrafficScenarioMode): TrafficScenarioResult | null;
+      trafficReleaseStage(): boolean;
       physics(): { x: number; y: number; z: number; yaw: number };
       collisionProbe(spec: {
         vx: number;
@@ -912,10 +922,16 @@ window.__HD__ = {
     endless.fillMapPolyline(out, range);
     return out;
   },
-  trafficCars: () => {
-    if (endless.active) return endless.mapTrafficState();
-    return traffic.mapTrafficState();
+  trafficCars: (includeHidden = false) => {
+    if (endless.active) return endless.mapTrafficState(includeHidden);
+    return traffic.mapTrafficState(includeHidden);
   },
+  trafficLaneState: (includeHidden = false) => {
+    if (endless.active) return endless.mapTrafficState(includeHidden);
+    return traffic.mapTrafficState(includeHidden);
+  },
+  trafficStageScenario: (mode) => traffic.stageScenario(mode),
+  trafficReleaseStage: () => traffic.releaseStage(),
   physics: () => car.getPhysicsState(),
   collisionProbe: (spec) => car.debugContact(spec),
   mapDebug: () => hud.getMapDebug(),

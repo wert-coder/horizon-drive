@@ -1,7 +1,25 @@
 import * as THREE from 'three';
 import type { Collider, ColliderWorld, SurfaceType, WorldSampler } from '../core/types';
+import type { RoadProfile } from '../shared/road-profile';
+import { laneCenterOf, profileFor } from '../shared/road-profile';
+import {
+  applyLaneImpulse,
+  clampLateralToSide,
+  initLaneState,
+  LANE_CONSTANTS,
+  laneCenterOffset,
+  pickRecycleSlot,
+  resetLaneAt,
+  stepLane,
+  travelPathYaw,
+} from '../shared/lanes';
+import type { LanePhase, LaneState, LaneStepParams } from '../shared/lanes';
+import { satObbContactNumbers, satObbOverlapNumbers } from '../shared/collision';
+import type { ObbContactResult } from '../shared/collision';
+import { computeCruiseOffset, createLaneStepParams, LaneBlockerList } from '../vehicle/lane-ai';
 import { CAR_PAINTS, loadTrafficKit } from '../vehicle/car-model';
 import type { TrafficKit } from '../vehicle/car-model';
+import type { TrafficCarState } from '../vehicle/traffic';
 import type { Roads } from '../world/roads';
 import type { Terrain } from '../world/terrain';
 
@@ -87,8 +105,7 @@ const TRAFFIC_STUN_TIME = 1.15;
 /** NPC-NPC collision envelope along the centreline / across lanes. */
 const NPC_HALF_LENGTH = 2.12;
 const NPC_HALF_WIDTH = 0.98;
-const NPC_CONTACT_LENGTH = NPC_HALF_LENGTH * 2 + 0.12;
-const NPC_CONTACT_WIDTH = NPC_HALF_WIDTH * 2 + 0.08;
+const NPC_CONTACT_MARGIN = 0.06;
 const NPC_COLLIDER_RADIUS = Math.hypot(NPC_HALF_LENGTH, NPC_HALF_WIDTH);
 const NPC_RESOLVE_ITERATIONS = 4;
 /* Player footprint approximation used to detect contact from the NPC side. */
@@ -120,12 +137,12 @@ const LAMP_CAPACITY = 12;
 const SIGN_SPACING = 280;
 const SIGN_CAPACITY = 3;
 
-/* Gentle NPC lane changes so two-way traffic overtakes naturally. */
-const LANE_CHANGE_RATE = 2.6;
-const LANE_LOOK_AHEAD = 58;
-const LANE_CLEAR_BEHIND = 6;
-const LANE_CLEAR_AHEAD = 15;
-const LANE_PLAYER_CLEAR = 55;
+/* Shared lane-discipline controller drives overtaking; clearance gaps and
+ * the alongside blind spot live in `src/shared/lanes.ts`. */
+/** Extra recycle shifts (m) tried in the recycle direction when the nominal
+ * slot is occupied; keeps the re-entered car inside the sampled window. */
+const RECYCLE_EXTRA = [0, 16, 32, 48, 64, 80];
+const RECYCLE_MARGIN = 8;
 
 const MAX_SAVE_S = 10_000_000;
 const WORLD_SIZE = 40_000_000;
@@ -140,13 +157,15 @@ const CARVE_REACH = 2600;
 const TILE_CARVE_RANGE = TILE_SIZE * 0.71 + STRIP_HALF + 140;
 const TILE_HINT_SPAN = Math.ceil((TILE_SIZE * 0.71 + STRIP_HALF + 80) / STEP);
 
+/** Canonical endless highway profile (3 lanes each way at ±1.583/4.75/7.917). */
+const ENDLESS_PROFILE: RoadProfile = profileFor('highway', ROAD_WIDTH);
 /**
- * Lane centres for the 3-lanes-each-way highway. Matches
- * `laneLayoutOf('highway', 20)` in roads.ts so tyres sit in the paint;
- * positive lateral is the left side of the travel direction, matching the
- * static world's paint (oncoming traffic uses negated offsets).
+ * Lane centres for the 3-lanes-each-way highway, from the shared road profile
+ * so the fleet matches paint identically. Positive lateral is the right side
+ * of travel for dir=+1 (fixed tangent right vector); oncoming traffic uses
+ * negated offsets.
  */
-const LANES = [1.583, 4.75, 7.917];
+const LANES: readonly number[] = ENDLESS_PROFILE.laneCentersByDir;
 /** Default player lane: inner lane next to the centreline, matching paint. */
 export const ENDLESS_START_LATERAL = LANES[0];
 
@@ -155,6 +174,12 @@ const clamp = (v: number, lo: number, hi: number): number =>
 const finite = (v: number, fallback = 0): number =>
   Number.isFinite(v) ? v : fallback;
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const wrapAngle = (a: number): number => {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+};
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
@@ -341,18 +366,33 @@ interface EndlessCar {
   tailMat: THREE.MeshStandardMaterial | null;
   wheels: THREE.Mesh[];
   s: number;
-  lane: number;
-  laneSlot: number;
-  laneTarget: number;
-  laneCooldown: number;
+  /** Shared lane state: lane index, target, signed fixed-R lateral, phase. */
+  laneState: LaneState;
   dir: 1 | -1;
   cruise: number;
   speed: number;
   wheelSpin: number;
   wheelRadius: number;
+  /** Deterministic phase for the tiny in-lane cruise wobble. */
+  wobblePhase: number;
+  /* Travel frame cached by placeCar (fx/fz = dir * tangent). */
+  fx: number;
+  fz: number;
+  /** Travel-right unit vector (fz, -fx). */
+  rx: number;
+  rz: number;
+  tangentYaw: number;
+  pathYaw: number;
+  yaw: number;
   bump: number;
   /** Post-collision plant timer (controls locked until it expires). */
   stun: number;
+  /** True after a recycle attempt deferred due to occupancy (counted once). */
+  recycleWait: boolean;
+  /** QA instrumentation. */
+  laneChanges: number;
+  recoveries: number;
+  respawns: number;
   collider: Collider;
 }
 
@@ -367,6 +407,22 @@ interface TrafficVisual {
 
 function makeSampleOut(): SampleOut {
   return { x: 0, y: 0, z: 0, heading: 0, s: 0, tx: 0, tz: 1, rx: 1, rz: 0 };
+}
+
+/** Result of a staged endless NPC QA scenario (`stageNpcScenario`). */
+export interface EndlessNpcStageResult {
+  mode: 'lane' | 'contact' | 'recover' | 'recycle' | 'blind';
+  /** Staged arc length (follower/pair start, or recycle entry point). */
+  s: number;
+  /** Committed lane index after staging (recycle: lane the car must pick). */
+  lane: number;
+  dir: 1;
+  index: number;
+  partnerIndex: number;
+  /** Signed lateral before the displacement (recover/recycle start). */
+  beforeLateral: number;
+  /** Signed lane centre expected after recovery / recycle (m). */
+  laneCenter: number;
 }
 
 export interface EndlessState {
@@ -389,6 +445,9 @@ export interface EndlessState {
   visibleCars: number;
   npcContacts: number;
   npcLaneChanges: number;
+  npcRecoveries: number;
+  npcRecycles: number;
+  recycleDeferred: number;
   overlaps: number;
   stunned: number;
   /** Outer tiles rebuilt after the road strip streamed past them. */
@@ -474,9 +533,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private npcContacts = 0;
   /** NPC overtaking lane changes signalled since start (QA readback). */
   private npcLaneChanges = 0;
+  private npcRecoveries = 0;
+  private npcRecycles = 0;
+  private recycleDeferred = 0;
   private hitPen = 0;
   private hitNx = 0;
   private hitNz = 0;
+  private readonly blockerList = new LaneBlockerList();
+  private stepParams: LaneStepParams = createLaneStepParams(
+    ENDLESS_PROFILE,
+    NPC_HALF_WIDTH,
+    NPC_HALF_LENGTH,
+  );
+  private readonly contact: ObbContactResult = { hit: false, nx: 0, nz: 0, depth: 0 };
+  private readonly randRng = (): number => this.rand();
 
   private readonly trafficStaticMat: THREE.MeshStandardMaterial;
   private readonly trafficHeadMat: THREE.MeshStandardMaterial;
@@ -2026,22 +2096,27 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const span = TRAFFIC_SPAN;
     this.npcContacts = 0;
     this.npcLaneChanges = 0;
+    this.npcRecoveries = 0;
+    this.npcRecycles = 0;
+    this.recycleDeferred = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
       const slot = (i >> 1) % LANES.length;
-      const lane = LANES[slot] * dir;
       car.dir = dir;
-      car.laneSlot = slot;
-      car.lane = lane;
-      car.laneTarget = lane;
-      car.laneCooldown = 0.8 + this.rand() * 4.5;
+      resetLaneAt(car.laneState, ENDLESS_PROFILE, dir, slot, 0);
+      car.laneState.laneCooldown = 0.8 + this.rand() * 4.5;
       car.s =
         this.playerS - TRAFFIC_BEHIND + (i / this.cars.length) * span + (this.rand() - 0.5) * 10;
       car.cruise = dir > 0 ? lerp(28, 39, this.rand()) : lerp(26, 37, this.rand());
       car.speed = car.cruise;
       car.bump = 0;
       car.stun = 0;
+      car.recycleWait = false;
+      car.laneChanges = 0;
+      car.recoveries = 0;
+      car.respawns = 0;
+      car.wobblePhase = (i % 11) * 0.57;
       car.brakeLit = false;
       car.far = false;
       car.detailed = false;
@@ -2071,9 +2146,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const n = this.cars.length;
     if (n === 0) return;
     for (const car of this.cars) {
+      const st = car.laneState;
+      const targetCenter = laneCenterOf(ENDLESS_PROFILE, st.targetLane, car.dir);
       if (
-        Math.abs(car.lane - this.playerLat) <= 2.6 ||
-        Math.abs(car.laneTarget - this.playerLat) <= 2.6
+        Math.abs(st.lateral - this.playerLat) <= 2.6 ||
+        Math.abs(targetCenter - this.playerLat) <= 2.6
       ) {
         const ahead = (car.s - this.playerS) * car.dir;
         if (ahead > -TRAFFIC_CLEAR_BEHIND && ahead < TRAFFIC_CLEAR_AHEAD) {
@@ -2128,17 +2205,26 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         tailMat: null,
         wheels,
         s: 0,
-        lane: 0,
-        laneSlot: 0,
-        laneTarget: 0,
-        laneCooldown: 0,
+        laneState: initLaneState(ENDLESS_PROFILE, 1, 0, 0),
         dir: 1,
         cruise: 30,
         speed: 30,
         wheelSpin: 0,
         wheelRadius: 0.32,
+        wobblePhase: 0,
+        fx: 0,
+        fz: 1,
+        rx: 1,
+        rz: 0,
+        tangentYaw: 0,
+        pathYaw: 0,
+        yaw: 0,
         bump: 0,
         stun: 0,
+        recycleWait: false,
+        laneChanges: 0,
+        recoveries: 0,
+        respawns: 0,
         collider: {
           x: 0,
           y: 0,
@@ -2282,38 +2368,55 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       pfx = 0;
       pfz = 1;
     }
+    const playerS = this.playerS;
+    const playerLat = this.playerLat;
+    const profile = ENDLESS_PROFILE;
+    const blockers = this.blockerList;
+    const params = this.stepParams;
+
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      let target = car.cruise;
+      const st = car.laneState;
 
-      /* Player ahead in the same lane: lift off and keep a safe gap. */
-      const relPlayer = (this.playerS - car.s) * car.dir;
-      const playerBehind = -relPlayer;
-      const playerInLane = Math.abs(this.playerLat - car.lane) < 2.6;
+      /* Advance along the highway, then recycle outside the window through
+         an occupancy-safe slot (deferring when every lane is occupied). */
+      if (!Number.isFinite(car.speed) || car.speed < 0) car.speed = 0;
+      car.s += car.speed * step * car.dir;
+
+      if (car.s - playerS > TRAFFIC_AHEAD) {
+        this.tryRecycleCar(car, car.s - TRAFFIC_SPAN, 1, playerS);
+      } else if (car.s - playerS < -TRAFFIC_BEHIND) {
+        this.tryRecycleCar(car, car.s + TRAFFIC_SPAN, -1, playerS);
+      }
+
+      /* ---------------- player gap / lane blockers ---------------- */
+      let target = car.cruise;
+      const relPlayer = (playerS - car.s) * car.dir;
+      const playerInLane = Math.abs(playerLat - st.lateral) < 2.6;
       /* Faster player closing from behind: signal out of the way instead of
          becoming a moving wall the player has to ram. */
-      const yieldToPlayer =
-        playerBehind > 0 && playerBehind < 46 && playerInLane;
+      const yieldToPlayer = relPlayer < 0 && -relPlayer < 46 && playerInLane;
 
-      if (
-        relPlayer > 0 &&
-        relPlayer < TRAFFIC_PLAYER_LOOK &&
-        playerInLane
-      ) {
+      if (relPlayer > 0 && relPlayer < TRAFFIC_PLAYER_LOOK && playerInLane) {
         const gap = relPlayer - TRAFFIC_PLAYER_GAP;
-        const allow =
-          gap > 0 ? Math.sqrt(2 * TRAFFIC_PLAN_DECEL * gap) : 0;
+        const allow = gap > 0 ? Math.sqrt(2 * TRAFFIC_PLAN_DECEL * gap) : 0;
         if (allow < target) target = allow;
       }
 
-      /* Car ahead in the same lane and direction. */
+      blockers.reset();
+      const playerSpeedAlong = pvx * car.fx + pvz * car.fz;
+      blockers.add(relPlayer, playerLat, playerSpeedAlong, 1.0);
       for (let j = 0; j < this.cars.length; j++) {
         if (j === i) continue;
         const other = this.cars[j];
-        if (other.dir !== car.dir) continue;
-        if (Math.abs(other.lane - car.lane) > 2.3) continue;
         const ahead = (other.s - car.s) * car.dir;
+        if (Math.abs(ahead) > 200) continue;
+        const speedAlong = other.dir === car.dir ? other.speed : -other.speed;
+        blockers.add(ahead, other.laneState.lateral, speedAlong, NPC_HALF_WIDTH);
+        /* Car ahead in the same lane and direction: follow at a safe gap. */
+        if (other.dir !== car.dir) continue;
         if (ahead <= 0 || ahead > TRAFFIC_FOLLOW) continue;
+        if (Math.abs(other.laneState.lateral - st.lateral) > 2.3) continue;
         const gap = ahead - TRAFFIC_GAP;
         const follow =
           gap > 0
@@ -2346,108 +2449,55 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       }
       if (!Number.isFinite(car.speed) || car.speed < 0) car.speed = 0;
 
-      car.s += car.speed * step * car.dir;
-
-      /* Recycle outside the visible window. */
-      if (car.s - this.playerS > TRAFFIC_AHEAD) {
-        car.s -= TRAFFIC_SPAN;
-        car.speed = car.cruise;
-      } else if (car.s - this.playerS < -TRAFFIC_BEHIND) {
-        car.s += TRAFFIC_SPAN;
-        car.speed = car.cruise;
+      /* Shared lane discipline: in-lane cruise offset, overtaking signal and
+         clearance-swept lane change, or recovery to the nearest legal lane
+         centre after lateral contact. */
+      car.wobblePhase = (car.wobblePhase + step * 1.1) % (Math.PI * 2);
+      const beforePhase = st.phase;
+      params.profile = profile;
+      params.dt = step;
+      params.speed = car.speed;
+      params.ownHalfWidth = NPC_HALF_WIDTH;
+      params.ownHalfLength = NPC_HALF_LENGTH;
+      params.blockers = blockers.items;
+      params.rng = this.randRng;
+      params.aggression = 0.55;
+      params.allowLaneChange = !planted && car.bump <= 0;
+      params.cruiseOffset = computeCruiseOffset(profile, NPC_HALF_WIDTH, car.wobblePhase, 0);
+      params.forceChange = yieldToPlayer;
+      params.signalTime = LANE_CONSTANTS.signalTime;
+      params.blockedLaneMask = 0;
+      stepLane(st, params);
+      if (beforePhase !== 'signal' && st.phase === 'signal') {
+        car.laneChanges++;
+        this.npcLaneChanges++;
+      } else if (beforePhase === 'cruise' && st.phase === 'recover') {
+        car.recoveries++;
+        this.npcRecoveries++;
       }
-
-      /* Overtaking: if blocked ahead, signal into a clear adjacent lane when
-         one has a safe gap. Lane changes keep both directions reading as
-         populated two-way traffic and feed real merge scenarios to the
-         pairwise collision resolver below. */
-      if (car.bump <= 0 && car.stun <= 0) {
-        car.laneCooldown -= step;
-        if (car.laneCooldown <= 0) {
-          let blocked = false;
-          for (let j = 0; j < this.cars.length; j++) {
-            if (j === i) continue;
-            const other = this.cars[j];
-            if (other.dir !== car.dir) continue;
-            const ahead = (other.s - car.s) * car.dir;
-            if (ahead <= 0 || ahead > LANE_LOOK_AHEAD) continue;
-            if (Math.abs(other.lane - car.lane) > 2.3) continue;
-            if (ahead < 24 || other.speed < car.cruise - 1.2) {
-              blocked = true;
-              break;
-            }
-          }
-          if (blocked || yieldToPlayer) {
-            const first = ((car.index + ((this.rand() * 2) | 0)) & 1) === 0 ? -1 : 1;
-            let changed = false;
-            for (let k = 0; k < 2; k++) {
-              const slot = car.laneSlot + (k === 0 ? first : -first);
-              if (slot < 0 || slot >= LANES.length) continue;
-              const target = LANES[slot] * car.dir;
-              let clear = true;
-              if (
-                Math.abs(this.playerS - car.s) < LANE_PLAYER_CLEAR &&
-                Math.abs(this.playerLat - target) < 3.1
-              ) {
-                continue;
-              }
-              for (let j = 0; j < this.cars.length; j++) {
-                if (j === i) continue;
-                const other = this.cars[j];
-                if (other.dir !== car.dir) continue;
-                const ahead = (other.s - car.s) * car.dir;
-                if (ahead < -LANE_CLEAR_BEHIND || ahead > LANE_CLEAR_AHEAD) continue;
-                /* Cars directly alongside sit in the blind spot: the merge is
-                   allowed, and the hard collision resolver below turns it into
-                   a real sideswipe contact, brake and yield instead of a
-                   ghost pass-through. */
-                if (ahead >= -5.5 && ahead <= 5.5) continue;
-                if (Math.abs(other.lane - target) < 2.45) {
-                  clear = false;
-                  break;
-                }
-              }
-              if (!clear) continue;
-              car.laneSlot = slot;
-              car.laneTarget = target;
-              car.laneCooldown = 3 + this.rand() * 3.2;
-              this.npcLaneChanges++;
-              changed = true;
-              break;
-            }
-            if (!changed) car.laneCooldown = 0.85;
-          } else {
-            car.laneCooldown = 1.1 + this.rand() * 1.9;
-          }
-        }
-      }
-      const laneRate = LANE_CHANGE_RATE * step;
-      const laneDelta = car.laneTarget - car.lane;
-      if (Math.abs(laneDelta) <= laneRate) car.lane = car.laneTarget;
-      else car.lane += laneRate * Math.sign(laneDelta);
 
       this.placeCar(car);
 
+      /* ---------------- player contact (solid, directional) ---------------- */
       const dx = car.group.position.x - px;
       const dz = car.group.position.z - pz;
       const d2 = dx * dx + dz * dz;
       if (d2 < 100) {
         const pen = this.detectPlayerContact(car, px, pz, pfx, pfz);
         if (pen > 0) {
-          const smp = this.sampleAt(car.s, this.sampleOut);
-          const cfx = smp.tx * car.dir;
-          const cfz = smp.tz * car.dir;
-          const crx = cfz;
-          const crz = -cfx;
+          const cfx = car.fx;
+          const cfz = car.fz;
+          const crx = car.rx;
+          const crz = car.rz;
           const localF = this.hitNx * cfx + this.hitNz * cfz;
           const localR = this.hitNx * crx + this.hitNz * crz;
           const impact = Math.max(
             0,
-            -((pvx - cfx * car.speed) * this.hitNx +
-              (pvz - cfz * car.speed) * this.hitNz),
+            -((pvx - cfx * car.speed) * this.hitNx + (pvz - cfz * car.speed) * this.hitNz),
           );
           const shove = Math.min(0.8, pen * 0.55 + 0.04);
           if (Math.abs(localF) >= Math.abs(localR)) {
+            /* Longitudinal impulse along travel. */
             car.s -= car.dir * (localF >= 0 ? 1 : -1) * shove;
             if (localF < 0) {
               /* The player ran into this car's tail: shunt it forward. It
@@ -2466,26 +2516,30 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
               car.bump = Math.max(car.bump, 0.35);
             }
           } else {
-            car.lane = clamp(
-              car.lane - (localR >= 0 ? 1 : -1) * shove,
-              -ROAD_HALF + 1.1,
-              ROAD_HALF - 1.1,
+            /* Lateral contact: tangent-fixed R impulse into the car's own
+               side corridor, then smooth recovery to a legal lane centre. */
+            const wasRecovering = car.laneState.phase === 'recover';
+            applyLaneImpulse(
+              car.laneState,
+              profile,
+              NPC_HALF_WIDTH,
+              -car.dir * (localR >= 0 ? 1 : -1) * shove,
             );
-            car.laneTarget = car.lane;
+            if (!wasRecovering) {
+              car.recoveries++;
+              this.npcRecoveries++;
+            }
             if (car.stun <= 0) car.speed *= 0.82;
             car.stun = Math.max(car.stun, 0.35);
             car.bump = Math.max(car.bump, 0.25);
           }
           this.placeCar(car);
-        } else if (
-          d2 < TRAFFIC_BUMP_RADIUS * TRAFFIC_BUMP_RADIUS &&
-          car.speed > 6
-        ) {
+        } else if (d2 < TRAFFIC_BUMP_RADIUS * TRAFFIC_BUMP_RADIUS && car.speed > 6) {
           car.bump = TRAFFIC_BUMP_TIME;
         }
       }
 
-      const visible = Math.abs(car.s - this.playerS) < TRAFFIC_VISIBLE;
+      const visible = Math.abs(car.s - playerS) < TRAFFIC_VISIBLE;
       if (car.group.visible !== visible) car.group.visible = visible;
 
       const far = d2 > TRAFFIC_FAR_LOD * TRAFFIC_FAR_LOD;
@@ -2510,8 +2564,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         if (car.visual) car.visual.setBrakes(braking ? 1 : 0);
       }
 
-      car.wheelSpin =
-        (car.wheelSpin + (car.speed / car.wheelRadius) * step) % (Math.PI * 2);
+      car.wheelSpin = (car.wheelSpin + (car.speed / car.wheelRadius) * step) % (Math.PI * 2);
       if (!far) {
         if (car.visual) {
           for (let w = 0; w < car.visual.wheels.length; w++) {
@@ -2526,6 +2579,72 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
 
     this.resolveTrafficCollisions();
+  }
+
+  /**
+   * Occupancy-safe recycle across the endless window boundary. Tries the
+   * nominal wrapped slot plus a few shifted slots inside the visible span;
+   * picks a lane free of nearby traffic via `pickRecycleSlot` and defers
+   * (leaving the car where it is) when every candidate lane is occupied.
+   */
+  private tryRecycleCar(
+    car: EndlessCar,
+    baseS: number,
+    shiftDir: 1 | -1,
+    playerS: number,
+  ): boolean {
+    const extraSpan = RECYCLE_EXTRA[RECYCLE_EXTRA.length - 1];
+    const minS = playerS - TRAFFIC_BEHIND + 1;
+    const maxS = playerS + TRAFFIC_AHEAD - 1;
+    let base = baseS;
+    if (shiftDir > 0) {
+      base = clamp(base, minS, Math.max(minS, maxS - extraSpan));
+    } else {
+      base = clamp(base, Math.min(maxS, minS + extraSpan), maxS);
+    }
+    const blockers = this.blockerList;
+    for (let k = 0; k < RECYCLE_EXTRA.length; k++) {
+      const cand = base + shiftDir * RECYCLE_EXTRA[k];
+      if (cand < minS || cand > maxS) continue;
+      blockers.reset();
+      for (let j = 0; j < this.cars.length; j++) {
+        const other = this.cars[j];
+        if (other === car) continue;
+        const ahead = (other.s - cand) * car.dir;
+        if (Math.abs(ahead) > 80) continue;
+        blockers.add(
+          ahead,
+          other.laneState.lateral,
+          other.dir === car.dir ? other.speed : -other.speed,
+          NPC_HALF_WIDTH,
+        );
+      }
+      const pick = pickRecycleSlot(
+        ENDLESS_PROFILE,
+        car.dir,
+        NPC_HALF_WIDTH,
+        blockers.items,
+        car.laneState.lane,
+        NPC_HALF_LENGTH,
+        RECYCLE_MARGIN,
+      );
+      if (!pick.clear) continue;
+      car.s = cand;
+      resetLaneAt(car.laneState, ENDLESS_PROFILE, car.dir, pick.lane, 0);
+      car.laneState.laneCooldown = 0.8 + this.rand() * 1.5;
+      car.speed = car.cruise;
+      car.stun = 0;
+      car.bump = 0;
+      car.recycleWait = false;
+      car.respawns++;
+      this.npcRecycles++;
+      return true;
+    }
+    if (!car.recycleWait) {
+      car.recycleWait = true;
+      this.recycleDeferred++;
+    }
+    return false;
   }
 
   /**
@@ -2594,89 +2713,165 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   /**
-   * Hard NPC-NPC separation on the endless road. Same-direction cars are
-   * separated along the centreline, with the rear car yielding and matching
-   * the leader's speed. Opposing directions occupy mirrored lanes, but a
-   * lane overlap is still pushed apart and braked rather than ignored.
-   * Allocation-free, run after the per-car update so the streamed world and
-   * colliders always agree with the visible car positions.
+   * Hard NPC-NPC separation on the endless road using real 2D oriented-box
+   * SAT contacts. Longitudinal contacts push along each car's arc length
+   * with the rear car yielding and matching the leader's speed; side contacts
+   * become clamped lateral impulses that enter lane recovery. Running the
+   * resolver after the per-car update keeps the streamed world and colliders
+   * in agreement with visible car positions. Allocation-free.
    */
   private resolveTrafficCollisions(): void {
-    const n = this.cars.length;
+    const cars = this.cars;
+    const n = cars.length;
     if (n < 2) return;
-    const halfF = NPC_CONTACT_LENGTH * 0.5;
-    const halfW = NPC_CONTACT_WIDTH * 0.5;
+    const reach = NPC_HALF_LENGTH * 2 + 1.2;
+    const reachSq = reach * reach;
+    const contact = this.contact;
     for (let iter = 0; iter < NPC_RESOLVE_ITERATIONS; iter++) {
       let moved = false;
       for (let i = 0; i < n; i++) {
-        const a = this.cars[i];
+        const a = cars[i];
         if (!a.group.visible) continue;
+        const ax = a.group.position.x;
+        const az = a.group.position.z;
         for (let j = i + 1; j < n; j++) {
-          const b = this.cars[j];
+          const b = cars[j];
           if (!b.group.visible) continue;
-          const laneGap = Math.abs(b.lane - a.lane);
-          if (laneGap >= halfW * 2) continue;
-          const ds = (b.s - a.s) * a.dir;
-          if (Math.abs(ds) >= halfF * 2) continue;
-          if (a.dir === b.dir) {
-            const overlap = halfF * 2 - Math.abs(ds);
-            const ahead = ds > 0 ? b : a;
-            const behind = ds > 0 ? a : b;
-            /* Separate with a small margin: landing exactly on the contact
-               boundary would still read as an overlap on the next frame. */
-            const sep = overlap + 0.05;
-            behind.s -= behind.dir * sep * 0.55;
-            ahead.s += ahead.dir * sep * 0.45;
-            if (behind.speed > ahead.speed) behind.speed = ahead.speed;
-            behind.stun = Math.max(behind.stun, 0.9);
-            ahead.stun = Math.max(ahead.stun, 0.35);
-            behind.bump = Math.max(behind.bump, 0.45);
-            ahead.bump = Math.max(ahead.bump, 0.2);
-            this.npcContacts++;
-            moved = true;
+          const dx = b.group.position.x - ax;
+          const dz = b.group.position.z - az;
+          if (dx * dx + dz * dz > reachSq) continue;
+          const hit = satObbContactNumbers(
+            ax,
+            az,
+            a.yaw,
+            NPC_HALF_LENGTH,
+            NPC_HALF_WIDTH,
+            b.group.position.x,
+            b.group.position.z,
+            b.yaw,
+            NPC_HALF_LENGTH,
+            NPC_HALF_WIDTH,
+            NPC_CONTACT_MARGIN,
+            contact,
+          );
+          if (!hit) continue;
+
+          const halfDepth = (contact.depth + 0.03) * 0.5;
+          const nx = contact.nx;
+          const nz = contact.nz;
+          const nAlongA = nx * a.fx + nz * a.fz;
+          const nLatA = nx * a.rx + nz * a.rz;
+          const nAlongB = nx * b.fx + nz * b.fz;
+          const nLatB = nx * b.rx + nz * b.rz;
+          const longitudinal = Math.abs(nAlongA) >= Math.abs(nLatA) * 1.05;
+
+          if (longitudinal) {
+            a.s -= a.dir * nAlongA * halfDepth;
+            b.s += b.dir * nAlongB * halfDepth;
           } else {
-            /* Mirrored lanes should keep these apart; if a recycled car
-               lands across the centreline, separate on both axes and plant
-               both instead of phasing through. */
-            const side = b.lane >= a.lane ? 1 : -1;
-            const lanePush = Math.max(0.05, (halfW * 2 - laneGap) * 0.55);
-            a.lane = clamp(a.lane - side * lanePush, -ROAD_HALF + 1.1, ROAD_HALF - 1.1);
-            b.lane = clamp(b.lane + side * lanePush, -ROAD_HALF + 1.1, ROAD_HALF - 1.1);
-            a.laneTarget = a.lane;
-            b.laneTarget = b.lane;
-            const alongOverlap = halfF * 2 - Math.abs(ds);
-            if (alongOverlap > 0) {
-              const sgn = ds >= 0 ? -1 : 1;
-              a.s += sgn * a.dir * alongOverlap * 0.5;
-              b.s += sgn * b.dir * alongOverlap * 0.5;
+            const desiredA = -a.dir * nLatA * halfDepth;
+            const beforeA = a.laneState.lateral;
+            const wasRecoverA = a.laneState.phase === 'recover';
+            applyLaneImpulse(a.laneState, ENDLESS_PROFILE, NPC_HALF_WIDTH, desiredA);
+            if (!wasRecoverA) {
+              a.recoveries++;
+              this.npcRecoveries++;
             }
-            a.speed = Math.min(a.speed, 4);
-            b.speed = Math.min(b.speed, 4);
+            const residA = Math.abs(desiredA) - Math.abs(a.laneState.lateral - beforeA);
+
+            const desiredB = b.dir * nLatB * halfDepth;
+            const beforeB = b.laneState.lateral;
+            const wasRecoverB = b.laneState.phase === 'recover';
+            applyLaneImpulse(b.laneState, ENDLESS_PROFILE, NPC_HALF_WIDTH, desiredB);
+            if (!wasRecoverB) {
+              b.recoveries++;
+              this.npcRecoveries++;
+            }
+            const residB = Math.abs(desiredB) - Math.abs(b.laneState.lateral - beforeB);
+
+            /* Also apply the longitudinal projection; if a side clamp ate
+               part of the lateral push, add the residual along travel so the
+               pair always separates. */
+            a.s -= a.dir * nAlongA * halfDepth;
+            b.s += b.dir * nAlongB * halfDepth;
+            const resid = Math.max(residA, residB);
+            if (resid > 1e-3) {
+              const dirSign = nAlongA >= 0 ? 1 : -1;
+              a.s -= a.dir * dirSign * resid * 0.5;
+              b.s += b.dir * dirSign * resid * 0.5;
+            }
+          }
+
+          const sameDir = a.dir === b.dir;
+          if (sameDir && longitudinal) {
+            /* Rear car yields: match the leader's speed and plant briefly. */
+            const af = dx * a.fx + dz * a.fz;
+            const rear = af >= 0 ? a : b;
+            const front = af >= 0 ? b : a;
+            if (rear.speed > front.speed) rear.speed = front.speed;
+            rear.stun = Math.max(rear.stun, 0.9);
+            front.stun = Math.max(front.stun, 0.35);
+            rear.bump = Math.max(rear.bump, 0.45);
+            front.bump = Math.max(front.bump, 0.2);
+          } else if (sameDir) {
+            /* Side contact: scrub speed; both lane states already entered
+               recovery toward their legal lane centres. */
+            a.speed *= 0.86;
+            b.speed *= 0.86;
+            a.stun = Math.max(a.stun, 0.4);
+            b.stun = Math.max(b.stun, 0.4);
+            a.bump = Math.max(a.bump, 0.3);
+            b.bump = Math.max(b.bump, 0.3);
+          } else {
+            /* Mirrored lanes should keep opposing cars apart; if contact
+               still happens, separate on both axes and plant both. */
+            a.speed = Math.min(a.speed, 4.5);
+            b.speed = Math.min(b.speed, 4.5);
             a.stun = Math.max(a.stun, 0.85);
             b.stun = Math.max(b.stun, 0.85);
             a.bump = Math.max(a.bump, 0.5);
             b.bump = Math.max(b.bump, 0.5);
-            this.npcContacts++;
-            moved = true;
           }
+          this.npcContacts++;
+          moved = true;
         }
       }
       if (!moved) break;
       for (let i = 0; i < n; i++) {
-        const car = this.cars[i];
+        const car = cars[i];
         if (car.group.visible) this.placeCar(car);
       }
     }
   }
 
   private placeCar(car: EndlessCar): void {
+    const st = car.laneState;
+    if (!Number.isFinite(car.s)) car.s = 0;
+    if (!Number.isFinite(st.lateral)) st.lateral = 0;
+    st.lateral = clampLateralToSide(ENDLESS_PROFILE, car.dir, st.lateral, NPC_HALF_WIDTH);
+    if (!Number.isFinite(st.lateralVel)) st.lateralVel = 0;
+
     const smp = this.sampleAt(car.s, this.sampleOut);
     const lift = bridgeLift(car.s);
-    const x = smp.x + smp.rx * car.lane;
-    const z = smp.z + smp.rz * car.lane;
+    const x = smp.x + smp.rx * st.lateral;
+    const z = smp.z + smp.rz * st.lateral;
     const y = smp.y + lift + ROAD_LIFT;
     car.group.position.set(x, y, z);
-    const yaw = Math.atan2(smp.tx * car.dir, smp.tz * car.dir);
+
+    /* Travel frame: forward = dir * tangent, right = (fz, -fx). */
+    const fx = smp.tx * car.dir;
+    const fz = smp.tz * car.dir;
+    car.fx = fx;
+    car.fz = fz;
+    car.rx = fz;
+    car.rz = -fx;
+    car.tangentYaw = Math.atan2(fx, fz);
+    /* Yaw follows the actual path: lateral velocity tilts the nose into the
+       lane change/recovery so the car never crabs sideways. */
+    const yaw = travelPathYaw(car.tangentYaw, st, car.speed);
+    car.pathYaw = yaw;
+    car.yaw = yaw;
+
     const aheadS = car.s + car.dir * 1.5;
     const behindS = car.s - car.dir * 1.5;
     const ahead = this.sampleAt(aheadS, this.neighborAhead);
@@ -2685,13 +2880,14 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const behindY = behind.y + bridgeLift(behindS);
     const pitch = clamp(Math.atan2(behindY - aheadY, 3) * 0.65, -0.2, 0.2);
     car.group.rotation.set(pitch, yaw, 0, 'YXZ');
+
     const col = car.collider;
     col.x = x;
     col.y = y;
     col.z = z;
     col.yaw = yaw;
-    col.vx = smp.tx * car.dir * car.speed;
-    col.vz = smp.tz * car.dir * car.speed;
+    col.vx = fx * car.speed;
+    col.vz = fz * car.speed;
   }
 
   // --------------------------------------------------------------- colliders
@@ -2760,29 +2956,41 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   /**
-   * QA-only: stage a deterministic two-car scenario on the endless highway.
+   * QA-only: stage a deterministic scenario on the endless highway.
    *  'lane'    — slower leader ahead in the middle lane with a clear adjacent
    *              lane; the follower must signal and move over.
-   *  'contact' — two same-direction cars overlapping tail-to-tail with lane
-   *              changes suppressed; the resolver must separate them.
-   * Returns the chosen arc length, or null if no pair/clear stretch exists.
+   *  'contact' — two same-direction cars overlapping tail-to-tail; the SAT
+   *              resolver must separate them without leaving an overlap.
+   *  'recover' — a middle-lane car shoved laterally off-centre; the shared
+   *              lane controller must recover it to the legal lane centre.
+   *  'recycle' — the recycled car wraps from just past the ahead boundary
+   *              onto an entry spot whose lanes 0/1 are occupied; recycle
+   *              must pick the free lane 2 (never a spot inside traffic).
+   *  'blind'   — slower leader ahead while both adjacent lanes hold cars
+   *              alongside inside the blind spot; the follower must NOT
+   *              signal or commit into either occupied lane.
+   * Returns the staged arc length / target lane, or null if unavailable.
    */
-  stageNpcScenario(mode: 'lane' | 'contact'): { s: number; lane: number } | null {
+  stageNpcScenario(
+    mode: 'lane' | 'contact' | 'recover' | 'recycle' | 'blind',
+  ): EndlessNpcStageResult | null {
     const forward: EndlessCar[] = [];
     for (const car of this.cars) if (car.dir === 1) forward.push(car);
     if (forward.length < 2) return null;
+    if (mode === 'recycle') return this.stageRecycleScenario(forward);
+    if (mode === 'blind') return this.stageBlindScenario(forward);
     const follower = forward[0];
     const leader = forward[1];
     const lo = this.playerS + 90;
     const hi = this.playerS + 720;
-    const lane = LANES[1];
     const slot = 1;
+    const lane = LANES[slot];
     let chosen = NaN;
     for (let s = lo; s <= hi; s += 8) {
       let ok = true;
       if (mode === 'lane') {
         /* At least one adjacent lane must be clear around the follower so
-           the overtaking signal has somewhere to go. */
+           the overtaking signal has a safe place to move. */
         let targetClear = false;
         for (let k = 0; k < 2 && !targetClear; k++) {
           const target = LANES[k === 0 ? 0 : 2];
@@ -2790,8 +2998,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           for (const other of this.cars) {
             if (other === follower || other === leader || other.dir !== 1) continue;
             const rel = other.s - s;
-            if (rel < -12 || rel > 24) continue;
-            if (Math.abs(other.lane - target) < 2.45) {
+            if (rel < -34 || rel > 30) continue;
+            if (Math.abs(other.laneState.lateral - target) < 2.6) {
               clear = false;
               break;
             }
@@ -2803,10 +3011,10 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       if (ok) {
         /* Keep the pair clear of other cars in the middle lane. */
         for (const other of this.cars) {
-          if (other === follower || other === leader || other.dir !== 1) continue;
-          if (Math.abs(other.lane - lane) > 2.3) continue;
+          if (other === follower || other === leader) continue;
+          if (Math.abs(other.laneState.lateral - lane) > 2.3) continue;
           const rel = other.s - s;
-          if (rel > -14 && rel < (mode === 'lane' ? 20 : 24)) {
+          if (rel > -14 && rel < 24) {
             ok = false;
             break;
           }
@@ -2819,62 +3027,255 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
     if (!Number.isFinite(chosen)) return null;
 
-    follower.laneSlot = slot;
-    follower.lane = lane;
-    follower.laneTarget = lane;
+    follower.dir = 1;
+    resetLaneAt(follower.laneState, ENDLESS_PROFILE, 1, slot, 0);
     follower.s = chosen;
+    follower.cruise = Math.max(follower.cruise, 18);
     follower.speed = Math.max(18, follower.cruise);
     follower.stun = 0;
     follower.bump = 0;
-    leader.laneSlot = slot;
-    leader.lane = lane;
-    leader.laneTarget = lane;
-    leader.s = chosen + (mode === 'lane' ? 30 : 3);
-    leader.speed =
-      mode === 'lane'
-        ? Math.min(leader.cruise * 0.55, follower.speed - 6)
-        : Math.max(8, follower.speed - 8);
-    leader.stun = 0;
-    leader.bump = 0;
-    follower.laneCooldown = mode === 'lane' ? 0 : 8;
-    leader.laneCooldown = 8;
+    follower.recycleWait = false;
+    follower.laneState.laneCooldown = mode === 'lane' ? 0 : 8;
+
+    if (mode === 'lane' || mode === 'contact') {
+      leader.dir = 1;
+      resetLaneAt(leader.laneState, ENDLESS_PROFILE, 1, slot, 0);
+      leader.s = chosen + (mode === 'lane' ? 30 : 3);
+      leader.speed =
+        mode === 'lane'
+          ? Math.max(6, Math.min(leader.cruise * 0.55, follower.speed - 6))
+          : Math.max(8, follower.speed - 8);
+      leader.stun = 0;
+      leader.bump = 0;
+      leader.recycleWait = false;
+      leader.laneState.laneCooldown = 8;
+      this.placeCar(leader);
+    }
+    if (mode === 'recover') {
+      /* Shove the middle-lane car laterally toward the outer lane, then let
+         the lane controller bring it back to the lane-1 centre. */
+      applyLaneImpulse(follower.laneState, ENDLESS_PROFILE, NPC_HALF_WIDTH, 0.95);
+      follower.recoveries++;
+      this.npcRecoveries++;
+    }
     this.placeCar(follower);
-    this.placeCar(leader);
-    return { s: chosen, lane };
+    return {
+      mode,
+      s: chosen,
+      lane: slot,
+      dir: 1,
+      index: follower.index,
+      partnerIndex: mode === 'contact' ? leader.index : mode === 'lane' ? leader.index : -1,
+      beforeLateral: lane,
+      laneCenter: lane,
+    };
   }
 
-  /** QA/debug readback of the live fleet (positions, headings, stun state). */
-  mapTrafficState(): Array<{
-    x: number;
-    z: number;
-    yaw: number;
-    speed: number;
-    stun: number;
-    s?: number;
-    lane?: number;
-    dir?: number;
-  }> {
-    const out: Array<{
-      x: number;
-      z: number;
-      yaw: number;
-      speed: number;
-      stun: number;
-      s: number;
-      lane: number;
-      dir: number;
-    }> = [];
+  /**
+   * Stage a blind-spot refusal: the follower sits in lane 1 with a barely
+   * slower leader 30 m ahead, while two same-speed cars travel alongside in
+   * lanes 2 and 0 inside the blind spot. Neither adjacent lane is safe, so
+   * the lane controller must hold its lane and never signal/commit.
+   */
+  private stageBlindScenario(forward: EndlessCar[]): EndlessNpcStageResult | null {
+    if (forward.length < 4) return null;
+    const follower = forward[0];
+    const leader = forward[1];
+    const blockA = forward[2];
+    const blockB = forward[3];
+    const lo = this.playerS + 90;
+    const hi = this.playerS + 720;
+    const slot = 1;
+    const lane = LANES[slot];
+    let chosen = NaN;
+    for (let s = lo; s <= hi; s += 8) {
+      let ok = true;
+      for (const other of this.cars) {
+        if (other === follower || other === leader || other === blockA || other === blockB) {
+          continue;
+        }
+        if (other.dir === 1 && other.s > s - 30 && other.s < s + 42) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        chosen = s;
+        break;
+      }
+    }
+    if (!Number.isFinite(chosen)) return null;
+    const speed = Math.max(22, follower.cruise);
+
+    follower.dir = 1;
+    resetLaneAt(follower.laneState, ENDLESS_PROFILE, 1, slot, 0);
+    follower.s = chosen;
+    follower.cruise = speed;
+    follower.speed = speed;
+    follower.stun = 0;
+    follower.bump = 0;
+    follower.recycleWait = false;
+    follower.laneState.laneCooldown = 0;
+
+    leader.dir = 1;
+    resetLaneAt(leader.laneState, ENDLESS_PROFILE, 1, slot, 0);
+    leader.s = chosen + 30;
+    leader.cruise = speed - 0.6;
+    leader.speed = speed - 0.6;
+    leader.stun = 0;
+    leader.bump = 0;
+    leader.recycleWait = false;
+    leader.laneState.laneCooldown = 8;
+    this.placeCar(leader);
+
+    const blockers: Array<[EndlessCar, number, number]> = [
+      [blockA, 2, 2],
+      [blockB, 0, -2],
+    ];
+    for (let k = 0; k < blockers.length; k++) {
+      const car = blockers[k][0];
+      const laneSlot = blockers[k][1];
+      car.dir = 1;
+      resetLaneAt(car.laneState, ENDLESS_PROFILE, 1, laneSlot, 0);
+      car.s = chosen + blockers[k][2];
+      car.cruise = speed;
+      car.speed = speed;
+      car.stun = 0;
+      car.bump = 0;
+      car.recycleWait = false;
+      car.laneState.laneCooldown = 8;
+      this.placeCar(car);
+    }
+    this.placeCar(follower);
+    return {
+      mode: 'blind',
+      s: chosen,
+      lane: slot,
+      dir: 1,
+      index: follower.index,
+      partnerIndex: leader.index,
+      beforeLateral: lane,
+      laneCenter: lane,
+    };
+  }
+
+  /**
+   * Stage an occupancy-safe recycle: two same-direction cars occupy lanes 0
+   * and 1 around a clear entry point, while the recycled car sits just past
+   * the ahead boundary in lane 0 so the next update wraps it onto that point
+   * and `pickRecycleSlot` must choose the free lane 2.
+   */
+  private stageRecycleScenario(forward: EndlessCar[]): EndlessNpcStageResult | null {
+    if (forward.length < 3) return null;
+    const car = forward[0];
+    const blockA = forward[1];
+    const blockB = forward[2];
+    const lo = this.playerS - TRAFFIC_BEHIND + 120;
+    const hi = this.playerS + TRAFFIC_AHEAD - 280;
+    let base = NaN;
+    for (let s = lo; s <= hi; s += 8) {
+      let ok = true;
+      for (const other of this.cars) {
+        if (other === car || other === blockA || other === blockB) continue;
+        if (Math.abs(other.s - s) < 30) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        base = s;
+        break;
+      }
+    }
+    if (!Number.isFinite(base)) return null;
+
+    blockA.dir = 1;
+    resetLaneAt(blockA.laneState, ENDLESS_PROFILE, 1, 0, 0);
+    blockA.s = base + 4;
+    blockA.cruise = Math.max(blockA.cruise, 24);
+    blockA.speed = blockA.cruise;
+    blockA.stun = 0;
+    blockA.bump = 0;
+    blockA.recycleWait = false;
+    blockA.laneState.laneCooldown = 8;
+    this.placeCar(blockA);
+
+    blockB.dir = 1;
+    resetLaneAt(blockB.laneState, ENDLESS_PROFILE, 1, 1, 0);
+    blockB.s = base - 2;
+    blockB.cruise = Math.max(blockB.cruise, 24);
+    blockB.speed = blockB.cruise;
+    blockB.stun = 0;
+    blockB.bump = 0;
+    blockB.recycleWait = false;
+    blockB.laneState.laneCooldown = 8;
+    this.placeCar(blockB);
+
+    car.dir = 1;
+    resetLaneAt(car.laneState, ENDLESS_PROFILE, 1, 0, 0);
+    car.cruise = Math.max(car.cruise, 24);
+    car.speed = car.cruise;
+    car.stun = 0;
+    car.bump = 0;
+    car.recycleWait = false;
+    car.laneState.laneCooldown = 8;
+    car.s = base + TRAFFIC_SPAN + 0.4;
+    this.placeCar(car);
+
+    return {
+      mode: 'recycle',
+      s: base,
+      lane: 2,
+      dir: 1,
+      index: car.index,
+      partnerIndex: blockA.index,
+      beforeLateral: LANES[0],
+      laneCenter: LANES[2],
+    };
+  }
+
+  /** QA/debug readback of the live fleet (position, lane state, path yaw). */
+  mapTrafficState(includeHidden = false): TrafficCarState[] {
+    const out: TrafficCarState[] = [];
     for (const car of this.cars) {
-      if (!car.group.visible) continue;
+      if (!includeHidden && !car.group.visible) continue;
+      const st = car.laneState;
+      const laneCenter = laneCenterOf(ENDLESS_PROFILE, st.lane, car.dir);
       out.push({
+        index: car.index,
         x: car.collider.x,
         z: car.collider.z,
         yaw: car.group.rotation.y,
         speed: car.speed,
         stun: car.stun,
+        spline: 'endless',
+        splineLength: 0,
+        splineClosed: false,
+        profileKind: 'highway',
         s: car.s,
-        lane: car.lane,
         dir: car.dir,
+        lane: st.lane,
+        targetLane: st.targetLane,
+        recoveryLane: st.recoveryLane,
+        phase: st.phase,
+        timer: st.timer,
+        lateral: st.lateral,
+        laneCenter,
+        laneOffset: st.lateral - laneCenter,
+        lateralVel: st.lateralVel,
+        safeMargin: Math.max(0.05, ENDLESS_PROFILE.laneWidth * 0.5 - NPC_HALF_WIDTH - 0.12),
+        laneWidth: ENDLESS_PROFILE.laneWidth,
+        lanesPerDir: ENDLESS_PROFILE.lanesPerDir,
+        tangentYaw: car.tangentYaw,
+        pathYaw: car.pathYaw,
+        yawError: wrapAngle(car.group.rotation.y - car.pathYaw),
+        cruise: car.cruise,
+        visible: car.group.visible,
+        parked: false,
+        respawnTimer: 0,
+        laneChanges: car.laneChanges,
+        recoveries: car.recoveries,
+        respawns: car.respawns,
       });
     }
     return out;
@@ -2916,8 +3317,28 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       for (let j = i + 1; j < this.cars.length; j++) {
         const b = this.cars[j];
         if (!b.group.visible) continue;
-        if (Math.abs(b.lane - a.lane) >= NPC_CONTACT_WIDTH) continue;
-        if (Math.abs((b.s - a.s) * a.dir) < NPC_CONTACT_LENGTH) overlaps++;
+        const dx = b.group.position.x - a.group.position.x;
+        const dz = b.group.position.z - a.group.position.z;
+        if (dx * dx + dz * dz > (NPC_HALF_LENGTH * 2 + 0.5) * (NPC_HALF_LENGTH * 2 + 0.5)) {
+          continue;
+        }
+        if (
+          satObbOverlapNumbers(
+            a.group.position.x,
+            a.group.position.z,
+            a.yaw,
+            NPC_HALF_LENGTH,
+            NPC_HALF_WIDTH,
+            b.group.position.x,
+            b.group.position.z,
+            b.yaw,
+            NPC_HALF_LENGTH,
+            NPC_HALF_WIDTH,
+            0,
+          )
+        ) {
+          overlaps++;
+        }
       }
     }
     return {
@@ -2936,6 +3357,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       visibleCars: visible,
       npcContacts: this.npcContacts,
       npcLaneChanges: this.npcLaneChanges,
+      npcRecoveries: this.npcRecoveries,
+      npcRecycles: this.npcRecycles,
+      recycleDeferred: this.recycleDeferred,
       overlaps,
       stunned,
       tileRebuilds: this.tilesRebuilt,

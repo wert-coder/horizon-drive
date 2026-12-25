@@ -281,8 +281,9 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       save rules — done, `docs/handoffs/W14.md`
 - [x] W15 Driver-eye POV, interiors, animated steering wheel, camera
       settings, mobile camera button — done, `docs/handoffs/W15.md`
-- [ ] W16 Lane discipline: static opposing-lane fix, shared lane state
-      machine, blind-spot lane changes, recovery, recycle occupancy, SAT
+- [x] W16 Lane discipline: static opposing-lane fix, shared lane state
+      machine, blind-spot lane changes, recovery, recycle occupancy, SAT —
+      done, `docs/handoffs/W16.md`
 - [ ] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
       matched colliders, capsule rails, visible boundary, swept solver,
       NPC/deer solidity, camera clearance
@@ -341,3 +342,28 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       circles/capsules/OBB + vertical span, early W17 slice)
 - [x] W15-06 `qa:pov` 106 checks + 65 shots, `qa:smoke`/`qa:visual` 4-mode
       updates, full local QA matrix, docs, deploy
+
+## Wave 16 — lane discipline (v0.6.0)
+
+- [x] W16-01 Shared lane contract: `LaneState`/`LANE_CONSTANTS`, tangent-fixed
+      right vector, `dir * (lane + 0.5) * laneWidth` centres,
+      `isLaneChangeSafe` (blind spot 6.24 m + speed-scaled front/behind +
+      swept corridor + `blockedLaneMask`), cubic `signal → change`, clear
+      abort, contact recovery, `pickRecycleSlot`, `travelPathYaw`; shared
+      `lane-ai.ts` pooled blocker list + cruise offset; SAT
+      `satObbContactNumbers`/`satObbOverlapNumbers`
+- [x] W16-02 Static traffic rewrite: 96 cars / 10 routes / profile lane
+      centres, static lane-obstacle probe (`props.queryNear`) + init
+      validation (1403 samples, 0 blocked), SAT collisions + recovery,
+      open-route end despawn + same-direction free-slot respawn with 60 m
+      player / 40 m spawn-window deferral, staged `'lane'|'contact'|
+      'recycle'|'routeEnd'` + `releaseStage()`
+- [x] W16-03 Endless traffic rewrite: 40 cars (20/20) on shared lane AI,
+      blind-spot-aware overtakes, impulse recovery, free-slot recycle,
+      SAT separation + SAT `overlaps`, staged `'lane'|'contact'|'recover'|
+      'recycle'|'blind'`, counters `npcContacts/npcLaneChanges/npcRecoveries/
+      npcRecycles/recycleDeferred`
+- [x] W16-04 `qa:lanes` 27 checks (static spawn/soak/seam wrap/staged lane +
+      contact/open-route recycle + route end/endless spawn + staged lane,
+      recover, recycle, contact, blind + natural soak; 38.8 s combined soak,
+      0 overlaps/console issues), full local QA matrix, docs, deploy

@@ -282,30 +282,214 @@ function projectObb(obb: ObbShape, ax: number, az: number): { min: number; max: 
   return { min: center - rF - rR, max: center + rF + rR };
 }
 
+export interface ObbContactResult {
+  hit: boolean;
+  /** Unit minimum-translation normal pointing from A toward B. */
+  nx: number;
+  nz: number;
+  /** Minimum translation depth (> 0 on contact, m). */
+  depth: number;
+}
+
+/**
+ * Allocation-free 2D SAT contact for two oriented boxes given numeric poses.
+ * Writes the minimum translation vector (A -> B normal + depth) into `out`.
+ */
+export function satObbContactNumbers(
+  ax: number,
+  az: number,
+  ayaw: number,
+  aHalfLength: number,
+  aHalfWidth: number,
+  bx: number,
+  bz: number,
+  byaw: number,
+  bHalfLength: number,
+  bHalfWidth: number,
+  margin: number,
+  out: ObbContactResult,
+): boolean {
+  const sinA = Math.sin(ayaw);
+  const cosA = Math.cos(ayaw);
+  const sinB = Math.sin(byaw);
+  const cosB = Math.cos(byaw);
+  // A forward/right axes and B forward/right axes.
+  const aFx = sinA;
+  const aFz = cosA;
+  const aRx = cosA;
+  const aRz = -sinA;
+  const bFx = sinB;
+  const bFz = cosB;
+  const bRx = cosB;
+  const bRz = -sinB;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const aL = aHalfLength + margin;
+  const aW = aHalfWidth + margin;
+  const bL = bHalfLength + margin;
+  const bW = bHalfWidth + margin;
+
+  let minOverlap = Infinity;
+  let bestNx = 0;
+  let bestNz = 0;
+
+  // Axis 1: A forward.
+  {
+    const proj = dx * aFx + dz * aFz;
+    const ra = aL;
+    const rb = Math.abs(bFx * aFx + bFz * aFz) * bL + Math.abs(bRx * aFx + bRz * aFz) * bW;
+    const overlap = ra + rb - Math.abs(proj);
+    if (overlap <= 0) {
+      out.hit = false;
+      out.nx = 0;
+      out.nz = 0;
+      out.depth = 0;
+      return false;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sgn = proj >= 0 ? 1 : -1;
+      bestNx = aFx * sgn;
+      bestNz = aFz * sgn;
+    }
+  }
+  // Axis 2: A right.
+  {
+    const proj = dx * aRx + dz * aRz;
+    const ra = aW;
+    const rb = Math.abs(bFx * aRx + bFz * aRz) * bL + Math.abs(bRx * aRx + bRz * aRz) * bW;
+    const overlap = ra + rb - Math.abs(proj);
+    if (overlap <= 0) {
+      out.hit = false;
+      out.nx = 0;
+      out.nz = 0;
+      out.depth = 0;
+      return false;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sgn = proj >= 0 ? 1 : -1;
+      bestNx = aRx * sgn;
+      bestNz = aRz * sgn;
+    }
+  }
+  // Axis 3: B forward.
+  {
+    const proj = dx * bFx + dz * bFz;
+    const ra = Math.abs(aFx * bFx + aFz * bFz) * aL + Math.abs(aRx * bFx + aRz * bFz) * aW;
+    const rb = bL;
+    const overlap = ra + rb - Math.abs(proj);
+    if (overlap <= 0) {
+      out.hit = false;
+      out.nx = 0;
+      out.nz = 0;
+      out.depth = 0;
+      return false;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sgn = proj >= 0 ? 1 : -1;
+      bestNx = bFx * sgn;
+      bestNz = bFz * sgn;
+    }
+  }
+  // Axis 4: B right.
+  {
+    const proj = dx * bRx + dz * bRz;
+    const ra = Math.abs(aFx * bRx + aFz * bRz) * aL + Math.abs(aRx * bRx + aRz * bRz) * aW;
+    const rb = bW;
+    const overlap = ra + rb - Math.abs(proj);
+    if (overlap <= 0) {
+      out.hit = false;
+      out.nx = 0;
+      out.nz = 0;
+      out.depth = 0;
+      return false;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sgn = proj >= 0 ? 1 : -1;
+      bestNx = bRx * sgn;
+      bestNz = bRz * sgn;
+    }
+  }
+
+  out.hit = true;
+  out.nx = bestNx;
+  out.nz = bestNz;
+  out.depth = minOverlap;
+  return true;
+}
+
+/** Allocation-free numeric 2D SAT overlap (see satObbContactNumbers). */
+export function satObbOverlapNumbers(
+  ax: number,
+  az: number,
+  ayaw: number,
+  aHalfLength: number,
+  aHalfWidth: number,
+  bx: number,
+  bz: number,
+  byaw: number,
+  bHalfLength: number,
+  bHalfWidth: number,
+  margin = 0,
+): boolean {
+  const sinA = Math.sin(ayaw);
+  const cosA = Math.cos(ayaw);
+  const sinB = Math.sin(byaw);
+  const cosB = Math.cos(byaw);
+  const aFx = sinA;
+  const aFz = cosA;
+  const aRx = cosA;
+  const aRz = -sinA;
+  const bFx = sinB;
+  const bFz = cosB;
+  const bRx = cosB;
+  const bRz = -sinB;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const aL = aHalfLength + margin;
+  const aW = aHalfWidth + margin;
+  const bL = bHalfLength + margin;
+  const bW = bHalfWidth + margin;
+
+  let proj = dx * aFx + dz * aFz;
+  let ra = aL;
+  let rb = Math.abs(bFx * aFx + bFz * aFz) * bL + Math.abs(bRx * aFx + bRz * aFz) * bW;
+  if (Math.abs(proj) >= ra + rb) return false;
+
+  proj = dx * aRx + dz * aRz;
+  ra = aW;
+  rb = Math.abs(bFx * aRx + bFz * aRz) * bL + Math.abs(bRx * aRx + bRz * aRz) * bW;
+  if (Math.abs(proj) >= ra + rb) return false;
+
+  proj = dx * bFx + dz * bFz;
+  ra = Math.abs(aFx * bFx + aFz * bFz) * aL + Math.abs(aRx * bFx + aRz * bFz) * aW;
+  rb = bL;
+  if (Math.abs(proj) >= ra + rb) return false;
+
+  proj = dx * bRx + dz * bRz;
+  ra = Math.abs(aFx * bRx + aFz * bRz) * aL + Math.abs(aRx * bRx + aRz * bRz) * aW;
+  rb = bW;
+  return Math.abs(proj) < ra + rb;
+}
+
 /** 2D SAT overlap test for two oriented boxes (optionally inflated by margin). */
 export function satObbOverlap(a: ObbShape, b: ObbShape, margin = 0): boolean {
-  const axA = obbAxes(a);
-  const axB = obbAxes(b);
-  const axes: ReadonlyArray<[number, number]> = [
-    [axA.fx, axA.fz],
-    [axA.rx, axA.rz],
-    [axB.fx, axB.fz],
-    [axB.rx, axB.rz],
-  ];
-  const dx = b.x - a.x;
-  const dz = b.z - a.z;
-  for (const [ax, az] of axes) {
-    const aCenter = a.x * ax + a.z * az;
-    const bCenter = b.x * ax + b.z * az;
-    const aF = Math.abs(axA.fx * ax + axA.fz * az) * (a.halfLength + margin);
-    const aR = Math.abs(axA.rx * ax + axA.rz * az) * (a.halfWidth + margin);
-    const bF = Math.abs(axB.fx * ax + axB.fz * az) * (b.halfLength + margin);
-    const bR = Math.abs(axB.rx * ax + axB.rz * az) * (b.halfWidth + margin);
-    if (Math.abs(bCenter - aCenter) >= aF + aR + bF + bR) return false;
-  }
-  void dx;
-  void dz;
-  return true;
+  return satObbOverlapNumbers(
+    a.x,
+    a.z,
+    a.yaw,
+    a.halfLength,
+    a.halfWidth,
+    b.x,
+    b.z,
+    b.yaw,
+    b.halfLength,
+    b.halfWidth,
+    margin,
+  );
 }
 
 export function satCircleObb(cx: number, cz: number, radius: number, obb: ObbShape): boolean {

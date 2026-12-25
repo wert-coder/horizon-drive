@@ -14,8 +14,8 @@ src/
     vehicle-specs.ts    roster specs, paints, camera/HUD/audio/model metadata
     damage-rules.ts     impact formula, stages, critical leak, damaged-only wear
     road-profile.ts     road profiles, lane centres, paint/barrier/bridge specs
-    lanes.ts            lane-state machine, clearances, recovery, recycle helpers
-    collision.ts        circle/capsule/OBB contacts, SAT overlap, circle sweep
+    lanes.ts            lane-state machine (LaneState/stepLane), blind-spot clearances, recovery, recycle helpers
+    collision.ts        circle/capsule/OBB contacts, allocation-free 2D SAT overlap/MTV, circle sweep
     circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
     race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
   core/
@@ -30,11 +30,12 @@ src/
   vehicle/
     car.ts              player vehicle physics + visuals + effects
     car-model.ts        keyed GLB loader, material tuning, paint/lights, cockpit nodes
-    traffic.ts          AI cars following road splines + dynamic colliders
+    traffic.ts          AI traffic on static splines: shared lane state, clearance, recovery, open-route lifecycle
+    lane-ai.ts          shared lane-AI glue for static + endless: pooled blockers, cruise offsets
   camera/chase.ts       chase/far/hood/driver rig, per-spec framing, solid-prop boom clearance
   game/
     sprint.ts           Horizon Sprint gates, timing, overlay, best time
-    endless.ts          infinite streamed highway, traffic, local map source
+    endless.ts          infinite streamed highway, 40-car lane-disciplined traffic, local map source
     sprint.css          Sprint overlay styles
   ui/
     hud.ts              speedo, minimap, clock, drift score, toasts
@@ -213,6 +214,75 @@ in `src/core/types.ts` are additive and optional.
   `collidersNear(x, z, radius)`; `snapshot()` adds `cameraMode`, `camera`
   (`CameraState`), `cockpit`, `driverShake`.
 
+## Lane discipline and traffic AI (W16)
+
+- **Frame + lane geometry**: travel frame `T` from the increasing-`s` spline
+  tangent, fixed right `R = (tz, -tx)`; a car's lateral position is
+  `centerline(s) + R * lateral` with `laneCenter = dir * (lane + 0.5) *
+  laneWidth` from `profileForRoad(spline.id, spline.width)` — highway 3
+  lanes/dir (`laneWidth 19/6`), other roads 1 lane/dir (mountain 2.8 m,
+  town 2.575 m, valley 2.55 m, connectors 2.3/2.55 m). Opposite directions
+  always sit on opposite sides (`min per-car side |lateral| > 0.45`).
+- **Shared state machine (`src/shared/lanes.ts`)**: every car owns a
+  `LaneState` (`dir, lane, targetLane, recoveryLane, lateral, lateralVel,
+  laneCooldown, phase, timer` + change trajectory). `stepLane` runs
+  `cruise → signal → change → cruise`, plus `recover`:
+  - `cruise`: lateral within `±safeMargin` (`laneWidth/2 - halfWidth - 0.12`,
+    min 0.45) around its lane centre; harmless in-lane wobble via
+    `computeCruiseOffset` (`safeMargin * 0.14`); drift beyond
+    `safeMargin + 0.42` or a contact impulse triggers recovery.
+  - `signal` (0.55 s indicator) → `change`: cubic smoothstep lateral move
+    over 1.2–1.8 s (speed-capped lateral speed `min(4.2, speed * 0.16)`);
+    lane index commits on arrival and cooldown is 4.5–9 s.
+  - `isLaneChangeSafe`: no car in the 6.24 m alongside blind spot
+    (`2 * halfLength + 2`) inside the swept lane corridor, target-lane
+    lateral clearance `halfWidth + otherHalfWidth + 0.55`, speed-scaled
+    front gap `max(18, 8 + 0.55·closing + 0.25·ownSpeed)`, behind gap
+    `max(11, 6 + 0.5·closingBehind + 0.15·ownSpeed)`; re-checked every step
+    of the change (clearance lost → abort back to the lane just left); lanes
+    flagged in `blockedLaneMask` by the static obstacle probe cannot be
+    chosen.
+  - `recover` (`applyLaneImpulse`/`enterLaneRecovery`): contact pushes clamp
+    inside the own-side corridor and steer smoothly to the nearest legal lane
+    centre; cars never freeze off-centre or switch to an invalid lane.
+  - Recycle: `pickRecycleSlot` chooses a lane free of nearby occupancy with
+    margin 8; `resetLaneAt` snaps to its centre.
+  - Yaw follows the actual travel path:
+    `pathYaw = tangentYaw + atan2(lateralVel * dir, max(|speed|, 1.5))`
+    (no crabbing); stationary cars (`|speed| < 0.5`) never strafe.
+- **Static traffic (`src/vehicle/traffic.ts`)**: 96 cars across 10 routes
+  (96 GLB), placed at profile lane centres; pooled `LaneBlockerList` built
+  each step from same-spline cars within ~90 m; a slower car ahead triggers
+  a signalled clearance-checked lane change, and a closing player forces a
+  yield attempt. Lane changes on the highway also probe the candidate lane
+  centre 5/16/29 m ahead against static props via an injected
+  `LaneObstacleProbe` (`props.queryNear` ignoring traffic colliders); init
+  validates every lane centre (`laneObstacleSamples` 1403,
+  `laneObstaclePoints` 0). `resolveCollisions` uses allocation-free 2D OBB
+  SAT (`satObbContactNumbers`, 4 iterations, 6 cm margin) and drops pushed
+  cars into recovery. Open routes (`connector-*`) despawn at the travel end
+  into a hidden parked state, then re-enter at the route start in the same
+  direction only with the player ≥ 60 m away and no other car within 40 m of
+  the spawn (`pickRecycleSlot`, 8 m margin); otherwise they retry every
+  0.6 s (`deferred`). No open-route U-turns.
+- **Endless traffic (`src/game/endless.ts`)**: 40 cars (20 forward / 20
+  backward over a 1700 m span, ~35 visible) on the same 3-lane profile and
+  state machine; blind-spot-aware overtakes, impulse + recovery instead of
+  frozen off-centre lanes, free-slot recycle at the span edge
+  (`npcRecycles`, `recycleDeferred`), SAT separation and SAT `overlaps`
+  readback (`getState()` adds `npcContacts, npcLaneChanges, npcRecoveries,
+  npcRecycles, recycleDeferred, overlaps`).
+- **QA hooks**: `__HD__.trafficLaneState(includeHidden?)` /
+  `trafficCars(includeHidden?)` return full lane state (`lane, targetLane,
+  recoveryLane, phase, lateral, laneCenter, laneOffset, lateralVel,
+  tangentYaw, pathYaw, safeMargin, laneWidth, lanesPerDir, splineClosed,
+  parked, respawnTimer, laneChanges, recoveries, respawns, ...`);
+  `trafficStageScenario('lane'|'contact'|'recycle'|'routeEnd')` +
+  `trafficReleaseStage()`; `endlessStageNpcScenario('lane'|'contact'|
+  'recover'|'recycle'|'blind')`. `snapshot().traffic` / `.endless` expose
+  the counters. Steady-state per-frame lane AI is allocation-free
+  (`LaneBlockerList` pool + preallocated step params/scratch result).
+
 ## Conventions
 
 - Units: meters, seconds, kg-ish. The static island is 4000 × 4000, centered
@@ -273,7 +343,9 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
 - Sky: one dome shader for gradient, sun/moon, stars and clouds; no extra
   cloud mesh or per-frame allocations.
 - Props: InstancedMesh per variant; spatial hash for collision queries.
-- Traffic: 12 reusable collider objects, updated in place.
+- Traffic: 12 reusable collider objects, updated in place; pooled
+  `LaneBlockerList` entries, preallocated lane step params and one reusable
+  SAT result per update (no steady-state allocations).
 - Roads: ribbon meshes; nearest-road query uses a uniform grid over samples.
 - Shadows: one directional light, 1024² map over a 72 m box, texel-snapped
   to the player.
