@@ -1,4 +1,8 @@
-import type { GameSettings, MenuCallbacks } from '../core/types';
+import type {
+  GameOverSummary,
+  GameSettings,
+  MenuCallbacks,
+} from '../core/types';
 import {
   VEHICLES,
   VEHICLE_IDS,
@@ -24,10 +28,47 @@ import {
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, muted
  */
 
-type MenuView = 'title' | 'pause' | 'settings' | 'garage';
+type MenuView = 'title' | 'pause' | 'settings' | 'garage' | 'gameover';
 type RootView = 'title' | 'pause';
 
-const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage'];
+const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage', 'gameover'];
+
+const GAMEOVER_CAUSES: Readonly<Record<string, string>> = {
+  traffic: 'COLLISION WITH TRAFFIC',
+  vehicle: 'COLLISION WITH TRAFFIC',
+  building: 'COLLISION WITH A BUILDING',
+  rock: 'COLLISION WITH A ROCK',
+  tree: 'COLLISION WITH A TREE',
+  pole: 'COLLISION WITH A POLE',
+  guardrail: 'GUARDRAIL IMPACT',
+  rail: 'GUARDRAIL IMPACT',
+  wall: 'WALL IMPACT',
+  bench: 'COLLISION WITH STREET FURNITURE',
+  bale: 'COLLISION WITH A HAY BALE',
+  animal: 'ANIMAL STRIKE',
+  boundary: 'HIT THE WORLD BOUNDARY',
+  leak: 'CRITICAL ENGINE LEAK',
+  wear: 'ENGINE FAILURE',
+  damage: 'CHASSIS FAILURE',
+};
+
+function gameOverCauseLabel(cause: string): string {
+  const key = typeof cause === 'string' ? cause.toLowerCase() : '';
+  const known = GAMEOVER_CAUSES[key];
+  if (known) return known;
+  if (!key) return 'CHASSIS FAILURE';
+  return key.replace(/[_-]+/g, ' ').toUpperCase();
+}
+
+function formatRunTime(seconds: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
 
 /** Mirrors the defaults in `src/save/save.ts`. */
 const DEFAULTS: Readonly<GameSettings> = {
@@ -438,6 +479,58 @@ const MENU_HTML = `
         </div>
       </div>
     </section>
+
+    <section class="hd-view hd-gameover" data-view="gameover" aria-label="Game over">
+      <div class="hd-scrim hd-gameover-scrim" aria-hidden="true"></div>
+      <div class="hd-gameover-wrap">
+        <div class="hd-gameover-card">
+          <div class="hd-gameover-head">
+            <div class="hd-kicker"><span class="hd-kicker-line"></span>RUN TERMINATED</div>
+            <h2 class="hd-gameover-title">GAME OVER</h2>
+            <p class="hd-gameover-cause" data-go="cause">CHASSIS FAILURE</p>
+          </div>
+          <div class="hd-gameover-vehicle">
+            <span class="hd-gameover-vehicle-label">VEHICLE</span>
+            <span class="hd-gameover-vehicle-name" data-go="vehicle">HORIZON GT</span>
+          </div>
+          <div class="hd-gameover-stats">
+            <div class="hd-gameover-stat">
+              <span class="hd-gameover-stat-label">DISTANCE</span>
+              <span class="hd-gameover-stat-value" data-go="distance">0.00 KM</span>
+            </div>
+            <div class="hd-gameover-stat">
+              <span class="hd-gameover-stat-label">TOP SPEED</span>
+              <span class="hd-gameover-stat-value" data-go="topSpeed">0 KM/H</span>
+            </div>
+            <div class="hd-gameover-stat">
+              <span class="hd-gameover-stat-label">RUN TIME</span>
+              <span class="hd-gameover-stat-value" data-go="time">00:00</span>
+            </div>
+            <div class="hd-gameover-stat">
+              <span class="hd-gameover-stat-label">DRIFT SCORE</span>
+              <span class="hd-gameover-stat-value" data-go="drift">0</span>
+            </div>
+          </div>
+          <div class="hd-actions hd-actions-compact hd-gameover-actions">
+            <button type="button" class="hd-btn hd-btn-primary" data-action="gameover-restart">
+              <span class="hd-btn-body">
+                <span class="hd-btn-label">RESTART</span>
+                <span class="hd-btn-sub">FRESH CAR &middot; FULL INTEGRITY</span>
+              </span>
+              <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+            </button>
+            <button type="button" class="hd-btn" data-action="gameover-title">
+              <span class="hd-btn-body">
+                <span class="hd-btn-label">TITLE</span>
+                <span class="hd-btn-sub">RETURN TO THE MAIN MENU</span>
+              </span>
+              <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+            </button>
+          </div>
+          <div class="hd-gameover-foot">RESTART STARTS A FRESH RUN WITH FULL HEALTH</div>
+        </div>
+      </div>
+    </section>
   </div>
 `;
 
@@ -506,6 +599,12 @@ export class Menus {
   private readonly garageMeta: HTMLElement;
   private readonly garageDesc: HTMLElement;
   private readonly garageNote: HTMLElement;
+  private readonly goCauseEl: HTMLElement;
+  private readonly goVehicleEl: HTMLElement;
+  private readonly goDistanceEl: HTMLElement;
+  private readonly goTopSpeedEl: HTMLElement;
+  private readonly goTimeEl: HTMLElement;
+  private readonly goDriftEl: HTMLElement;
 
   private garageVehicle: VehicleId = 'gt';
   private garagePaint = specOf('gt').defaultPaint;
@@ -533,6 +632,7 @@ export class Menus {
       pause: this.must<HTMLElement>('[data-view="pause"]'),
       settings: this.must<HTMLElement>('[data-view="settings"]'),
       garage: this.must<HTMLElement>('[data-view="garage"]'),
+      gameover: this.must<HTMLElement>('[data-view="gameover"]'),
     };
     // The active view itself receives focus when a menu opens: it is the
     // dialog surface, so Enter/Space on the title screen cannot accidentally
@@ -570,6 +670,12 @@ export class Menus {
     this.garageMeta = this.must<HTMLElement>('[data-garage="meta"]');
     this.garageDesc = this.must<HTMLElement>('[data-garage="desc"]');
     this.garageNote = this.must<HTMLElement>('[data-garage="note"]');
+    this.goCauseEl = this.must<HTMLElement>('[data-go="cause"]');
+    this.goVehicleEl = this.must<HTMLElement>('[data-go="vehicle"]');
+    this.goDistanceEl = this.must<HTMLElement>('[data-go="distance"]');
+    this.goTopSpeedEl = this.must<HTMLElement>('[data-go="topSpeed"]');
+    this.goTimeEl = this.must<HTMLElement>('[data-go="time"]');
+    this.goDriftEl = this.must<HTMLElement>('[data-go="drift"]');
 
     this.buildGarage();
     this.bind();
@@ -623,6 +729,12 @@ export class Menus {
           break;
         case 'restart':
           this.cb.onRestart();
+          break;
+        case 'gameover-restart':
+          this.cb.onRestart();
+          break;
+        case 'gameover-title':
+          this.cb.onQuitToTitle?.();
           break;
         case 'quit':
         case 'save-quit':
@@ -811,6 +923,27 @@ export class Menus {
     this.showView('title');
   }
 
+  /** Open the single-player Game Over overlay with the run summary. */
+  showGameOver(summary: GameOverSummary): void {
+    const spec = specOf(clampVehicleId(summary.vehicleId, 'gt'));
+    this.goCauseEl.textContent = gameOverCauseLabel(summary.cause);
+    this.goVehicleEl.textContent = spec.name.toUpperCase();
+    const distance = Number.isFinite(summary.distanceKm)
+      ? Math.max(0, summary.distanceKm)
+      : 0;
+    this.goDistanceEl.textContent = `${distance.toFixed(2)} KM`;
+    const top = Number.isFinite(summary.topSpeedKph)
+      ? Math.max(0, summary.topSpeedKph)
+      : 0;
+    this.goTopSpeedEl.textContent = `${Math.round(top)} KM/H`;
+    this.goTimeEl.textContent = formatRunTime(summary.playTime ?? 0);
+    const drift = Number.isFinite(summary.driftScore)
+      ? Math.max(0, Math.round(summary.driftScore))
+      : 0;
+    this.goDriftEl.textContent = drift.toLocaleString('en-US');
+    this.showView('gameover');
+  }
+
   showPause(endlessActive = false): void {
     this.syncSettings();
     this.renderAll();
@@ -976,6 +1109,7 @@ export class Menus {
       pause: 'Pause menu',
       settings: 'Settings',
       garage: 'Garage',
+      gameover: 'Game over',
     };
     this.overlay.setAttribute('aria-label', labels[view]);
     this.open = true;

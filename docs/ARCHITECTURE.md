@@ -40,7 +40,7 @@ src/
     hud.ts              speedo, minimap, clock, drift score, toasts
     menus.ts            title/pause/settings/garage
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
-  save/save.ts          versioned localStorage save + settings
+  save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
@@ -124,6 +124,42 @@ in `src/core/types.ts` are additive and optional.
   copied to `car.glb`. `--render` writes exterior 3/4 studio previews and a
   driver-eye cockpit preview per vehicle. Each GLB is 0.9–1.4 MB.
 
+## Damage 2.0, wear and Game Over (W14)
+
+- **Rules (`src/shared/damage-rules.ts`)**: `computeImpactDamage` uses
+  `ΔHP = k · closingSpeed^1.5 · massFactor · dirFactor · kindFactor`
+  (`k = 0.48`, 3 m/s cosmetic floor, mass factor `(other/own)^0.6` clamped
+  0.35–2.5); `Car` multiplies by roster `spec.damageTaken`. Stages derive
+  from HP/maxHp: healthy, light ≥75%, moderate ≥50%, heavy ≥25%, critical >0,
+  wrecked 0. `stageEffects` lowers engine power (1/0.96/0.88/0.75/0.6/0),
+  top speed (heavy ×0.88, critical ×0.75), brakes (moderate 0.92, heavy/
+  critical 0.85) and adds steering pull toward the damaged side.
+  `leakRate` drains critical cars 0.75–1.5 HP/s × roster leak factor while
+  moving; `wearRate` adds extra wear only on heavy/critical cars (redline or
+  boosting 0.4 HP/s, offroad 0.3 HP/s, cap 0.6). Healthy cars on tarmac have
+  zero passive wear.
+- **Car runtime (`src/vehicle/car.ts`)**: `onCrash`, `onImpact(ImpactEvent)`
+  and `onWreck(cause)` feed camera/HUD/audio/main. Pooled engine smoke, fire
+  and wear sparks run in `updateVisuals`; critical cars burn, wrecks fire a
+  10-particle burst and blink their brake lights as hazards at 0.85 Hz;
+  damaged headlamps flicker at night from heavy+. `reset()` keeps HP/stage,
+  `restoreForNewRun()` restores full health, `setHp()` supports QA, and
+  `debugContact` (used by `collisionProbe`) is side-effect-free.
+- **HUD (`src/ui/hud.ts`, `src/ui/ui.css`)**: always-on damage card shows
+  chassis condition plus integrity bar and `ENG`/`OIL`/`TEMP` lamps; stage
+  and HP classes drive colours/vignette; `crash()` shows a directional
+  `-N HP` popup. Audio (`src/audio/engine-audio.ts`) adds rough running,
+  misfire pops, boost gain scaled by health, critical chime, fire crackle,
+  Game Over stinger and HP-loss-scaled crash crunch.
+- **Game Over + save (`src/main.ts`, `src/ui/menus.ts`, `src/save/save.ts`)**:
+  a wreck enters `mode = 'gameover'`, builds a `GameOverSummary` and opens
+  the `gameover` menu view (`RESTART` → fresh run, `TITLE` → title). During
+  Game Over the world and wreck FX keep updating with neutral controls while
+  run stats freeze and autosave stops. A wrecked car is never written;
+  `saveGame` refuses `mode === 'gameover'`, `wrecked` or `hp <= 0`; save v2
+  rejects wrecked HP and clamps low HP up to `ceil(25% maxHp)` on load. R
+  repositions without repairing and never escapes Game Over or a wreck.
+
 ## Conventions
 
 - Units: meters, seconds, kg-ish. The static island is 4000 × 4000, centered
@@ -140,14 +176,18 @@ in `src/core/types.ts` are additive and optional.
 
 ## State machine (main.ts)
 
-`title → playing ↔ paused → title`
+`title → playing ↔ paused → title`, `playing → gameover → playing (RESTART) | title`
 
 - Title: menus visible, car parked at spawn, sky ambient.
 - Playing: full sim, autosave every 20 s. Two worlds share the loop: the
   static island and the streamed Endless Highway. `main.ts` routes
   `WorldSampler`/`ColliderWorld` calls to the active world and hides the
-  other world's groups.
+  other world's groups. Session stats (`distanceKm`, `topSpeedKph`,
+  `driftScore`, `sessionTime`) accumulate here only.
 - Paused: menus visible, sim frozen, save on entry.
+- Game Over: wrecked car, Game Over overlay, controls locked, world/FX and
+  audio still update, session stats frozen, no autosave/save; RESTART starts
+  a fresh run, TITLE returns to the title without saving.
 
 ## Save schema
 

@@ -266,18 +266,19 @@ task changes state. Keep IDs stable.
       11 checks, staged `qa:endless` lane/contact scenarios (18 checks);
       docs, deploy v0.5.5
 
-## Planned waves 12–23 — v0.6.0 / v0.7.0 expansion (proposal, not started)
+## Planned waves 12–23 — v0.6.0 / v0.7.0 expansion (approved, in progress)
 
 Full plan: `docs/plans/multiplayer-v2.md` (branch `plan/multiplayer-v2`).
-Do not claim until the plan is approved and the wave's feature branch exists.
+Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
+(v0.5.5) until v0.6.0 is approved and tagged.
 
 - [x] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
       road profile, lanes, collision, circuit path, race rules) + additive
       `src/core/types.ts` — done, `docs/handoffs/W12.md`
 - [x] W13 Vehicles, speed caps, garage, exterior models, HUD/audio/wind
       rescale, save/settings v2 — done, `docs/handoffs/W13.md`
-- [ ] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP
-      save rules
+- [x] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP
+      save rules — done, `docs/handoffs/W14.md`
 - [ ] W15 Driver-eye POV, interiors, animated steering wheel, camera
       settings, mobile camera button
 - [ ] W16 Lane discipline: static opposing-lane fix, shared lane state
@@ -297,3 +298,27 @@ Do not claim until the plan is approved and the wave's feature branch exists.
       results/rematch/reconnect/host migration
 - [ ] W23 Mobile/audio/polish, 8-client soak, live deploy + live race QA,
       release v0.7.0
+
+## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
+
+- [x] W12-01 Shared pure modules: `vehicle-specs`, `damage-rules`,
+      `road-profile`, `lanes`, `collision`, `circuit-path`, `race-rules` (no
+      three/DOM imports); additive contracts in `src/core/types.ts`
+- [x] W13-01 4-vehicle roster + caps, spec-driven car/HUD/audio/wind/camera,
+      garage/paint UI, save/settings v2, 4 Blender exteriors + cockpit nodes,
+      `qa:garage`
+- [x] W14-01 Damage formula tuned (`k 0.48`, exponent 1.5, 3 m/s floor;
+      brackets 4.08/24.85/70.27 HP); side-effect-free `collisionProbe`
+- [x] W14-02 Vehicle stages: power/top-speed/brake/steer-pull effects,
+      critical leak, damaged-only wear, wreck lockout, staged smoke/fire/
+      sparks/hazards/flicker, `getEffectCounts`
+- [x] W14-03 Staged engine audio: rough run, boost health scaling, misfires,
+      critical chime, fire crackle, Game Over stinger, HP-scaled crash crunch
+- [x] W14-04 HUD: always-on damage card with integrity bar, ENG/OIL/TEMP
+      lamps, stage/vignette classes, directional hit popup
+- [x] W14-05 Game Over view (`showGameOver`, RESTART/TITLE), `mode=gameover`
+      state, run summary, frozen stats/locked controls, burning wreck
+- [x] W14-06 Save/continue health rules: wrecked never saved / never
+      overwrites, low HP loads clamped ≥25%, R repositions without repair and
+      never escapes Game Over; `setHp`/`saveNow` QA hooks
+- [x] W14-07 `qa:damage` 36 checks, full local QA matrix, docs, deploy

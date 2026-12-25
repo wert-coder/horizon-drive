@@ -147,6 +147,12 @@ export class EngineAudio {
   private timbre = 0;
   private boostPhase = 0;
   private popCooldown = 0;
+  /** Damage-layer state driven by telemetry (rough idle, misfires, fire). */
+  private elapsed = 0;
+  private damageStageKey = 'healthy';
+  private misfireCooldown = 0;
+  private warnCooldown = 0;
+  private fireCooldown = 0;
 
   private visibilityAttached = false;
   private uiAttached = false;
@@ -520,6 +526,46 @@ export class EngineAudio {
     }
     const speed = Number.isFinite(telemetry.speedKph) ? Math.abs(telemetry.speedKph) : 0;
     const speedNorm = clamp(speed / this.maxSpeedKph, 0, 1);
+    this.elapsed += step;
+
+    // Damage stage: drives rough running, boost loss, misfires and warnings.
+    const stageRaw = typeof telemetry.damageStage === 'string' ? telemetry.damageStage : 'healthy';
+    const stage =
+      stageRaw === 'light' ||
+      stageRaw === 'moderate' ||
+      stageRaw === 'heavy' ||
+      stageRaw === 'critical' ||
+      stageRaw === 'wrecked'
+        ? stageRaw
+        : 'healthy';
+    const wrecked = telemetry.wrecked === true || stage === 'wrecked';
+    if (stage !== this.damageStageKey) {
+      if (stage === 'critical' && this.damageStageKey !== 'wrecked') this.warnCooldown = 0.2;
+      this.damageStageKey = stage;
+    }
+    const dmgLevel =
+      stage === 'light'
+        ? 0.25
+        : stage === 'moderate'
+          ? 0.5
+          : stage === 'heavy'
+            ? 0.78
+            : stage === 'critical' || stage === 'wrecked'
+              ? 1
+              : 0;
+    const roughAmt = wrecked
+      ? 0
+      : stage === 'critical'
+        ? 0.17
+        : stage === 'heavy'
+          ? 0.08
+          : stage === 'moderate'
+            ? 0.035
+            : 0;
+    const rough =
+      roughAmt > 0
+        ? Math.sin(this.elapsed * 23.3) * 0.55 + Math.sin(this.elapsed * 37.7 + 1.1) * 0.45
+        : 0;
 
     // rpm is normalized 0..1 in the contract; fall back to speed for stubs.
     const rawRpm = Number.isFinite(telemetry.rpm) ? clamp(telemetry.rpm, 0, 1) : 0;
@@ -550,12 +596,17 @@ export class EngineAudio {
     const gearFactor = gear < 0 ? 0.9 : 1 - clamp(gear, 0, 6) * 0.008;
     const pitchScale = this.pitchBase + (this.pitchRedline - this.pitchBase) * rpmEff;
     const timbrePitch = 1 - this.timbre * 0.06 * (1 - rpmEff);
-    const base = Math.max(
-      20,
-      (38 + rpmEff * 168) * gearFactor * pitchScale * timbrePitch - shiftMix * 16,
-    );
-    this.engineLevel = (0.065 + rpmEff * 0.17 + load * 0.06 + (telemetry.boosting ? 0.015 : 0))
-      * (1 - shiftMix * 0.35);
+    const base =
+      Math.max(
+        20,
+        (38 + rpmEff * 168) * gearFactor * pitchScale * timbrePitch - shiftMix * 16,
+      ) * (1 + rough * roughAmt * (0.4 + rpmEff));
+    this.engineLevel = wrecked
+      ? 0
+      : (0.065 + rpmEff * 0.17 + load * 0.06 + (telemetry.boosting ? 0.015 : 0)) *
+        (1 - shiftMix * 0.35) *
+        (1 - dmgLevel * 0.18) *
+        (1 - Math.max(0, rough) * roughAmt * 0.55);
     this.applyEngineGain();
 
     for (let i = 0; i < this.engineOscs.length; i++) {
@@ -606,9 +657,18 @@ export class EngineAudio {
     this.setParam(this.rumbleGain?.gain ?? null, offroad ? speedNorm * 0.13 * rumbleSurface : 0, 0.09);
     this.setParam(this.rumbleFilter?.frequency ?? null, rumbleCutoff, 0.1);
 
-    if (telemetry.boosting) this.boostPhase = Math.min(1, this.boostPhase + step / 0.55);
+    const boostHealth = wrecked
+      ? 0
+      : stage === 'critical'
+        ? 0.3
+        : stage === 'heavy'
+          ? 0.55
+          : stage === 'moderate'
+            ? 0.85
+            : 1;
+    if (telemetry.boosting && !wrecked) this.boostPhase = Math.min(1, this.boostPhase + step / 0.55);
     else this.boostPhase = Math.max(0, this.boostPhase - step / 0.32);
-    const boost = this.boostPhase;
+    const boost = this.boostPhase * boostHealth;
     this.setParam(this.boostGain?.gain ?? null, boost * 0.15, 0.06);
     this.setParam(this.boostFilter?.frequency ?? null, 340 + boost * 1700, 0.07);
     this.setParam(this.boostFilter?.Q ?? null, 1.2 + boost * 2.2, 0.1);
@@ -626,10 +686,42 @@ export class EngineAudio {
 
     // Off-throttle exhaust pops at high rpm; rare and quiet.
     this.popCooldown = Math.max(0, this.popCooldown - step);
-    if (!this.paused && this.popCooldown <= 0 && rpm > 0.62 && load < 0.12 && speed > 35 && !telemetry.airborne) {
+    if (!this.paused && !wrecked && this.popCooldown <= 0 && rpm > 0.62 && load < 0.12 && speed > 35 && !telemetry.airborne) {
       if (Math.random() < step * 2.2) {
         this.exhaustPop(0.35 + rpm * 0.45);
         this.popCooldown = 0.1 + Math.random() * 0.28;
+      }
+    }
+
+    // Damage layer: misfires on heavy/critical engines, a critical klaxon and
+    // fire crackle from burning wrecks. Timers are independent of timeScale.
+    this.misfireCooldown = Math.max(0, this.misfireCooldown - step);
+    this.warnCooldown = Math.max(0, this.warnCooldown - step);
+    this.fireCooldown = Math.max(0, this.fireCooldown - step);
+    if (!this.paused) {
+      const misfireRate = wrecked
+        ? 0
+        : stage === 'critical'
+          ? 3.2
+          : stage === 'heavy'
+            ? 1.4
+            : stage === 'moderate'
+              ? 0.35
+              : 0;
+      if (misfireRate > 0 && this.misfireCooldown <= 0 && Math.random() < step * misfireRate) {
+        this.exhaustPop(stage === 'critical' ? 0.6 : 0.42);
+        this.misfireCooldown = 0.16 + Math.random() * 0.32;
+      }
+      if (stage === 'critical' && this.warnCooldown <= 0) {
+        this.criticalChime();
+        this.warnCooldown = 2.1;
+      }
+      if ((stage === 'critical' || wrecked) && this.fireCooldown <= 0) {
+        const fireRate = wrecked ? 7.5 : 4.5;
+        if (Math.random() < step * fireRate) {
+          this.fireCrackle(wrecked ? 0.8 : 0.5);
+          this.fireCooldown = 0.04 + Math.random() * 0.15;
+        }
       }
     }
   }
@@ -637,9 +729,11 @@ export class EngineAudio {
   /**
    * Impact one-shot. `intensity` 0..1 scales loudness/brightness; `kind`
    * matches ImpactKind ('traffic', 'building', 'rock', 'tree', 'pole',
-   * 'boundary') and changes the timbre. Never throws, self-cleaning.
+   * 'boundary') and changes the timbre. Optional `hpDelta` scales the crunch
+   * with actual HP loss so light taps sound lighter than wrecking blows.
+   * Never throws, self-cleaning.
    */
-  crash(intensity: number, kind?: string): void {
+  crash(intensity: number, kind?: string, hpDelta?: number): void {
     const dest = this.oneShotTarget();
     if (!dest) return;
     const level = clamp(Number.isFinite(intensity) ? intensity : 0.5, 0, 1);
@@ -651,7 +745,9 @@ export class EngineAudio {
     const isTraffic = k === 'traffic';
     const isHeavy = k === 'building' || k === 'rock' || k === 'boundary';
     const pitch = rand(0.9, 1.12);
-    const lvl = level * rand(0.92, 1.06);
+    const hpLoss = typeof hpDelta === 'number' && Number.isFinite(hpDelta) ? Math.max(0, hpDelta) : 0;
+    const crunchScale = hpLoss > 0 ? clamp(0.72 + hpLoss / 26, 0.72, 1.45) : 1;
+    const lvl = clamp(level * rand(0.92, 1.06) * crunchScale, 0, 1.3);
     const bodyScale = isTree ? 0.78 : isTraffic ? 0.72 : isPole ? 0.8 : isHeavy ? 1.15 : 1;
 
     // Low body thud: pitch drops fast, the weight of the car.
@@ -816,6 +912,92 @@ export class EngineAudio {
       peak: 0.09 * lvl,
       destination: dest,
     });
+  }
+
+  /** Two-tone cockpit warning beep while the car is critical. */
+  private criticalChime(): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.008;
+    for (let i = 0; i < 2; i++) {
+      const f = i === 0 ? 880 : 660;
+      this.playTone({
+        type: 'square',
+        freq: f,
+        endFreq: f,
+        start: now + i * 0.15,
+        attack: 0.004,
+        decay: 0.09,
+        peak: 0.028,
+        filterFreq: 1900,
+        filterQ: 0.8,
+        destination: dest,
+      });
+    }
+  }
+
+  /** Short crackle burst from an engine fire. */
+  private fireCrackle(level: number): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.002;
+    const lvl = clamp(level, 0, 1);
+    this.playNoise({
+      start: now,
+      attack: 0.001,
+      decay: 0.025 + Math.random() * 0.04,
+      peak: 0.032 * lvl,
+      filterType: 'bandpass',
+      freq: rand(900, 2200),
+      endFreq: rand(500, 900),
+      q: 1.8,
+      destination: dest,
+      rate: rand(0.8, 1.4),
+    });
+  }
+
+  /** Power-down stinger when the car is wrecked and Game Over opens. */
+  gameOver(): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.02;
+    this.playTone({
+      type: 'sawtooth',
+      freq: 180,
+      endFreq: 38,
+      start: now,
+      attack: 0.01,
+      decay: 1.15,
+      peak: 0.11,
+      filterFreq: 620,
+      filterQ: 0.9,
+      destination: dest,
+    });
+    this.playTone({
+      type: 'sine',
+      freq: 64,
+      endFreq: 28,
+      start: now,
+      attack: 0.01,
+      decay: 1.3,
+      peak: 0.22,
+      destination: dest,
+    });
+    const notes = [392, 311.13, 233.08];
+    for (let i = 0; i < notes.length; i++) {
+      this.playTone({
+        type: 'triangle',
+        freq: notes[i],
+        endFreq: notes[i] * 0.97,
+        start: now + 0.18 + i * 0.22,
+        attack: 0.012,
+        decay: 0.5,
+        peak: 0.048,
+        filterFreq: 1500,
+        filterQ: 0.7,
+        destination: dest,
+      });
+    }
   }
 
   /** Bright ascending chime when passing a Horizon Sprint gate. */

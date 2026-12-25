@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input } from './core/input';
 import type {
+  CarControls,
   ColliderKind,
   ColliderWorld,
+  GameOverSummary,
   GameSettings,
   HudData,
+  SessionFlags,
   WorldSampler,
 } from './core/types';
 import { Terrain } from './world/terrain';
@@ -117,10 +120,32 @@ const wind = new SpeedWind(scene, camera);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, world);
 const audio = new EngineAudio();
-car.onCrash = (intensity, kind) => {
+const neutralControls: CarControls = {
+  steer: 0,
+  throttle: 0,
+  brake: 0,
+  handbrake: false,
+  boost: false,
+  horn: false,
+};
+car.onCrash = (intensity) => {
   chase.shake(intensity);
-  hud.crash(intensity);
-  audio.crash(intensity, kind);
+};
+car.onImpact = (event) => {
+  const pos = car.telemetry.position;
+  const forward = car.telemetry.forward;
+  const rightX = forward.z;
+  const rightZ = -forward.x;
+  const dx = event.x - pos.x;
+  const dz = event.z - pos.z;
+  const localLat = dx * rightX + dz * rightZ;
+  const side: 'left' | 'right' | undefined =
+    localLat > 0.08 ? 'left' : localLat < -0.08 ? 'right' : undefined;
+  hud.crash(event.intensity, event.hpLoss, event.direction, side);
+  audio.crash(event.intensity, String(event.kind), event.hpLoss);
+};
+car.onWreck = (cause) => {
+  triggerGameOver(cause);
 };
 
 const sprintRoot = document.createElement('div');
@@ -138,14 +163,17 @@ const menus = new Menus(
     onResume: () => resumeGame(),
     onRestart: () => restartGame(),
     onSaveQuit: () => saveAndQuit(),
+    onQuitToTitle: () => quitToTitle(false),
     onSettingsChange: (updated) => applySettings(updated),
     onVehicleChange: (vehicleId, paint) => selectGarageVehicle(vehicleId, paint),
   },
   settings,
 );
 
-type Mode = 'title' | 'playing' | 'paused';
+type Mode = 'title' | 'playing' | 'paused' | 'gameover';
 let mode: Mode = 'title';
+let gameOverSummary: GameOverSummary | null = null;
+let sessionTime = 0;
 
 /** Keep HUD/audio/wind specs in sync with the active car. */
 function syncVehicleRefs(): void {
@@ -179,7 +207,7 @@ function onCameraCycled(): void {
 
 const touch = new TouchControls(input.touch, {
   onCamera: () => {
-    if (mode !== 'title') {
+    if (mode === 'playing' || mode === 'paused') {
       chase.toggle();
       onCameraCycled();
     }
@@ -281,9 +309,10 @@ function startEndless(): void {
   car.restoreForNewRun();
   enterEndless(0, ENDLESS_START_LATERAL, null);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
+  sessionTime = 0;
+  gameOverSummary = null;
   sky.setTime(10.5);
-  if (mode === 'paused') resumeGame();
-  else if (mode === 'title') beginDrive();
+  if (mode !== 'playing') beginDrive();
   hud.toast('ENDLESS HIGHWAY');
 }
 
@@ -295,6 +324,8 @@ function startNew(): void {
   syncVehicleRefs();
   car.restoreForNewRun(s.position, s.yaw);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
+  sessionTime = 0;
+  gameOverSummary = null;
   sky.setTime(10.5);
   beginDrive();
 }
@@ -310,9 +341,10 @@ function startSprint(): void {
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
   car.restoreForNewRun(pose.position, pose.yaw);
+  sessionTime = 0;
+  gameOverSummary = null;
   chase.snap();
-  if (mode === 'paused') resumeGame();
-  else if (mode === 'title') beginDrive();
+  if (mode !== 'playing') beginDrive();
   hud.toast('HORIZON SPRINT');
 }
 
@@ -320,6 +352,8 @@ function applySave(data: SaveData): void {
   garageVehicle = clampVehicleId(data.vehicleId, DEFAULT_VEHICLE_ID);
   garagePaint = data.paint;
   playerName = data.playerName;
+  sessionTime = 0;
+  gameOverSummary = null;
   menus.setGarage(garageVehicle, garagePaint);
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
@@ -369,9 +403,34 @@ function restartGame(): void {
   startNew();
 }
 
-function saveAndQuit(): void {
+/** Enter the single-player Game Over state. Never saves the wrecked car. */
+function triggerGameOver(cause: string): void {
+  if (mode === 'gameover' || mode === 'title') return;
+  mode = 'gameover';
+  const spec = car.getVehicleSpec();
+  gameOverSummary = {
+    vehicleId: spec.id,
+    distanceKm: stats.distanceKm,
+    topSpeedKph: stats.topSpeedKph,
+    driftScore: stats.driftScore,
+    cause,
+    playTime: sessionTime,
+  };
+  touch.setActive(false);
+  audio.setHorn(false);
+  audio.setPaused(false);
+  audio.gameOver();
+  hud.toast('WRECKED');
+  menus.showGameOver(gameOverSummary);
+}
+
+/**
+ * Return to the title. `saveProgress` persists a healthy run first; Game Over
+ * passes false so a wrecked car is never written to storage.
+ */
+function quitToTitle(saveProgress = true): void {
+  if (saveProgress && (mode === 'playing' || mode === 'paused')) saveGame(true);
   sprint.stop();
-  saveGame(true);
   // The title camera orbits a static-world car, so step off the endless road
   // after capturing its progress; Continue restores it from the save.
   if (endless.active) {
@@ -383,12 +442,22 @@ function saveAndQuit(): void {
   car.reset(s.position, s.yaw);
   chase.snap();
   mode = 'title';
+  gameOverSummary = null;
   hud.setVisible(false);
   audio.setPaused(true);
   menus.showTitle(save.hasSave());
 }
 
+function saveAndQuit(): void {
+  quitToTitle(true);
+}
+
 function saveGame(silent: boolean): boolean {
+  // A wrecked car (0 HP / Game Over) is never persisted.
+  if (mode === 'gameover' || car.isWrecked() || car.getHp() <= 0) {
+    if (!silent) hud.toast('SAVE FAILED');
+    return false;
+  }
   const progress = endless.active ? endless.getProgress() : null;
   const saveVehicle = garageVehicle;
   const saveSpec = specOf(saveVehicle);
@@ -431,6 +500,11 @@ function togglePause(): void {
 input.onPause = togglePause;
 input.onReset = () => {
   if (mode !== 'playing') return;
+  // R only repositions: it never repairs HP and never escapes a wreck.
+  if (car.isWrecked()) {
+    hud.toast('WRECKED');
+    return;
+  }
   if (endless.active) {
     const pose = endless.resetPose();
     car.reset(pose.position, pose.yaw);
@@ -445,7 +519,7 @@ input.onReset = () => {
   hud.toast('RESET');
 };
 input.onCamera = () => {
-  if (mode !== 'title') {
+  if (mode === 'playing' || mode === 'paused') {
     chase.toggle();
     onCameraCycled();
   }
@@ -493,11 +567,15 @@ engine.onFrame((dt) => {
   touch.setActive(mode === 'playing');
   audio.setHorn(mode === 'playing' && input.controls.horn);
 
-  if (mode === 'playing') {
+  if (mode === 'playing' || mode === 'gameover') {
     /* World and fleet move first, then the player resolves against the
        colliders for this frame. This keeps solid traffic truly solid: a car
        can no longer advance into the player after the player has already
-       been pushed out for the frame. */
+       been pushed out for the frame. In Game Over the wreck stays the star:
+       controls are locked, the world keeps running and the car keeps
+       burning/smoking while the overlay is up. */
+    const playing = mode === 'playing';
+    const controls = playing ? input.controls : neutralControls;
     if (endless.active) {
       endless.update(
         dt,
@@ -506,7 +584,7 @@ engine.onFrame((dt) => {
         car.telemetry.velocity,
       );
     } else {
-      sprint.update(dt, car.telemetry);
+      if (playing) sprint.update(dt, car.telemetry);
       if (trafficEnabled) {
         traffic.update(
           dt,
@@ -515,17 +593,21 @@ engine.onFrame((dt) => {
           car.telemetry.velocity,
         );
       }
-      wildlife.update(dt, car.telemetry.position, input.controls.horn);
+      wildlife.update(dt, car.telemetry.position, playing && input.controls.horn);
     }
-    car.update(dt, input.controls);
+    car.update(dt, controls);
     sky.update(dt, car.telemetry.position);
     chase.update(dt);
 
-    const speed = Math.max(0, car.telemetry.speedKph);
-    stats.distanceKm += (speed * dt) / 3600;
-    stats.topSpeedKph = Math.max(stats.topSpeedKph, speed);
-    if (car.telemetry.drifting) {
-      stats.driftScore += car.telemetry.slip * speed * dt * 0.25;
+    /* onWreck may have flipped mode to 'gameover' inside car.update. */
+    if (mode === 'playing') {
+      sessionTime += dt;
+      const speed = Math.max(0, car.telemetry.speedKph);
+      stats.distanceKm += (speed * dt) / 3600;
+      stats.topSpeedKph = Math.max(stats.topSpeedKph, speed);
+      if (car.telemetry.drifting) {
+        stats.driftScore += car.telemetry.slip * speed * dt * 0.25;
+      }
     }
 
     audio.update(car.telemetry, dt);
@@ -541,10 +623,12 @@ engine.onFrame((dt) => {
     };
     hud.update(data);
 
-    autosaveTimer -= dt;
-    if (autosaveTimer <= 0) {
-      autosaveTimer = 20;
-      saveGame(true);
+    if (mode === 'playing') {
+      autosaveTimer -= dt;
+      if (autosaveTimer <= 0) {
+        autosaveTimer = 20;
+        if (!car.isWrecked()) saveGame(true);
+      }
     }
   } else {
     if (mode === 'title') {
@@ -628,9 +712,16 @@ declare global {
         speed: number;
         hold: number;
         damage: number;
+        hp: number;
+        maxHp: number;
+        hpLoss: number;
+        stage: string;
+        direction: string;
         yawRate: number;
         impactYawRate: number;
       };
+      setHp(hp: number): number;
+      saveNow(): boolean;
       mapDebug(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
@@ -644,7 +735,16 @@ declare global {
 
 // Debug/QA handle (read-only snapshot of live game state + QA helpers).
 window.__HD__ = {
-  snapshot: () => ({
+  snapshot: () => {
+    const sessionFlags: SessionFlags = {
+      mode: endless.active ? 'endless' : sprint.isActive() ? 'sprint' : 'free',
+      worldKind: endless.active ? 'endless' : 'static',
+      paused: mode === 'paused',
+      wrecked: car.isWrecked(),
+      gameOver: mode === 'gameover',
+      raceActive: false,
+    };
+    return {
     mode,
     world: endless.active ? 'endless' : 'static',
     fps: Math.round(fps),
@@ -655,7 +755,15 @@ window.__HD__ = {
     maxHp: car.getMaxHp(),
     damageStage: car.getDamageStage(),
     wrecked: car.isWrecked(),
+    wreckCause: car.getWreckCause(),
+    leakRate: +car.getLeakRate().toFixed(3),
     invulnSeconds: +car.getInvulnSeconds().toFixed(2),
+    gameOver: mode === 'gameover',
+    gameOverSummary: gameOverSummary ? { ...gameOverSummary } : null,
+    sessionTime: +sessionTime.toFixed(2),
+    sessionFlags,
+    controlsLocked: mode !== 'playing' || car.isWrecked(),
+    effects: car.getEffectCounts(),
     cameraMode: chase.getMode(),
     speedCapKph: +car.getSpeedCapKph().toFixed(1),
     garage: { vehicleId: garageVehicle, paint: garagePaint },
@@ -700,7 +808,13 @@ window.__HD__ = {
         .add(new THREE.Vector3(0, 0.7, 0))
         .project(camera).y *
         0.5).toFixed(3),
-  }),
+    };
+  },
+  setHp: (hp) => {
+    car.setHp(hp);
+    return car.getHp();
+  },
+  saveNow: () => saveGame(true),
   setTime: (hours) => sky.setTime(hours),
   teleport: (x, z, yaw = 0) => {
     car.reset(new THREE.Vector3(x, world.heightAt(x, z), z), yaw);
@@ -709,8 +823,8 @@ window.__HD__ = {
   endlessStart: (s = 0, lateral = ENDLESS_START_LATERAL) => {
     sprint.stop();
     enterEndless(s, lateral, null);
-    if (mode === 'title') beginDrive();
-    else if (mode === 'paused') resumeGame();
+    if (mode === 'paused') resumeGame();
+    else if (mode !== 'playing') beginDrive();
     chase.snap();
     return endless.getState();
   },

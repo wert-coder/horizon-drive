@@ -24,8 +24,12 @@ export type DamageColliderKind =
 export const DAMAGE_RULES = {
   /** Impacts below this closing speed (m/s) do no HP damage (cosmetic only). */
   minClosingSpeed: 3.0,
-  /** ΔHP = k * closingSpeed^exponent * massFactor * dirFactor * kindFactor. */
-  k: 0.36,
+  /**
+   * ΔHP = k * closingSpeed^exponent * massFactor * dirFactor * kindFactor.
+   * Tuned by qa:damage against the target brackets (15 km/h wall ~4 HP,
+   * 50 km/h ~25 HP, 100 km/h ~70 HP).
+   */
+  k: 0.48,
   exponent: 1.5,
   massExponent: 0.6,
   massFactorMin: 0.35,

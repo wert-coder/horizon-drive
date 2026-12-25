@@ -167,11 +167,15 @@ export class HUD {
   private lastDistance = '';
   private lastDriftScore = '';
   private lastDamagePct = -1;
+  private lastHpKey = '';
+  private lastStageKey = '';
+  private lastWarnKey = '';
   private lastSlipPct = -1;
   private drifting = false;
   private boosting = false;
   private driftHideAt = 0;
   private crashTimer = 0;
+  private hitDirTimer = 0;
 
   // DOM
   private readonly hintEl: HTMLElement;
@@ -187,6 +191,11 @@ export class HUD {
   private readonly damageEl: HTMLElement;
   private readonly damageValueEl: HTMLElement;
   private readonly damageBarEl: HTMLElement;
+  private readonly healthValueEl: HTMLElement;
+  private readonly healthBarEl: HTMLElement;
+  private readonly warnLampEls: Record<string, HTMLElement>;
+  private readonly hitDirEl: HTMLElement;
+  private readonly hitDirTextEl: HTMLElement;
   private readonly toastHost: HTMLElement;
   private readonly flashEl: HTMLElement;
   private readonly gaugeCanvas: HTMLCanvasElement;
@@ -291,12 +300,26 @@ export class HUD {
             <span class="hd-damage-value">0%</span>
           </div>
           <div class="hd-damage-track"><i></i></div>
+          <div class="hd-health-top">
+            <span class="hd-health-label">INTEGRITY</span>
+            <span class="hd-health-value">100 / 100 HP</span>
+          </div>
+          <div class="hd-health-track"><i></i></div>
+          <div class="hd-warn" aria-hidden="true">
+            <span class="hd-warn-lamp" data-warn="engine">ENG</span>
+            <span class="hd-warn-lamp" data-warn="oil">OIL</span>
+            <span class="hd-warn-lamp" data-warn="temp">TEMP</span>
+          </div>
         </div>
         <div class="hd-speedo">
           <canvas class="hd-speedo-canvas" width="600" height="600"></canvas>
         </div>
       </div>
 
+      <div class="hd-hitdir" aria-hidden="true">
+        <i class="hd-hitdir-arrow"></i>
+        <span class="hd-hitdir-text"></span>
+      </div>
       <div class="hd-toasts" role="status" aria-live="polite"></div>
       <div class="hd-flash" aria-hidden="true"></div>
     `;
@@ -314,6 +337,15 @@ export class HUD {
     this.damageEl = this.must('.hd-damage');
     this.damageValueEl = this.must('.hd-damage-value');
     this.damageBarEl = this.must('.hd-damage-track i');
+    this.healthValueEl = this.must('.hd-health-value');
+    this.healthBarEl = this.must('.hd-health-track i');
+    this.warnLampEls = {
+      engine: this.must('.hd-warn-lamp[data-warn="engine"]'),
+      oil: this.must('.hd-warn-lamp[data-warn="oil"]'),
+      temp: this.must('.hd-warn-lamp[data-warn="temp"]'),
+    };
+    this.hitDirEl = this.must('.hd-hitdir');
+    this.hitDirTextEl = this.must('.hd-hitdir-text');
     this.toastHost = this.must('.hd-toasts');
     this.flashEl = this.must('.hd-flash');
     this.gaugeCanvas = this.must<HTMLCanvasElement>('.hd-speedo-canvas');
@@ -375,6 +407,7 @@ export class HUD {
     }
     this.visible = visible;
     this.root.classList.toggle('visible', visible);
+    this.damageEl.classList.toggle('hd-visible', visible);
     if (visible) {
       this.hintStart = performance.now();
       this.hintFaded = false;
@@ -384,12 +417,18 @@ export class HUD {
       this.lastMapDraw = 0;
       this.lastTextUpdate = 0;
       this.lastResizeCheck = 0;
+      this.lastHpKey = '';
+      this.lastStageKey = '';
+      this.lastWarnKey = '';
+      this.lastDamagePct = -1;
       this.ensureGauge();
       this.ensureMap();
       this.pumpToasts();
     } else {
       this.clearToasts();
       this.resetCrashFx();
+      this.clearHitDir();
+      this.setStage('');
       this.drifting = false;
       this.boosting = false;
       this.root.classList.remove('hd-boosting');
@@ -501,16 +540,24 @@ export class HUD {
 
   /**
    * Impact feedback. `intensity` is 0..1 and scales the screen-edge flash and
-   * the HUD kick. Safe to call every frame-ish; repeated calls restart the FX.
+   * the HUD kick. Optional `hpLoss` + `direction`/`side` drive the directional
+   * damage popup and heavy-hit flash. Repeated calls restart the FX.
    */
-  crash(intensity: number): void {
+  crash(
+    intensity: number,
+    hpLoss = 0,
+    direction?: string,
+    side?: 'left' | 'right',
+  ): void {
     if (!this.visible) return;
     const amount = clamp01(finiteOr(intensity, 0.5));
+    const loss = Number.isFinite(hpLoss) ? Math.max(0, hpLoss) : 0;
     if (amount < 0.02) return;
+    const lossBoost = clamp01(loss / 40);
 
     window.clearTimeout(this.crashTimer);
 
-    this.flashEl.style.setProperty('--hd-crash', amount.toFixed(3));
+    this.flashEl.style.setProperty('--hd-crash', clamp01(amount * 0.72 + lossBoost * 0.45).toFixed(3));
     this.flashEl.classList.remove('hd-impact');
     // Restart the CSS animations.
     void this.flashEl.offsetWidth;
@@ -520,6 +567,8 @@ export class HUD {
     void this.damageEl.offsetWidth;
     this.damageEl.classList.add('hd-hit');
 
+    if (direction) this.showHitDirection(direction, side, loss);
+
     if (!this.reducedMotion) {
       this.root.style.setProperty('--hd-shake', (0.35 + amount * 0.65).toFixed(3));
       this.root.classList.remove('hd-shake');
@@ -528,6 +577,74 @@ export class HUD {
     }
 
     this.crashTimer = window.setTimeout(() => this.resetCrashFx(), CRASH_FX_MS);
+  }
+
+  /** Directional damage popup around the centre reticle. */
+  private showHitDirection(
+    direction: string,
+    side: 'left' | 'right' | undefined,
+    hpLoss: number,
+  ): void {
+    let dir = 'front';
+    const s = side === 'left' ? 'left' : side === 'right' ? 'right' : '';
+    switch (direction) {
+      case 'rear':
+        dir = 'rear';
+        break;
+      case 'side':
+        dir = s || 'left';
+        break;
+      case 'front-corner':
+        dir = s ? `front-${s}` : 'front';
+        break;
+      case 'rear-corner':
+        dir = s ? `rear-${s}` : 'rear';
+        break;
+      default:
+        dir = 'front';
+        break;
+    }
+    this.clearHitDir();
+    this.hitDirTextEl.textContent =
+      hpLoss >= 0.5 ? `-${Math.max(1, Math.round(hpLoss))} HP` : 'IMPACT';
+    this.hitDirEl.dataset.dir = dir;
+    this.hitDirEl.classList.add('hd-show', `hd-dir-${dir}`);
+    const timer = window.setTimeout(() => this.clearHitDir(), 1150);
+    this.hitDirTimer = timer;
+  }
+
+  private clearHitDir(): void {
+    if (this.hitDirTimer) {
+      window.clearTimeout(this.hitDirTimer);
+      this.hitDirTimer = 0;
+    }
+    this.hitDirEl.classList.remove(
+      'hd-show',
+      'hd-dir-front',
+      'hd-dir-rear',
+      'hd-dir-left',
+      'hd-dir-right',
+      'hd-dir-front-left',
+      'hd-dir-front-right',
+      'hd-dir-rear-left',
+      'hd-dir-rear-right',
+    );
+    this.hitDirEl.removeAttribute('data-dir');
+  }
+
+  /** Apply a damage-stage class to the HUD root and vitals card. */
+  private setStage(stage: string): void {
+    if (stage === this.lastStageKey) return;
+    const stages = ['light', 'moderate', 'heavy', 'critical', 'wrecked'];
+    for (const s of stages) {
+      this.root.classList.remove(`hd-state-${s}`);
+      this.damageEl.classList.remove(`hd-stage-${s}`);
+    }
+    this.lastStageKey = stage;
+    if (stage && stages.includes(stage)) {
+      this.root.classList.add(`hd-state-${stage}`);
+      this.damageEl.classList.add(`hd-stage-${stage}`);
+    }
   }
 
   private resetCrashFx(): void {
@@ -580,9 +697,18 @@ export class HUD {
       }
     }
 
-    // Vehicle damage strip (telemetry.damage is optional).
-    const rawDamage = data.telemetry.damage;
-    const damage = typeof rawDamage === 'number' ? clamp01(finiteOr(rawDamage, 0)) : 0;
+    // Vehicle damage strip + integrity + warning lamps.
+    const telemetry = data.telemetry;
+    const rawDamage = telemetry.damage;
+    const vehicleId = clampVehicleId(telemetry.vehicleId, 'gt');
+    const spec = specOf(vehicleId);
+    const maxHp = Math.max(1, finiteOr(telemetry.maxHp, spec.maxHp));
+    const hp = Math.max(
+      0,
+      Math.min(maxHp, finiteOr(telemetry.hp, maxHp * (1 - clamp01(finiteOr(rawDamage, 0))))),
+    );
+    const wrecked = data.wrecked === true || telemetry.wrecked === true || hp <= 0;
+    const damage = wrecked ? 1 : Math.max(0, Math.min(1, 1 - hp / maxHp));
     const pct = Math.round(damage * 100);
     if (pct !== this.lastDamagePct) {
       this.lastDamagePct = pct;
@@ -591,7 +717,42 @@ export class HUD {
       this.damageEl.classList.toggle('hd-critical', pct >= 65);
       this.damageEl.classList.toggle('hd-damaged', pct > 2);
     }
-    this.damageEl.classList.toggle('hd-visible', damage > 0.02);
+    const hpShown = Math.max(0, Math.ceil(hp - 1e-6));
+    const hpKey = `${hpShown}/${Math.round(maxHp)}`;
+    if (hpKey !== this.lastHpKey) {
+      this.lastHpKey = hpKey;
+      this.healthValueEl.textContent = `${hpShown} / ${Math.round(maxHp)} HP`;
+      const frac = Math.max(0, Math.min(1, hp / maxHp));
+      this.healthBarEl.style.width = `${(frac * 100).toFixed(1)}%`;
+    }
+    const stageRaw = typeof telemetry.damageStage === 'string' ? telemetry.damageStage : '';
+    const stage = wrecked
+      ? 'wrecked'
+      : stageRaw === 'light' ||
+          stageRaw === 'moderate' ||
+          stageRaw === 'heavy' ||
+          stageRaw === 'critical'
+        ? stageRaw
+        : damage >= 0.75
+          ? 'critical'
+          : damage >= 0.5
+            ? 'heavy'
+            : damage >= 0.25
+              ? 'moderate'
+              : damage > 0
+                ? 'light'
+                : 'healthy';
+    this.setStage(stage === 'healthy' ? '' : stage);
+    this.damageEl.classList.toggle('hd-hp-warn', damage >= 0.5);
+    this.damageEl.classList.toggle('hd-hp-crit', damage >= 0.75 || wrecked);
+    this.damageEl.classList.toggle('hd-wrecked', wrecked);
+    const warnKey = `${stage === 'heavy' || stage === 'critical' || stage === 'wrecked' ? 'E' : ''}${stage === 'critical' || stage === 'wrecked' ? 'T' : ''}${stage === 'wrecked' ? 'O' : ''}`;
+    if (warnKey !== this.lastWarnKey) {
+      this.lastWarnKey = warnKey;
+      this.warnLampEls.engine.classList.toggle('hd-lit', warnKey.includes('E'));
+      this.warnLampEls.temp.classList.toggle('hd-lit', warnKey.includes('T'));
+      this.warnLampEls.oil.classList.toggle('hd-lit', warnKey.includes('O'));
+    }
   }
 
   // ── Speedometer ────────────────────────────────────────────────────────

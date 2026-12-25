@@ -32,8 +32,14 @@ until each release is approved.
   + `assets/index-BgNZp526.css`; live `qa:garage` 10/10, `qa:aaa` 20/20,
   `qa:handling` 9/9, `qa:smoke` pass, 0 console issues. Driver-eye POV rig is
   still W15; `KeyC` cycles the original 3 exterior modes until then.
-- Next: W14 (damage 2.0 + wear + Game Over), W15 (driver POV), W16–W19
-  (v0.6.0), then W20–W23 (v0.7.0).
+- **W14 done** on `feat/v0.6-foundation` (`docs/handoffs/W14.md`):
+  damage 2.0 (tuned formula, stages, critical leak, damaged-only wear),
+  staged smoke/fire/sparks/lamps/hazards, staged audio, always-on HUD
+  integrity + warning lamps + directional hit popup, Game Over overlay with
+  RESTART/TITLE, R never repairs/escapes, save/continue HP rules (wrecked
+  never saved, low saves load clamped ≥25%), `qa:damage` (36 checks).
+- Next: W15 (driver-eye POV + interiors + steering wheel), W16–W19 (v0.6.0),
+  then W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 
@@ -93,7 +99,13 @@ until each release is approved.
   frame-rate-independent tilt/heave smoothing, 6-speed auto, drift +
   countersteer, boost, terrain-aware grip, static crash impacts that stop the
   car (no bounce) with damage, camera shake, HUD crash banner, audio crash,
-  smoke/dust, skid marks. Handling pass v0.5.3: proportional steering
+  smoke/dust, skid marks. **Damage 2.0 (W14)**: HP/stages (healthy ≥100%,
+  light ≥75%, moderate ≥50%, heavy ≥25%, critical >0, wrecked 0) per vehicle
+  spec; `ΔHP = 0.48·v^1.5·massFactor·dirFactor·kindFactor·damageTaken` with a
+  3 m/s cosmetic floor; stage power/top-speed/brake/steer-pull effects;
+  critical leak 0.75–1.5 HP/s while moving; damaged-only wear (redline/boost
+  0.4 HP/s, offroad 0.3 HP/s, cap 0.6); wreck locks controls; R repositions
+  without repairing and never escapes Game Over. Handling pass v0.5.3: proportional steering
   authority (yaw limit scales with wheel angle so taps make tidy corrections
   and full lock reaches the grip limit), 25 m/s² lateral grip (+5 m/s²
   downforce to 30 at 70 m/s, 2.6–3.1 g), 20/s lateral bleed, 24/s yaw
@@ -181,20 +193,29 @@ until each release is approved.
   arrow, beacon, finish card, T retry, best time persisted under
   `horizon-drive.sprint.v1`.
 - HUD: speedometer with RPM/boost/gear, minimap (static raster or endless
-  ribbon + traffic dots), clock/surface/FPS, drift score, toasts, crash damage
-  banner.
+   ribbon + traffic dots), clock/surface/FPS, drift score, toasts, crash
+  damage banner. W14: always-visible damage card with chassis condition +
+  integrity HP bar, `ENG`/`OIL`/`TEMP` warning lamps (engine heavy+, temp
+  critical+, oil wrecked), stage/HP classes + vignette, directional hit
+  popup (`-N HP`).
 - Menus: cinematic title (New Drive, Endless Highway, Horizon Sprint,
   Settings, plus Continue when a save exists), pause (Resume, Endless
   Highway, Horizon Sprint, Restart Drive, Settings, Save & Quit; the endless
   entry hides while already on the highway), settings (quality, FOV, volume,
-  mute, sensitivity, camera shake, day length), focus trap, responsive layout
+  mute, sensitivity, camera shake, day length), **Game Over** (W14: cause,
+  vehicle, distance, top speed, run time, drift score, RESTART / TITLE;
+  autosave never writes a wrecked car), focus trap, responsive layout
   including a compact landscape-phone title that keeps every action above the
   fold.
 - Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
-  pause bus.
+  pause bus. W14 damage layer: rough running/pitch/gain by stage, boost gain
+  scaled by health, misfire pops, critical chime, fire crackle, Game Over
+  stinger, crash crunch scaled by HP loss.
 - Save: versioned, validated, autosave every 20 s, in-memory fallback;
   optional `endless` progress (`s`, lateral, anchor) is backward compatible
-  with v1 saves and sanitized/clamped on load.
+  with v1 saves and sanitized/clamped on load. W14 health rules: save v2
+  stores healthy HP, rejects wrecked states (≤0), never clamps upward on
+  save, and clamps low HP up to ≥25% on load (Continue).
 - Link previews: Open Graph + Twitter `summary_large_image` metadata,
   canonical URL, VideoGame JSON-LD (copy updated in v0.5.0 for elevated
   viaducts and the 96-car fleet), and a generated 1200×630 `public/og.jpg`
@@ -208,9 +229,9 @@ until each release is approved.
   (9 checks: launch, tap precision, full-lock grip, release settle,
   180 km/h stability, braking, handbrake recovery; pauses static traffic via
   `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
-  `qa:preview` (21 checks), `qa:visual` (18 shots) all pass with 0 console
-  issues; screenshots refreshed in `docs/screenshots/` (incl. `mobile.jpg`);
-  log in `docs/QA.md`.
+  `qa:garage` (10 checks), `qa:damage` (36 checks), `qa:preview` (21 checks),
+  `qa:visual` (18 shots) all pass with 0 console issues; screenshots
+  refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
   `qa:aaa` passes against the live URL. Keep the deploy in sync after every
@@ -334,6 +355,8 @@ npm run qa:endless # endless streaming, traffic, crash, save/resume
 npm run qa:mobile # touch controls on an emulated phone
 npm run qa:crash  # deterministic direction-aware crash physics probe
 npm run qa:handling # grip, steering precision and handbrake recovery probe
+npm run qa:garage # roster, garage, GLB footprints and fallback
+npm run qa:damage # damage 2.0, leak/wear, Game Over, save health rules
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
 npm run og        # regenerate public/og.jpg from a local preview

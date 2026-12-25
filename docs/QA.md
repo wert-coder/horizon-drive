@@ -571,6 +571,25 @@ for the three new vehicles, spec-scaled HUD/audio/wind/camera and save v2.
 | Suite | Local: `check` + `build` pass (JS 975.91 kB / 275.10 kB gzip, CSS 68.20 kB); `qa` smoke, `qa:sprint`, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
 | Live (production) | Bundle `assets/index-RRYPNf1n.js` + `assets/index-BgNZp526.css`, Worker version `b18d919a-b8cf-4d4d-92cc-a6568d2fa45e`. Live: `qa:garage` 10/10 (all 4 GLBs served, roster/cockpit/footprint/paint/save/fallback/phone fit), `qa:aaa` 20/20, `qa:handling` 9/9 (0–100 4.95 s, tap 6.2°/3.0 m, full lock 15.0°, 165 km/h 5.7°, brake 1.76 s), `qa:smoke` pass; 0 console issues |
 
+### v0.6.0 W14 — damage 2.0, wear, Game Over & staged FX
+
+User request: staged crash damage/wear, critical leak, damaged-only wear,
+Game Over overlay with restart/title, staged visuals & audio, HP save rules.
+
+| Area | Result |
+|---|---|
+| Impact formula (`qa:damage`) | Closing-speed brackets hit: 15 km/h tap 4.08 HP (3–5), 50 km/h 24.85 HP (20–28), 100 km/h 70.27 HP (65–80); monotonic 4.09 < 10.86 < 25.14 < 42.93 < 70.28 HP across 15/29/50/72/100 km/h; sub-3 m/s contact cosmetic (0 HP); probes side-effect-free |
+| Direction / kind / mass | Direction: side 49.37 (1.15×) > front-corner 47.23 (1.10×) > front 42.93 (1.00×) > rear-corner 40.79 (0.95×) > rear 36.49 (0.85×). Kind: building 55.81 (1.3×) > rock 47.23 (1.1×) > traffic 42.93 > tree 38.64 (0.9×) > pole 30.05 (0.7×). Mass + roster durability: hatch 1.30× > gt 1.00× > muscle 0.82× > trail 0.65× |
+| Stages + HUD | HP boundaries map 75/74→light/moderate, 50/49→moderate/heavy, 25/24→heavy/critical; critical cap 131.3 km/h (175×0.75), heavy 154 (175×0.88), moderate 175; HUD shows `15 / 100 HP` (bar 15%), `ENG`+`TEMP` lamps at critical, `ENG` only at heavy, all quiet at moderate, stage/HP classes on HUD root + damage card |
+| Stage feel | Real acceleration from rest: healthy 51.9 > heavy 47.3 > critical 36.4 km/h; leak 0 while stationary; no passive wear on healthy tarmac even boosting (100 HP, 0 damage, 0 leak); damaged-only boost wear 0.4 HP/s (39.36 → 39.04) |
+| Critical leak → wreck | Leak peaks 1.3 HP/s while moving, drains moving HP to 0 → wrecked (damage 1.0, leak 0), Game Over summary populated (cause `leak`, distance, top speed, run time, drift, vehicle `gt`), overlay shows `CRITICAL ENGINE LEAK` / `HORIZON GT` / stats + RESTART + TITLE, wrecked HUD at 0 HP lights all 3 lamps + `hd-wrecked`/`hd-state-wrecked`, burning wreck FX observed (fire 9, smoke 29, hazards blinking), controls locked / session time frozen |
+| R / Escape / TITLE | R and Escape in Game Over keep `mode=gameover`, HP 0, view `gameover`; R during play on 25 HP repositions on tarmac without repairing; Game Over TITLE returns to title with fresh full-HP orbit car, HUD hidden, stored save untouched |
+| Save/Continue health | Healthy save at 62 HP; leak autosave stored alive HP 2.6 (never 0); wrecked `saveNow()` returns false and does not overwrite the stored save/timestamp; Continue clamps low saved HP to 25% (`25 / 100 HP`, heavy); pause at 10 HP saves live HP; reload + Continue clamps to 25%, survives wreck rejection |
+| Restart | Direct `setHp(0)` wreck opens Game Over `CHASSIS FAILURE`; RESTART resets to 100/100 HP, distance < 0.02 km, drift 0, session < 1.5 s, controls unlocked, smoke/fire/sparks 0, overlay closed, HUD live |
+| FX / audio | Pooled engine fire (drag/rise/grow), staged smoke, wear sparks (light/moderate), wrecked hazard blink 0.85 Hz, night headlamp flicker at heavy+; audio stage roughness, boost health scaling, misfire pops, critical chime, fire crackle, Game Over stinger, crash crunch scaled by HP loss |
+| Visual review | Game Over overlay 1440×900 and 390×844; damaged HUD at 40/100 HP |
+| Local suite | `check` + `build` pass; `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`

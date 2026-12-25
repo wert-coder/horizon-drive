@@ -435,6 +435,7 @@ export class Car {
   private dustPoints!: THREE.Points;
   private sparkPoints!: THREE.Points;
   private debrisPoints!: THREE.Points;
+  private firePoints!: THREE.Points;
   private smokePos!: THREE.BufferAttribute;
   private smokeSize!: THREE.BufferAttribute;
   private smokeAlpha!: THREE.BufferAttribute;
@@ -447,18 +448,29 @@ export class Car {
   private debrisPos!: THREE.BufferAttribute;
   private debrisSize!: THREE.BufferAttribute;
   private debrisAlpha!: THREE.BufferAttribute;
+  private firePos!: THREE.BufferAttribute;
+  private fireSize!: THREE.BufferAttribute;
+  private fireAlpha!: THREE.BufferAttribute;
   private readonly smokeData = this.makeParticleData();
   private readonly dustData = this.makeParticleData();
   private readonly sparkData = this.makeParticleData();
   private readonly debrisData = this.makeParticleData();
+  private readonly fireData = this.makeParticleData();
   private smokeCursor = 0;
   private dustCursor = 0;
   private sparkCursor = 0;
   private debrisCursor = 0;
+  private fireCursor = 0;
   private smokeAccum = 0;
   private dustAccum = 0;
   private smokeIdleAccum = 0;
+  private fireAccum = 0;
+  private sparkWearAccum = 0;
+  private lastLampLevel = -1;
   private randState = 0x2f6e2b1;
+  private probeActive = false;
+  private probeHpLoss = 0;
+  private probeDirection: ImpactDirection = 'front';
   private readonly headlights: THREE.SpotLight[] = [];
 
   constructor(
@@ -993,8 +1005,18 @@ export class Car {
   setNight(night: number): void {
     const n = clamp(finite(night, 0), 0, 1);
     this.night = n;
+    this.applyLamps(n, true);
+  }
+
+  /** Apply a headlight output level (0..1); damaged lamps flicker. */
+  private applyLamps(level: number, force = false): void {
+    const n = clamp(finite(level, 0), 0, 1);
+    if (!force && Math.abs(n - this.lastLampLevel) < 0.02) return;
+    this.lastLampLevel = n;
     const intensity = 2 + 46 * n;
-    for (const light of this.headlights) light.intensity = intensity;
+    for (let i = 0; i < this.headlights.length; i++) {
+      this.headlights[i].intensity = intensity;
+    }
     this.headMat.emissiveIntensity = 1.0 + 2.8 * n;
     this.model?.setHeadlights(n);
   }
@@ -1042,9 +1064,20 @@ export class Car {
     speed: number;
     hold: number;
     damage: number;
+    hp: number;
+    maxHp: number;
+    hpLoss: number;
+    stage: ReturnType<typeof stageFor>;
+    direction: ImpactDirection;
     yawRate: number;
     impactYawRate: number;
   } {
+    const savedHp = this.hp;
+    const savedWrecked = this.wrecked;
+    const savedCause = this.wreckCause;
+    const savedInvuln = this.invulnUntil;
+    const savedLeak = this.leakRateNow;
+    const savedSide = this.damageSide;
     const cvx = finite(spec.colliderVx ?? 0, 0);
     const cvz = finite(spec.colliderVz ?? 0, 0);
     const kind: ColliderKind = spec.kind ?? 'traffic';
@@ -1082,23 +1115,46 @@ export class Car {
     this.lastDamageVisual = -1;
     this.applyDamageVisual(true);
     this.crashCooldowns = new WeakMap<Collider, number>();
-    this.applySolidContact(
-      collider,
-      spec.nx,
-      spec.nz,
-      Math.max(0, finite(spec.push ?? 0, 0)),
-      this.pos.x + finite(spec.contactDx ?? 0, 0),
-      this.pos.z + finite(spec.contactDz ?? 0, 0),
-    );
-    return {
+    this.probeActive = true;
+    this.probeHpLoss = 0;
+    this.probeDirection = 'front';
+    try {
+      this.applySolidContact(
+        collider,
+        spec.nx,
+        spec.nz,
+        Math.max(0, finite(spec.push ?? 0, 0)),
+        this.pos.x + finite(spec.contactDx ?? 0, 0),
+        this.pos.z + finite(spec.contactDz ?? 0, 0),
+      );
+    } finally {
+      this.probeActive = false;
+    }
+    const result = {
       vx: this.vel.x,
       vz: this.vel.z,
       speed: Math.hypot(this.vel.x, this.vel.z),
       hold: this.crashHold,
       damage: this.damage,
+      hp: this.hp,
+      maxHp: this.spec.maxHp,
+      hpLoss: this.probeHpLoss,
+      stage: stageFor(this.hp, this.spec.maxHp),
+      direction: this.probeDirection,
       yawRate: this.yawRate,
       impactYawRate: this.impactYawRate,
     };
+    // A probe is side-effect free: restore the live gameplay health state.
+    this.hp = savedHp;
+    this.wrecked = savedWrecked;
+    this.wreckCause = savedCause;
+    this.invulnUntil = savedInvuln;
+    this.leakRateNow = savedLeak;
+    this.damageSide = savedSide;
+    this.lastDamageVisual = -1;
+    this.applyDamageVisual(true);
+    this.syncTelemetry();
+    return result;
   }
 
   update(dt: number, controls: CarControls): void {
@@ -1202,7 +1258,7 @@ export class Car {
 
   /** Clear pooled FX and re-apply current paint/damage to the visuals. */
   private restoreEffects(): void {
-    const pools = [this.smokeData, this.dustData, this.sparkData, this.debrisData];
+    const pools = [this.smokeData, this.dustData, this.sparkData, this.debrisData, this.fireData];
     for (let p = 0; p < pools.length; p++) {
       const d = pools[p];
       d.life.fill(0);
@@ -1217,9 +1273,13 @@ export class Car {
     this.sparkAlpha.needsUpdate = true;
     this.debrisSize.needsUpdate = true;
     this.debrisAlpha.needsUpdate = true;
+    this.fireSize.needsUpdate = true;
+    this.fireAlpha.needsUpdate = true;
     this.smokeAccum = 0;
     this.dustAccum = 0;
     this.smokeIdleAccum = 0;
+    this.fireAccum = 0;
+    this.sparkWearAccum = 0;
 
     const model = this.model;
     if (model) {
@@ -1939,6 +1999,8 @@ export class Car {
     this.impactYawRate = 0;
     this.drifting = false;
     this.applyDamageVisual(true);
+    // Immediate engine fire burst so the wreck reads before the overlay opens.
+    for (let i = 0; i < 10; i++) this.spawnEngineFire();
     this.syncTelemetry();
     this.onWreck?.(cause);
   }
@@ -2000,27 +2062,33 @@ export class Car {
       if (hold > this.crashHold) this.crashHold = hold;
     }
 
+    if (this.probeActive) {
+      this.probeHpLoss = hpLoss;
+      this.probeDirection = direction;
+    }
     if (hpLoss > 0) {
       this.hp = Math.max(0, this.hp - hpLoss);
       if (Math.abs(localLat) > 0.08) this.damageSide = localLat >= 0 ? 1 : -1;
       this.applyDamageVisual();
-      if (this.hp <= 0) this.wreck(damageKind);
+      if (this.hp <= 0 && !this.probeActive) this.wreck(damageKind);
     }
 
-    this.onCrash?.(intensity, kind);
-    this.onImpact?.({
-      kind: collider?.tag ?? kind,
-      colliderId: collider?.id,
-      closingSpeed: impact,
-      intensity,
-      hpLoss,
-      direction,
-      x: cx,
-      y: cy,
-      z: cz,
-      nx,
-      nz,
-    });
+    if (!this.probeActive) {
+      this.onCrash?.(intensity, kind);
+      this.onImpact?.({
+        kind: collider?.tag ?? kind,
+        colliderId: collider?.id,
+        closingSpeed: impact,
+        intensity,
+        hpLoss,
+        direction,
+        x: cx,
+        y: cy,
+        z: cz,
+        nx,
+        nz,
+      });
+    }
 
     // Body jolt (spring settles quickly; no upward hop of the chassis).
     const frontal = -(nx * fx + nz * fz);
@@ -2180,13 +2248,14 @@ export class Car {
     this.bodyHeave += (heaveTarget - this.bodyHeave) * k;
     this.bodyPivot.position.y = this.bodyHeave;
 
-    /* Lights + flames. */
-    const braking =
-      this.crashHold > 0 ||
-      this.wrecked ||
-      (controls.brake > 0.08 && vF > 0.5) ||
-      (controls.throttle > 0.08 && vF < -0.5) ||
-      (controls.handbrake && speed > 2);
+    /* Lights + flames. Wrecked cars blink hazards; damaged lamps flicker. */
+    const hazardOn = this.wrecked && Math.sin(this.time * Math.PI * 2 * 0.85) > 0;
+    const braking = this.wrecked
+      ? hazardOn
+      : this.crashHold > 0 ||
+        (controls.brake > 0.08 && vF > 0.5) ||
+        (controls.throttle > 0.08 && vF < -0.5) ||
+        (controls.handbrake && speed > 2);
     this.brakeMat.emissiveIntensity = braking ? 3.6 : 0.55;
     this.reverseMat.emissiveIntensity = this.gear === -1 ? 2.2 : 0;
 
@@ -2206,6 +2275,20 @@ export class Car {
     }
     if (this.model && this.driverView) {
       this.model.setSteerAngle(this.steerAngle);
+    }
+
+    /* Damaged headlights stutter; healthy lamps track the night level. */
+    const lampStage = stageFor(this.hp, this.spec.maxHp);
+    if (
+      this.night > 0.04 &&
+      (lampStage === 'heavy' || lampStage === 'critical' || lampStage === 'wrecked')
+    ) {
+      const t = this.time * 31.7;
+      const flick = Math.sin(t) * Math.sin(t * 0.47 + 1.3) > 0.05 ? 1 : 0.22;
+      const level = this.night * flick * (lampStage === 'wrecked' ? 0.35 : 0.78);
+      this.applyLamps(level);
+    } else {
+      this.applyLamps(this.night);
     }
   }
 
@@ -2260,6 +2343,10 @@ export class Car {
     this.debrisPos = this.debrisPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
     this.debrisSize = this.debrisPoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
     this.debrisAlpha = this.debrisPoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
+    this.firePoints = this.makePoints(this.fireData, 0xff7b2e, true);
+    this.firePos = this.firePoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    this.fireSize = this.firePoints.geometry.getAttribute('aSize') as THREE.BufferAttribute;
+    this.fireAlpha = this.firePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
   }
 
   private makeParticleData(): ParticleData {
@@ -2310,15 +2397,45 @@ export class Car {
     const speed = Math.hypot(this.vel.x, this.vel.z);
     const grounded = !this.airborne;
     const stage = stageFor(this.hp, this.spec.maxHp);
-    if (dt > 0 && (this.wrecked || stage === 'critical' || stage === 'heavy')) {
-      const rate = this.wrecked ? 24 : stage === 'critical' ? 10 : 3.5;
-      this.smokeIdleAccum += rate * dt;
+    const smokeRate = this.wrecked
+      ? 24
+      : stage === 'critical'
+        ? 10
+        : stage === 'heavy'
+          ? 3.5
+          : stage === 'moderate'
+            ? 1.1
+            : 0;
+    if (dt > 0 && smokeRate > 0) {
+      this.smokeIdleAccum += smokeRate * dt;
       while (this.smokeIdleAccum >= 1) {
         this.smokeIdleAccum -= 1;
         this.spawnEngineSmoke();
       }
     } else if (dt > 0) {
       this.smokeIdleAccum = 0;
+    }
+    /* Engine fire: critical cars burn; wrecked cars are a fire/smoke cloud. */
+    const fireRate = this.wrecked ? 17 : stage === 'critical' ? 6.5 : 0;
+    if (dt > 0 && fireRate > 0) {
+      this.fireAccum += fireRate * dt;
+      while (this.fireAccum >= 1) {
+        this.fireAccum -= 1;
+        this.spawnEngineFire();
+      }
+    } else if (dt > 0) {
+      this.fireAccum = 0;
+    }
+    /* Light/moderate damage throws the occasional wear spark off the body. */
+    if (dt > 0 && !this.wrecked && speed > 4 && (stage === 'light' || stage === 'moderate')) {
+      const sparkRate = stage === 'moderate' ? 1.8 : 0.6;
+      this.sparkWearAccum += sparkRate * dt;
+      while (this.sparkWearAccum >= 1) {
+        this.sparkWearAccum -= 1;
+        this.spawnWearSpark();
+      }
+    } else if (dt > 0) {
+      this.sparkWearAccum = 0;
     }
     if (dt > 0 && grounded && speed > 3) {
       const offroad = this.surface !== 'asphalt';
@@ -2404,6 +2521,19 @@ export class Car {
       -0.25,
       0.95,
       0.6,
+    );
+    this.integrateParticles(
+      this.fireData,
+      this.firePos,
+      this.fireSize,
+      this.fireAlpha,
+      dt,
+      2.4,
+      2.8,
+      0,
+      0.55,
+      0.92,
+      1.15,
     );
   }
 
@@ -2512,6 +2642,79 @@ export class Car {
     this.smokeData.size[c] = this.smokeData.baseSize[c];
     this.smokeData.alpha[c] = 0.45;
     this.smokeCursor = (c + 1) % PARTICLE_MAX;
+  }
+
+  /** Bright flame licks from under the bonnet (critical / wrecked). */
+  private spawnEngineFire(): void {
+    const fx = Math.sin(this.renderYaw);
+    const fz = Math.cos(this.renderYaw);
+    const c = this.fireCursor;
+    const i3 = c * 3;
+    const ox = (this.rand() - 0.5) * 0.5;
+    const oz = (this.rand() - 0.5) * 0.5;
+    this.fireData.pos[i3] = this.renderPos.x + fx * this.spec.bodyOffset * 0.72 + ox;
+    this.fireData.pos[i3 + 1] = this.renderPos.y + 0.08 + this.rand() * 0.24;
+    this.fireData.pos[i3 + 2] = this.renderPos.z + fz * this.spec.bodyOffset * 0.72 + oz;
+    this.fireData.vel[i3] = this.vel.x * 0.12 + (this.rand() - 0.5) * 1.1;
+    this.fireData.vel[i3 + 1] = 1.1 + this.rand() * 1.8;
+    this.fireData.vel[i3 + 2] = this.vel.z * 0.12 + (this.rand() - 0.5) * 1.1;
+    const life = 0.26 + this.rand() * 0.34;
+    this.fireData.life[c] = life;
+    this.fireData.maxLife[c] = life;
+    this.fireData.baseSize[c] = (this.wrecked ? 0.34 : 0.24) + this.rand() * 0.34;
+    this.fireData.size[c] = this.fireData.baseSize[c];
+    this.fireData.alpha[c] = 0.95;
+    this.fireCursor = (c + 1) % PARTICLE_MAX;
+  }
+
+  /** Small wear sparks scraping off a damaged corner while moving. */
+  private spawnWearSpark(): void {
+    const fx = Math.sin(this.renderYaw);
+    const fz = Math.cos(this.renderYaw);
+    const rx = Math.cos(this.renderYaw);
+    const rz = -Math.sin(this.renderYaw);
+    const side = this.damageSide >= 0 ? 1 : -1;
+    const along = (this.rand() - 0.5) * this.spec.wheelbase * 0.9;
+    const baseX =
+      this.renderPos.x + rx * side * (this.spec.track * 0.5) + fx * along;
+    const baseZ =
+      this.renderPos.z + rz * side * (this.spec.track * 0.5) + fz * along;
+    const baseY = this.renderPos.y + 0.12 + this.rand() * 0.2;
+    const count = 2;
+    for (let n = 0; n < count; n++) {
+      const c = this.sparkCursor;
+      const i3 = c * 3;
+      this.sparkData.pos[i3] = baseX + (this.rand() - 0.5) * 0.16;
+      this.sparkData.pos[i3 + 1] = baseY;
+      this.sparkData.pos[i3 + 2] = baseZ + (this.rand() - 0.5) * 0.16;
+      this.sparkData.vel[i3] = this.vel.x * 0.55 + rx * side * (1.2 + this.rand() * 1.6);
+      this.sparkData.vel[i3 + 1] = 0.5 + this.rand() * 1.6;
+      this.sparkData.vel[i3 + 2] =
+        this.vel.z * 0.55 + rz * side * (1.2 + this.rand() * 1.6);
+      const life = 0.16 + this.rand() * 0.2;
+      this.sparkData.life[c] = life;
+      this.sparkData.maxLife[c] = life;
+      this.sparkData.baseSize[c] = 0.05 + this.rand() * 0.06;
+      this.sparkData.size[c] = this.sparkData.baseSize[c];
+      this.sparkData.alpha[c] = 1;
+      this.sparkCursor = (c + 1) % PARTICLE_MAX;
+    }
+  }
+
+  /** QA/debug readback: active pooled particles and hazard state. */
+  getEffectCounts(): { smoke: number; fire: number; sparks: number; hazards: boolean } {
+    const count = (d: ParticleData): number => {
+      let n = 0;
+      for (let i = 0; i < PARTICLE_MAX; i++) if (d.life[i] > 0) n++;
+      return n;
+    };
+    const hazardOn = this.wrecked && Math.sin(this.time * Math.PI * 2 * 0.85) > 0;
+    return {
+      smoke: count(this.smokeData),
+      fire: count(this.fireData),
+      sparks: count(this.sparkData),
+      hazards: hazardOn,
+    };
   }
 
   /** Emit sparks, debris and smoke at a crash point. Allocation-free. */
@@ -2654,6 +2857,7 @@ export class Car {
     this.scene.remove(this.dustPoints);
     this.scene.remove(this.sparkPoints);
     this.scene.remove(this.debrisPoints);
+    this.scene.remove(this.firePoints);
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         if (!obj.userData.hdShared) obj.geometry.dispose();
@@ -2667,6 +2871,7 @@ export class Car {
       this.dustPoints,
       this.sparkPoints,
       this.debrisPoints,
+      this.firePoints,
     ];
     for (let i = 0; i < pointSystems.length; i++) {
       pointSystems[i].geometry.dispose();
