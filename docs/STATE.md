@@ -73,7 +73,13 @@ until each release is approved.
   on shared lane AI, blind-spot overtakes, impulse recovery, free-slot
   recycle, SAT separation + SAT `overlaps`, staged `'lane'|'contact'|
   'recover'|'recycle'|'blind'`); `qa:lanes` (27 checks, 38.8 s combined
-  soak, 0 overlaps/console issues).
+  soak, 0 overlaps/console issues). Deployed: Worker version
+  `e21f5b8f-46fe-4d69-b9ad-19d54d6f083e`, bundle `assets/index-DO_CZBg2.js`
+  + `assets/index-DzFokzJr.css`. Live QA (0 console issues): `qa:lanes`
+  27/27, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual`
+  pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage`
+  10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov`
+  106/106.
 - Next: W17 solidity + boundary ring (extend W15 camera clearance to
   rails/piers + shared `cameraClearance()`), W18 roads/streaming, W19
   Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).

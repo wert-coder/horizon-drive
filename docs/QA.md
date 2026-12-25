@@ -639,7 +639,7 @@ fleets.
 | Endless natural soak | 14.07 s, 131 samples: 26 natural signal samples, 67 change samples, worst clearance deficit 0, `npcLaneChanges 3 → 8`, contacts Δ0, 0 overlaps, max yaw formula error 5.6e-17 |
 | Combined soak | 38.775 s total (static 103 samples, open-route 56, endless 131): 0 SAT overlaps, 0 side/lane violations, 0 NaN, 0 console issues; `qa:lanes` 27/27 |
 | Local suite | `check` + `build` pass (JS 1,034.86 kB / 292.51 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-DO_CZBg2.js` + `assets/index-DzFokzJr.css`); `qa:lanes` 27/27, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:pov` 106/106, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21; 0 console issues |
-| Live (production) | Pending deploy (recorded in follow-up docs commit) |
+| Live (production) | Bundle `assets/index-DO_CZBg2.js` + `assets/index-DzFokzJr.css`, Worker version `e21f5b8f-46fe-4d69-b9ad-19d54d6f083e`. Live (0 console issues): `qa:lanes` 27/27 (38.77 s combined soak, 0 overlaps; static max cruise 0.232 m, seam wrap 2.02 m step / 0.008 rad, recycle respawn 166 ms, endless soak 131 samples / `npcLaneChanges` 3→8), `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov` 106/106 |
 
 ## Reproduce manually
 
