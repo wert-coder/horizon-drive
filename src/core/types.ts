@@ -49,6 +49,25 @@ export interface RoadQuery {
 
 export type ColliderKind = 'tree' | 'rock' | 'building' | 'pole' | 'traffic';
 
+/** Collider schema v2 shape discriminators (additive; omitted = circle). */
+export type ColliderShapeKind = 'circle' | 'capsule' | 'obb';
+
+/**
+ * Extended semantic tags for solid props/barriers. Legacy colliders may keep
+ * using `ColliderKind`; v2 producers should set both `kind` (broad category)
+ * and `tag` when a more specific damage/sound response is needed.
+ */
+export type ColliderTag =
+  | ColliderKind
+  | 'guardrail'
+  | 'rail'
+  | 'wall'
+  | 'bench'
+  | 'bale'
+  | 'animal'
+  | 'boundary'
+  | 'curb';
+
 export interface Collider {
   x: number;
   y: number;
@@ -72,11 +91,44 @@ export interface Collider {
    */
   vx?: number;
   vz?: number;
+
+  /* ---- Schema v2 additive fields ---- */
+  /** Stable identity for cooldown/contact arbitration (required for moving colliders). */
+  id?: string;
+  /** Footprint shape; defaults to 'circle' when omitted. */
+  shape?: ColliderShapeKind;
+  /** Capsule segment endpoints (world XZ) when shape === 'capsule'. */
+  ax?: number;
+  az?: number;
+  bx?: number;
+  bz?: number;
+  /** Vertical span of the solid volume (m). Omitted = from y to y + height. */
+  yMin?: number;
+  yMax?: number;
+  /** Previous-frame pose for swept moving-collider resolution. */
+  prevX?: number;
+  prevZ?: number;
+  prevYaw?: number;
+  /** Semantic tag for damage response/audio; defaults to `kind`. */
+  tag?: ColliderTag;
 }
 
 export interface ColliderWorld {
   /** Fill `out` with colliders whose footprint overlaps the circle and return it. */
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[];
+  /**
+   * Optional swept broadphase: fill `out` with colliders overlapping the
+   * capsule swept by the circle from (x0,z0) to (x1,z1). Implementations that
+   * omit it remain valid; the solver falls back to `queryNear` around the path.
+   */
+  querySwept?(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[];
 }
 
 export interface CarControls {
@@ -122,6 +174,23 @@ export interface CarTelemetry {
   /** World positions of the four wheels (front-left, front-right, rear-left, rear-right). */
   wheels: THREE.Vector3[];
   airborne: boolean;
+
+  /* ---- Additive v0.6 contracts (optional until all producers migrate) ---- */
+  vehicleId?: string;
+  /** Current hit points; 0 = wrecked. */
+  hp?: number;
+  maxHp?: number;
+  /** 'healthy' | 'light' | 'moderate' | 'heavy' | 'critical' | 'wrecked'. */
+  damageStage?: string;
+  wrecked?: boolean;
+  /** HP/s currently being lost to critical leak / wear. */
+  leakRate?: number;
+  /** Current effective top speed after damage caps (km/h). */
+  speedCapKph?: number;
+  /** Current steering wheel angle (radians, + = right). */
+  steerAngle?: number;
+  /** Seconds of respawn invulnerability remaining (multiplayer). */
+  invulnSeconds?: number;
 }
 
 export interface HudData {
@@ -131,6 +200,61 @@ export interface HudData {
   timeOfDay: number;
   distanceKm: number;
   driftScore: number;
+  /** Additive: active camera mode label for HUD/gamepad helpers. */
+  cameraMode?: CameraMode;
+  /** Additive: race / Time Trial overlay state. */
+  race?: RaceHudData | null;
+  /** Additive: true while the player car is wrecked (game over / respawn beat). */
+  wrecked?: boolean;
+}
+
+/** Camera modes. Index order is the cycle used by KeyC / touch camera button. */
+export type CameraMode = 'chase' | 'far' | 'hood' | 'driver';
+
+/** Active world simulation backing the player. */
+export type WorldKind = 'static' | 'endless' | 'circuit';
+
+/** High-level play activities routed by main.ts. */
+export type PlayMode = 'free' | 'sprint' | 'endless' | 'time-trial' | 'race';
+
+export interface RaceStandingHud {
+  id: string;
+  name: string;
+  position: number;
+  lap: number;
+  /** Gap to leader in seconds (estimated) or metres when no clock available. */
+  gap?: number;
+  finished?: boolean;
+  finishTime?: number;
+  bestLap?: number | null;
+  isLocal?: boolean;
+  vehicleId?: string;
+  connected?: boolean;
+}
+
+export interface RaceHudData {
+  mode: 'time-trial' | 'race';
+  phase: 'lobby' | 'countdown' | 'racing' | 'finished';
+  lap: number;
+  totalLaps: number;
+  position: number;
+  totalRacers: number;
+  raceTime: number;
+  lapTime: number;
+  lastLap: number | null;
+  bestLap: number | null;
+  /** Seconds remaining on the start countdown (0 when racing). */
+  countdown: number;
+  wrongWay: boolean;
+  finished: boolean;
+  finishTime: number;
+  /** 0..2 current sector. */
+  sector?: number;
+  /** Seconds of respawn invulnerability remaining. */
+  invulnSeconds?: number;
+  /** True while waiting to auto-respawn after a multiplayer wreck. */
+  respawning?: boolean;
+  standings?: readonly RaceStandingHud[];
 }
 
 export interface GameSettings {
@@ -146,6 +270,10 @@ export interface GameSettings {
   fov: number;
   /** Camera shake multiplier. 0..1. */
   cameraShake: number;
+  /** Additive v0.6: preferred camera mode (persisted; defaults to chase). */
+  cameraMode?: CameraMode;
+  /** Additive v0.6: reduced first-person head shake. */
+  driverShake?: boolean;
 }
 
 export interface MenuCallbacks {
@@ -157,6 +285,14 @@ export interface MenuCallbacks {
   onRestart(): void;
   onSaveQuit(): void;
   onSettingsChange(settings: GameSettings): void;
+  /** Additive v0.6: Horizon Ring solo Time Trial. */
+  onStartTimeTrial?(): void;
+  /** Additive v0.7: Multiplayer lobby entry. */
+  onStartMultiplayer?(): void;
+  /** Additive: quit to title from game over / results. */
+  onQuitToTitle?(): void;
+  /** Additive: leave the active multiplayer race. */
+  onLeaveRace?(): void;
 }
 
 export interface SprintState {
@@ -175,4 +311,68 @@ export interface SprintState {
   /** Time of the last completed run in seconds, or null. */
   lastTime: number | null;
   newBest: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Additive v0.6 contracts (shared damage / race / multiplayer)        */
+/* ------------------------------------------------------------------ */
+
+/** Normalized driving command used by local input, bots and netcode. */
+export interface DriveInput {
+  /** -1..1 */
+  steer: number;
+  /** 0..1 */
+  throttle: number;
+  /** 0..1 */
+  brake: number;
+  handbrake: boolean;
+  boost: boolean;
+  /** Optional horn (local player only). */
+  horn?: boolean;
+}
+
+export type ImpactDirectionName = 'front' | 'front-corner' | 'side' | 'rear' | 'rear-corner';
+
+/** Structured impact emitted by the car solver once per contact event. */
+export interface ImpactEvent {
+  /** Semantic collider tag (or 'traffic' / 'boundary'). */
+  kind: ColliderTag | ImpactKind;
+  /** Stable collider id when available (traffic car / prop instance). */
+  colliderId?: string;
+  /** Closing speed along the contact normal (m/s, >= 0). */
+  closingSpeed: number;
+  /** Impact intensity 0..1 used for camera shake/FX. */
+  intensity: number;
+  /** Damage after invulnerability checks (HP units, >= 0). */
+  hpLoss: number;
+  /** Contact direction in the player's local frame. */
+  direction: ImpactDirectionName;
+  /** World contact point. */
+  x: number;
+  y: number;
+  z: number;
+  /** Contact normal pointing away from the obstacle toward the player body. */
+  nx: number;
+  nz: number;
+}
+
+/** Data shown on the single-player Game Over overlay. */
+export interface GameOverSummary {
+  vehicleId: string;
+  distanceKm: number;
+  topSpeedKph: number;
+  driftScore: number;
+  cause: string;
+  /** Total play time in seconds when available. */
+  playTime?: number;
+}
+
+/** Windowing/game-over snapshot flags exposed by QA hooks. */
+export interface SessionFlags {
+  mode: PlayMode;
+  worldKind: WorldKind;
+  paused: boolean;
+  wrecked: boolean;
+  gameOver: boolean;
+  raceActive: boolean;
 }

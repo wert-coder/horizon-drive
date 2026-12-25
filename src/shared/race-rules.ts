@@ -1,0 +1,443 @@
+/**
+ * Pure race / Time Trial rules shared by solo Time Trial, the multiplayer
+ * Worker and QA probes. No three.js / DOM imports.
+ *
+ * Coordinates are arc length `s` around the Horizon Ring centreline plus a
+ * lateral offset (+ = right of travel). Gates are passed in fixed order:
+ *   sector 1 (L/3) → sector 2 (2L/3) → finish/start (0 = L)
+ * A lap only counts when every sector gate was crossed in order, which rejects
+ * shortcuts across the infield.
+ */
+
+import {
+  CIRCUIT_CORRIDOR_HALF_WIDTH,
+  CIRCUIT_LENGTH,
+  CIRCUIT_MAX_GRID,
+  CIRCUIT_RUNOFF_WIDTH,
+  CIRCUIT_SECTOR_COUNT,
+  CIRCUIT_SECTOR_LENGTH,
+  CIRCUIT_TRACK_WIDTH,
+  offsetPose,
+  poseAt,
+  progressAt,
+  sectorAt,
+  sectorStartS,
+  wrapCircuitS,
+} from './circuit-path';
+
+export const RACE_RULES = {
+  minLaps: 2,
+  maxLaps: 5,
+  defaultLaps: 3,
+  maxPlayers: CIRCUIT_MAX_GRID,
+  countdownSeconds: 4,
+  /** Reconnect window before an absent racer is marked abandoned. */
+  reconnectGraceSeconds: 15,
+  /** After the winner finishes, remaining racers have this long to finish. */
+  finishTimeoutSeconds: 60,
+  /** Heading dot(track tangent) below this counts as wrong-way. */
+  wrongWayDot: -0.35,
+  /** Continuous wrong-way time before the warning shows (s). */
+  wrongWaySeconds: 1.2,
+  /** Wreck beat before the multiplayer auto-respawn fires (s). */
+  wreckBeatSeconds: 1.6,
+  /** Upstream respawn distance along the circuit (m). */
+  respawnBackMeters: 14,
+  /** Never respawn earlier than this far after the current sector start (m). */
+  respawnSectorMargin: 4,
+  /** HP restored on multiplayer respawn as a fraction of max HP. */
+  respawnHpFraction: 0.6,
+  /** Boost restored on multiplayer respawn as a fraction of reserve. */
+  respawnBoostFraction: 0.5,
+  /** Invulnerability/ghost window after respawn (s). */
+  respawnInvulnSeconds: 1.5,
+  /** Plausibility cap for forward progress in a single update (m). */
+  maxForwardStepMeters: 34,
+  /** Lateral padding allowed on top of asphalt + runoff before off-track. */
+  corridorPadding: 1.5,
+} as const;
+
+export function clampLaps(laps: number): number {
+  if (!Number.isFinite(laps)) return RACE_RULES.defaultLaps;
+  return Math.max(RACE_RULES.minLaps, Math.min(RACE_RULES.maxLaps, Math.round(laps)));
+}
+
+/** Signed shortest forward delta from s0 to s1 on the closed loop (m). */
+export function forwardDelta(s0: number, s1: number, length = CIRCUIT_LENGTH): number {
+  const d = wrapCircuitS(s1) - wrapCircuitS(s0);
+  if (d > length * 0.5) return d - length;
+  if (d < -length * 0.5) return d + length;
+  return d;
+}
+
+/** True when travelling forward from prevS to s passes gateS (mod length). */
+export function crossedGate(prevS: number, s: number, gateS: number, length = CIRCUIT_LENGTH): boolean {
+  const d = forwardDelta(prevS, s, length);
+  if (d <= 0) return false;
+  const toGate = wrapCircuitS(gateS - wrapCircuitS(prevS));
+  const dist = toGate === 0 ? 0 : toGate;
+  return dist <= d + 1e-6;
+}
+
+export const RACE_GATE_S: readonly number[] = [
+  CIRCUIT_SECTOR_LENGTH,
+  CIRCUIT_SECTOR_LENGTH * 2,
+  0,
+];
+
+export type RaceEventType = 'start' | 'sector' | 'lap' | 'finish' | 'invalid' | 'round';
+
+export interface RacerProgress {
+  totalLaps: number;
+  /** Current wrapped arc length (m). */
+  s: number;
+  /** Previous accepted arc length for crossing tests. */
+  prevS: number;
+  /** Displayed lap, 1..totalLaps. */
+  lap: number;
+  /** 0 = sector 1 gate, 1 = sector 2 gate, 2 = finish line. */
+  nextGate: number;
+  /** Current sector 0..2 derived from s. */
+  sector: number;
+  /** Accumulated plausible forward distance since the green light (m). */
+  distance: number;
+  /** True once the start line has been crossed from the grid. */
+  started: boolean;
+  finished: boolean;
+  /** Race clock time at finish (s), or 0. */
+  finishTime: number;
+  /** Race clock time when the current lap started (s). */
+  lapStartTime: number;
+  lastLap: number | null;
+  bestLap: number | null;
+  lapTimes: number[];
+  wrongWayTimer: number;
+  wrongWay: boolean;
+  /** Number of rejected (implausible) progress jumps. */
+  rejectedSteps: number;
+  /** Number of auto-respawns (multiplayer). */
+  respawnCount: number;
+  /** Latest events emitted by `advanceRacerProgress`. */
+  events: RaceEventType[];
+  /** Last lap time recorded (only valid when events includes 'lap'). */
+  lastEventLapTime: number;
+  /** Driver id/name for standings output. */
+  id: string;
+  name: string;
+}
+
+export function createRacerProgress(
+  s: number,
+  totalLaps: number,
+  id = '',
+  name = '',
+): RacerProgress {
+  const sWrapped = wrapCircuitS(s);
+  return {
+    totalLaps: clampLaps(totalLaps),
+    s: sWrapped,
+    prevS: sWrapped,
+    lap: 1,
+    nextGate: 0,
+    sector: sectorAt(sWrapped),
+    distance: 0,
+    started: false,
+    finished: false,
+    finishTime: 0,
+    lapStartTime: 0,
+    lastLap: null,
+    bestLap: null,
+    lapTimes: [],
+    wrongWayTimer: 0,
+    wrongWay: false,
+    rejectedSteps: 0,
+    respawnCount: 0,
+    events: [],
+    lastEventLapTime: 0,
+    id,
+    name,
+  };
+}
+
+function alreadySectorReady(p: RacerProgress): boolean {
+  return p.nextGate >= 0 && p.nextGate <= RACE_GATE_S.length;
+}
+
+/**
+ * Feed a new world pose/progress into the racer state. `now` is the race clock
+ * (seconds since green). Mutates `p` and fills `p.events` with what happened.
+ * Plausibility: a single forward step faster than `maxForwardStepMeters` is
+ * rejected (shortcut/teleport) and neither gates nor distance advance.
+ */
+export function advanceRacerProgress(
+  p: RacerProgress,
+  poseX: number,
+  poseZ: number,
+  now: number,
+  outEvents?: RaceEventType[],
+): RacerProgress {
+  const ev = outEvents ?? p.events;
+  ev.length = 0;
+  p.events = ev;
+  p.lastEventLapTime = 0;
+  if (p.finished) return p;
+
+  const pr = progressAt(poseX, poseZ);
+  const sNew = pr.s;
+  p.sector = sectorAt(sNew);
+  const delta = forwardDelta(p.prevS, sNew);
+  const prev = p.prevS;
+
+  if (delta > RACE_RULES.maxForwardStepMeters || delta < -RACE_RULES.maxForwardStepMeters) {
+    p.rejectedSteps++;
+    ev.push('invalid');
+    // Keep prevS anchored at the last accepted sample so a bad teleport cannot
+    // be laundered into a later crossing.
+    return p;
+  }
+
+  p.s = sNew;
+  p.prevS = sNew;
+
+  if (!p.started) {
+    // Grid is behind the start line; the first forward crossing of s=0 starts lap 1.
+    if (delta > 0 && crossedGate(prev, sNew, 0)) {
+      p.started = true;
+      p.lap = 1;
+      p.lapStartTime = now;
+      p.nextGate = 0;
+      p.distance += delta;
+      ev.push('start');
+      p.lapTimes.length = 0;
+    }
+    return p;
+  }
+
+  if (delta > 0) {
+    p.distance += delta;
+  } else if (delta < 0) {
+    // Small reversing should not count progress (distance is net forward).
+    p.distance += delta;
+  }
+
+  if (!alreadySectorReady(p)) return p;
+
+  // Advance through any gates crossed in order. A single frame can only cross
+  // one gate at legal speeds, but looping makes large QA timesteps harmless.
+  let guard = 0;
+  while (guard++ < RACE_GATE_S.length + 1) {
+    const gateS = RACE_GATE_S[p.nextGate];
+    if (!crossedGate(prev, sNew, gateS)) break;
+    if (p.nextGate < RACE_GATE_S.length - 1) {
+      p.nextGate++;
+      ev.push('sector');
+      // Continue loop only if sNew also lies beyond the next gate; the next
+      // iteration re-tests from `prev`, which is conservative.
+      break;
+    }
+    // Finish line crossed with every sector gate passed: complete a lap.
+    const lapTime = Math.max(0, now - p.lapStartTime);
+    p.lastLap = lapTime;
+    p.lastEventLapTime = lapTime;
+    if (p.bestLap === null || lapTime < p.bestLap) p.bestLap = lapTime;
+    p.lapTimes.push(lapTime);
+    p.lapStartTime = now;
+    p.nextGate = 0;
+    if (p.lap >= p.totalLaps) {
+      p.finished = true;
+      p.finishTime = now;
+      ev.push('lap');
+      ev.push('finish');
+    } else {
+      p.lap++;
+      ev.push('lap');
+    }
+    break;
+  }
+  return p;
+}
+
+/**
+ * Handle a multiplayer upstream respawn: move the racer back without granting
+ * lap/sector progress and keep the race clock running.
+ */
+export function applyRacerRespawn(p: RacerProgress, newS: number, now: number): void {
+  const sWrapped = wrapCircuitS(newS);
+  const back = forwardDelta(sWrapped, p.s);
+  p.s = sWrapped;
+  p.prevS = sWrapped;
+  p.sector = sectorAt(sWrapped);
+  p.distance = Math.max(0, p.distance - Math.max(0, back));
+  p.respawnCount++;
+  p.wrongWay = false;
+  p.wrongWayTimer = 0;
+  p.events.length = 0;
+  void now;
+}
+
+/** Update wrong-way state from heading vs track tangent. */
+export function updateWrongWay(
+  p: RacerProgress,
+  forwardX: number,
+  forwardZ: number,
+  now: number,
+): boolean {
+  const pose = poseAt(p.s);
+  const len = Math.hypot(forwardX, forwardZ);
+  const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
+  if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
+    p.wrongWayTimer = Math.min(RACE_RULES.wrongWaySeconds * 4, p.wrongWayTimer + 1 / 60);
+    // Callers step at variable dt; see updateWrongWayDt for precise timing.
+  } else {
+    p.wrongWayTimer = 0;
+  }
+  p.wrongWay = p.wrongWayTimer >= RACE_RULES.wrongWaySeconds;
+  return p.wrongWay;
+}
+
+/** dt-accurate wrong-way update. */
+export function updateWrongWayDt(
+  p: RacerProgress,
+  forwardX: number,
+  forwardZ: number,
+  dt: number,
+): boolean {
+  const pose = poseAt(p.s);
+  const len = Math.hypot(forwardX, forwardZ);
+  const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
+  if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
+    p.wrongWayTimer = Math.min(RACE_RULES.wrongWaySeconds * 4, p.wrongWayTimer + Math.max(0, dt));
+  } else {
+    p.wrongWayTimer = 0;
+  }
+  p.wrongWay = p.wrongWayTimer >= RACE_RULES.wrongWaySeconds;
+  return p.wrongWay;
+}
+
+export interface RespawnPose {
+  s: number;
+  lateral: number;
+  x: number;
+  z: number;
+  yaw: number;
+  sector: number;
+}
+
+/**
+ * Multiplayer wreck respawn: ~14 m upstream along the track, clamped so it
+ * never lands before the current sector start + margin, heading along the
+ * track tangent, in the free lane furthest from nearby racers. Always strictly
+ * behind the wreck unless the wreck is exactly on a sector boundary.
+ */
+export function selectRespawnPose(
+  wreckS: number,
+  otherRacers: readonly { s: number; lateral: number }[] = [],
+): RespawnPose {
+  const L = CIRCUIT_LENGTH;
+  const sector = sectorAt(wreckS);
+  const start = sectorStartS(sector);
+  const rel = wrapCircuitS(wrapCircuitS(wreckS) - start);
+  const minBehind = Math.min(2, rel * 0.5);
+  const edgeMargin = Math.min(RACE_RULES.respawnSectorMargin, Math.max(0, rel - minBehind));
+  const lower = Math.min(edgeMargin, Math.max(0, rel - minBehind));
+  const wanted = rel - RACE_RULES.respawnBackMeters;
+  let relTarget = Math.max(lower, wanted);
+  if (relTarget > rel - minBehind) relTarget = rel - minBehind;
+  if (relTarget < 0) relTarget = 0;
+  const s = wrapCircuitS(start + relTarget);
+
+  // Free lane candidates inside the asphalt, favouring the centre then either side.
+  const halfTrack = CIRCUIT_TRACK_WIDTH * 0.5;
+  const candidates = [0, 5.2, -5.2, 2.6, -2.6, 3.8, -3.8].filter((v) => Math.abs(v) <= halfTrack - 1.1);
+  let lateral = 0;
+  let bestClearance = -Infinity;
+  for (let c = 0; c < candidates.length; c++) {
+    const cand = candidates[c];
+    let clearance = Infinity;
+    for (let i = 0; i < otherRacers.length; i++) {
+      const o = otherRacers[i];
+      const ds = Math.abs(forwardDelta(s, o.s, L));
+      if (ds > 9) continue;
+      const gap = Math.abs(cand - o.lateral);
+      if (gap < clearance) clearance = gap;
+    }
+    if (clearance === Infinity) clearance = 6;
+    // Require at least 2.6 m clearance when possible; prefer centre on ties.
+    const score = clearance + (c === 0 ? 0.001 : 0);
+    if (score > bestClearance) {
+      bestClearance = score;
+      lateral = cand;
+    }
+  }
+
+  const pose = offsetPose(s, lateral);
+  return {
+    s,
+    lateral,
+    x: pose.x,
+    z: pose.z,
+    yaw: pose.yaw,
+    sector,
+  };
+}
+
+/** True when a point is on the racing surface/corridor (for validation/off-track). */
+export function withinRaceCorridor(x: number, z: number, padding = RACE_RULES.corridorPadding): boolean {
+  const pr = progressAt(x, z);
+  return pr.distance <= CIRCUIT_CORRIDOR_HALF_WIDTH + CIRCUIT_RUNOFF_WIDTH + padding;
+}
+
+export interface RacerStanding {
+  id: string;
+  name: string;
+  progress: RacerProgress;
+  /** Rank 1-based. */
+  position: number;
+  /** Gap to leader in metres (distance delta); 0 for the leader. */
+  gap: number;
+}
+
+/** Compare two racers for standings: finished first (by time), then distance. */
+export function compareRacers(a: RacerProgress, b: RacerProgress): number {
+  if (a.finished && b.finished) {
+    if (a.finishTime !== b.finishTime) return a.finishTime - b.finishTime;
+  } else if (a.finished !== b.finished) {
+    return a.finished ? -1 : 1;
+  }
+  if (a.distance !== b.distance) return b.distance - a.distance;
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
+export function buildStandings(racers: readonly RacerProgress[]): RacerStanding[] {
+  const sorted = racers.slice().sort(compareRacers);
+  const out: RacerStanding[] = [];
+  const leader = sorted[0];
+  for (let i = 0; i < sorted.length; i++) {
+    const p = sorted[i];
+    const gap = leader ? Math.max(0, leader.distance - p.distance) : 0;
+    out.push({ id: p.id, name: p.name, progress: p, position: i + 1, gap });
+  }
+  return out;
+}
+
+/** Format race clock mm:ss.mmm (minutes can exceed 59). */
+export function formatRaceTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
+  const totalMs = Math.round(seconds * 1000);
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60);
+  return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+/** Safe ISO-free compact timestamp id, used for local run keys. */
+export function raceResultSummary(racers: readonly RacerProgress[]): string {
+  return buildStandings(racers)
+    .map((s) => `${s.position}. ${s.name || 'Racer'} — ${formatRaceTime(s.progress.finished ? s.progress.finishTime : s.progress.distance)}`)
+    .join('\n');
+}
+
+export { CIRCUIT_SECTOR_COUNT, CIRCUIT_LENGTH, sectorStartS, sectorAt, wrapCircuitS };

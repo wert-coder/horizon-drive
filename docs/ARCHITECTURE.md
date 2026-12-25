@@ -10,6 +10,14 @@ three. No external assets: all geometry, textures and audio are procedural.
 ```
 src/
   main.ts               wiring, game state machine, save flow, HUD data
+  shared/               pure, dependency-free simulation contracts (client + Worker + QA)
+    vehicle-specs.ts    roster specs, paints, camera/HUD/audio/model metadata
+    damage-rules.ts     impact formula, stages, critical leak, damaged-only wear
+    road-profile.ts     road profiles, lane centres, paint/barrier/bridge specs
+    lanes.ts            lane-state machine, clearances, recovery, recycle helpers
+    collision.ts        circle/capsule/OBB contacts, SAT overlap, circle sweep
+    circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
+    race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
   core/
     engine.ts           renderer, camera, composer/bloom, RAF loop
     input.ts            keyboard + gamepad → CarControls
@@ -50,6 +58,35 @@ tools/blender/          build_car.py + car_lib.py: hero car → public/models/ca
 8. `engine.render()` — composer (bloom) or plain renderer.
 
 Paused freezes simulation; sky advances only when playing (and slowly on title).
+
+## Shared pure modules (v0.6 foundation)
+
+`src/shared/*` contains pure TypeScript with **no three.js, DOM or Node
+imports**. The client, QA probes and (v0.7.0) the multiplayer Worker import
+the same modules so physics tuning, damage, lane rules, the Horizon Ring
+geometry and race validation stay identical everywhere.
+
+- `vehicle-specs.ts` — the four-vehicle registry (`hatch`, `gt`, `muscle`,
+  `trail`) with physics, durability, camera anchors, HUD/audio scales and
+  model paths; default remains `gt`.
+- `damage-rules.ts` — pure impact damage, damage stages and effects, leak
+  and damaged-only wear, plus normalized cosmetic damage.
+- `road-profile.ts` — per-kind widths, lane counts/centres, paint, curbs,
+  barriers, median and bridge specs.
+- `lanes.ts` — lane offsets, safe margins, blind-spot clearances, lane-state
+  stepping, recovery and recycle lane selection.
+- `collision.ts` — 2D circle/capsule/OBB contacts and SAT, convex sweep,
+  polyline queries. Runtime `Collider` gains optional schema-v2 fields
+  (`id`, `shape`, capsule endpoints, vertical span, previous pose, `tag`).
+- `circuit-path.ts` — deterministic ~2.8 km `Horizon Ring` centerline,
+  arc-length sampling, 3 sector gates, 8 grid slots, corridor queries.
+- `race-rules.ts` — gate-ordered sector/lap progression (shortcut-resistant),
+  race clock, wrong-way detection, standings, upstream respawn selection
+  (~14 m back, clamped inside the current sector, free lane), format helpers.
+
+Runtime code migrates to these modules wave by wave (W13+). Until then the
+existing v0.5.5 behaviour and public APIs remain in place; new contracts in
+`src/core/types.ts` are additive and optional.
 
 ## Conventions
 

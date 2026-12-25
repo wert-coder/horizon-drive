@@ -271,9 +271,9 @@ task changes state. Keep IDs stable.
 Full plan: `docs/plans/multiplayer-v2.md` (branch `plan/multiplayer-v2`).
 Do not claim until the plan is approved and the wave's feature branch exists.
 
-- [ ] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
+- [x] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
       road profile, lanes, collision, circuit path, race rules) + additive
-      `src/core/types.ts`
+      `src/core/types.ts` — done, `docs/handoffs/W12.md`
 - [ ] W13 Vehicles, speed caps, garage, exterior models, HUD/audio/wind
       rescale, save/settings v2
 - [ ] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP

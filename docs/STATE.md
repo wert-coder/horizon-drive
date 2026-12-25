@@ -12,15 +12,18 @@ version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-21.
 
-## Planned expansion (proposal — not started)
+## Active expansion (v0.6.0 / v0.7.0) — mega-swarm implementation
 
-Master plan for v0.6.0 (vehicles/caps + garage, damage 2.0 + wear + game
-over, driver-eye POV, lane discipline, solidity/borders/anti-phasing, roads/
-junctions/highway/streaming fixes, `Horizon Ring` circuit + solo Time Trial)
-and v0.7.0 (live multiplayer race on Cloudflare Worker + Durable Objects):
-`docs/plans/multiplayer-v2.md`. Planning branch `plan/multiplayer-v2`; no
-runtime code written; `main` remains at v0.5.5 (`47df423`) until the plan is
-approved. Planned wave IDs W12–W23 are listed in `docs/TASKS.md`.
+Master plan: `docs/plans/multiplayer-v2.md` (defaults approved: roster/caps,
+damage/respawn tuning, circuit-only MP, curbs/foliage exception, v0.6.0
+before v0.7.0, Worker + Durable Objects pending eligibility check before
+W20). Work happens on feature branches; `main` stays at v0.5.5 (`47df423`)
+until each release is approved.
+
+- **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
+  `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
+  behaviour changed yet.
+- Next: W13–W19 (v0.6.0) and W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 
