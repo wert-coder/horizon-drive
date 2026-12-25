@@ -189,16 +189,26 @@ export class Engine {
    * Speed-driven radial blur + vignette (high quality only). `dt` smooths
    * the ramp so lifting off or braking eases the effect out.
    */
-  setSpeedFx(speedKph: number, boosting: boolean, dt: number, refKph = 260): void {
+  setSpeedFx(
+    speedKph: number,
+    boosting: boolean,
+    dt: number,
+    refKph = 260,
+    cockpit = false,
+  ): void {
     const ref = Number.isFinite(refKph) && refKph > 20 ? refKph : 260;
     const sp = Math.max(0, Math.min(1.25, (Number.isFinite(speedKph) ? speedKph : 0) / ref));
     /* Ramp from a slow cruise to a hard edge smear: the blur grows faster
      * than the speedo needle, so 200 km/h reads dramatically different from
      * 100 km/h instead of merely being 2x. */
     const ramp = Math.max(0, Math.min(1.1, (sp - 0.08) / 0.92));
+    /* Inside the cockpit the blur/vignette is dialled down: the eye is close
+     * to the dash and windscreen, so the exterior edge smear reads as nausea
+     * rather than speed. */
+    const scale = cockpit ? 0.35 : 1;
     const target = Math.min(
       0.16,
-      Math.pow(ramp, 1.35) * 0.135 + (boosting ? 0.02 : 0),
+      Math.pow(ramp, 1.35) * 0.135 * scale + (boosting ? 0.02 * scale : 0),
     );
     const k = dt > 0 ? 1 - Math.exp(-6 * dt) : 1;
     this.speedFxStrength += (target - this.speedFxStrength) * k;

@@ -539,6 +539,19 @@ export class HUD {
   }
 
   /**
+   * Replace whatever toast is showing/queued and show this one right away.
+   * Used for live mode switches (camera cycle) so rapid presses update one
+   * toast instead of building a backlog.
+   */
+  toastInstant(message: string): void {
+    const text = message.trim();
+    if (!text || !this.visible) return;
+    this.clearToasts();
+    this.toastQueue.push(text);
+    this.pumpToasts();
+  }
+
+  /**
    * Impact feedback. `intensity` is 0..1 and scales the screen-edge flash and
    * the HUD kick. Optional `hpLoss` + `direction`/`side` drive the directional
    * damage popup and heavy-hit flash. Repeated calls restart the FX.

@@ -101,11 +101,25 @@ await shot('05-boost');
 await page.keyboard.up('ShiftLeft');
 await page.keyboard.up('KeyW');
 
-await page.keyboard.press('KeyC');
-await sleep(500);
-await shot('06-camera');
-await page.keyboard.press('KeyC');
-await page.keyboard.press('KeyC');
+// Camera cycle: chase -> far -> hood -> driver -> chase (C cycles 4 modes).
+const camCycle = [];
+for (const expected of ['far', 'hood', 'driver', 'chase']) {
+  await page.keyboard.press('KeyC');
+  await sleep(500);
+  const seen = await page.evaluate(() => window.__HD__.snapshot().cameraMode);
+  camCycle.push(seen);
+  if (expected === 'driver') {
+    const pov = await page.evaluate(() => {
+      const s = window.__HD__.snapshot();
+      return { mode: s.cameraMode, near: s.camera.near, cockpit: s.cockpit.source, wind: s.wind };
+    });
+    console.log('driver-pov', JSON.stringify(pov));
+    await shot('06-camera');
+  }
+}
+if (camCycle.join(',') !== 'far,hood,driver,chase') {
+  issues.push(`[camera] expected far,hood,driver,chase got ${camCycle.join(',')}`);
+}
 
 await page.keyboard.press('Escape');
 await sleep(600);

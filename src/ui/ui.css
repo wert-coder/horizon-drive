@@ -2288,6 +2288,21 @@
   outline-offset: 2px;
 }
 
+/* Four-way camera selector: equal-width segments so the row fits the
+   narrowest settings column and phone portrait cards without wrapping. */
+.hd-seg-camera {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.hd-seg-camera .hd-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 7px 8px;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
 .hd-slider {
   display: flex;
   align-items: center;
@@ -2392,6 +2407,16 @@
 }
 
 .hd-mute-value.hd-on {
+  color: var(--hd-accent-soft);
+}
+
+.hd-driver-shake-value {
+  min-width: 32px;
+  color: rgba(245, 247, 252, 0.5);
+  transition: color 0.2s ease;
+}
+
+.hd-driver-shake-value.hd-on {
   color: var(--hd-accent-soft);
 }
 

@@ -30,6 +30,8 @@ export interface WindState {
   streaks: number;
   active: boolean;
   speedKph: number;
+  /** True while streaks are muted (first-person driver view). */
+  suppressed: boolean;
 }
 
 export class SpeedWind {
@@ -53,6 +55,7 @@ export class SpeedWind {
   private active = false;
   private speedKph = 0;
   private refKph = 175;
+  private suppressed = false;
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.camera = camera;
@@ -145,6 +148,22 @@ export class SpeedWind {
     if (Number.isFinite(kph) && kph >= 60) this.refKph = kph;
   }
 
+  /**
+   * Mute the streaks (first-person driver view: the camera is inside the car,
+   * so wind rushing past the windshield would read as an overlay and cause
+   * motion discomfort). Clearing the mute snaps the opacity back to zero.
+   */
+  setSuppressed(suppressed: boolean): void {
+    const on = suppressed === true;
+    if (on && !this.suppressed) {
+      this.opacity = 0;
+      this.active = false;
+      this.mesh.visible = false;
+      this.material.uniforms.uOpacity.value = 0;
+    }
+    this.suppressed = on;
+  }
+
   /** Advance and redraw the streaks. `dt` is clamped for tab-switch safety. */
   update(dt: number, speedKph: number, boosting: boolean): void {
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
@@ -153,15 +172,16 @@ export class SpeedWind {
     const ref = this.refKph;
     const over = Math.max(0, sp - MIN_SPEED);
     const speedNorm = clamp(over / (ref * 0.68), 0, 1) * (boosting ? 1.22 : 1);
-    const targetOpacity =
-      clamp(over / (ref * 0.6), 0, 1) * MAX_OPACITY * (boosting ? 1.18 : 1);
+    const targetOpacity = this.suppressed
+      ? 0
+      : clamp(over / (ref * 0.6), 0, 1) * MAX_OPACITY * (boosting ? 1.18 : 1);
 
     const k = 1 - Math.exp(-5.5 * step);
     this.opacity += (targetOpacity - this.opacity) * k;
     const targetLen = speedNorm > 0 ? lerp(1.6, 7.2, clamp(speedNorm, 0, 1)) : 1.6;
     this.length += (targetLen - this.length) * k;
 
-    const active = this.opacity > 0.008 && speedNorm > 0.01;
+    const active = !this.suppressed && this.opacity > 0.008 && speedNorm > 0.01;
     this.active = active;
     this.mesh.visible = active;
     this.material.uniforms.uOpacity.value = this.opacity;
@@ -241,6 +261,7 @@ export class SpeedWind {
       streaks: STREAK_COUNT,
       active: this.active,
       speedKph: Math.round(this.speedKph),
+      suppressed: this.suppressed,
     };
   }
 

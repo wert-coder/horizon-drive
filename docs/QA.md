@@ -6,8 +6,10 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 (`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`),
 `scripts/qa-mobile.mjs` (`npm run qa:mobile`), `scripts/qa-crash.mjs`
 (`npm run qa:crash`), `scripts/qa-handling.mjs`
-(`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`) and
-`scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
+(`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`),
+`scripts/qa-damage.mjs` (`npm run qa:damage`), `scripts/qa-pov.mjs`
+(`npm run qa:pov`) and `scripts/qa-visual.mjs` (`npm run qa:visual`) against
+`npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
 
@@ -591,13 +593,36 @@ Game Over overlay with restart/title, staged visuals & audio, HP save rules.
 | Local suite | `check` + `build` pass (JS 992.23 kB / 279.64 kB gzip, CSS 77.42 kB / 15.03 kB gzip); `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
 | Live (production) | Bundle `assets/index-BLEWG1rX.js` + `assets/index-zZx2reA9.css`, Worker version `6832fb5d-b4e8-42f6-9d61-4c269a320b7c`. Live: `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9, `qa:garage` 10/10, `qa:smoke` pass, `qa:preview` 21/21; 0 console issues |
 
+### v0.6.0 W15 — driver-eye POV, cockpits, steering wheel & camera settings
+
+User request: true first-person `DRIVER` camera inside the cockpit with an
+animated steering wheel, per-vehicle framing, reduced shake/FOV/wind, camera
+settings + mobile camera button, and solid-prop camera clearance.
+
+| Area | Result |
+|---|---|
+| Cycle + toasts (`qa:pov` 106/106) | `KeyC` ×4: `far,hood,driver,chase`, indexes `1,2,3,0`; near planes `0.1,0.1,0.05,0.1`; toasts `CAMERA · FAR / HOOD / DRIVER / CHASE` (instant, no backlog); wrap restores glass + hides interior |
+| Driver POV per vehicle | hatch / gt / muscle / trail: camera at spec `DriverEye` inside car bounds (`eyeDistance ≤ 0.02`), GLB source, interior visible, glass hidden, no fallback, FOV 68/68/66/68 at idle, near 0.05, `cockpitActive`, no boom collision; wheel centred, wind suppressed (inactive, opacity 0) |
+| Steering wheel + head | All 4 vehicles: wheel rotation = `steerAngle × 3.6` both directions (±0.49–0.60 rad → ±1.76–2.17 wheel), look-into-corner yaw ± (~0.03–0.04 rad) with opposite head-roll lean, camera stays anchored while steering; fallback torus uses `−steerAngle × 3.6` |
+| Exterior framing | chase 6.04 / 6.90 / 7.33 / 7.98 m, far 10.98 / 12.40 / 13.17 / 13.95 m, hood 0.90 / 1.00 / 1.08 / 1.13 m fwd (0.64–1.10 m up); interior hidden + glass visible in all exterior modes |
+| Speed FX | Driver at 123 km/h: wind suppressed/inactive, FOV 70.11 (≤ +4° kick). Chase at 142 km/h: wind active (opacity 0.315) and larger FOV kick; radial blur/vignette ×0.35 in cockpit |
+| Settings + persistence | Settings panel shows `CHASE/FAR/HOOD/DRIVER` selector + `FIRST-PERSON SHAKE` ON; clicking DRIVER switches live rig, pressed state, toast and saves `cameraMode: 'driver'`; shake toggle updates rig/label/checked and saves `driverShake: false`; reload → title with saved DRIVER is exterior-only (`cockpitActive false`, glass visible) → New Drive restores DRIVER cockpit + shake OFF |
+| Clip clearance (early W17 slice) | Prop directly behind car: chase pulls 6.90 → 1.77 m (wall) / 1.33 m (tree), far 12.40 → 1.74 / 1.30 m, camera stays 0.53–0.70 m outside collider and above ground; nose-to-prop hood stays 1.00 m ahead, clear (gap 1.30 wall / 1.00 tree) |
+| Fallback cockpit | `**/models/*.glb` blocked: driver view works (`source: 'fallback'`, procedural dash/dials/wheel, interior visible, glass hidden, near 0.05, eye anchored), wheel turns left/right (`−angle × 3.6`), 0 unexpected errors |
+| Phone (`?touch=1`) | 390×844 portrait + 844×390 landscape: touch layer live, 44 px camera button + HUD visible, button cycles `far,hood,driver,chase` with toasts, DRIVER in bounds/glass hidden/wind suppressed; all 16 vehicle×mode views per orientation (per-vehicle near + driver spec); resize keeps controls; landscape wrap `driver → chase` toast; 0 console issues |
+| Visual review | 65 shots (desktop + fallback + phone portrait/landscape): driver views for hatch/gt/muscle/trail, steer left/right, driver at speed, settings camera panel, title with saved DRIVER, resume driver, wall/tree chase+far+hood clip views, fallback cockpit, phone driver + toast |
+| Suites updated | `qa:smoke` cycles C ×4 with explicit order assert + `06-camera` in DRIVER; `qa:visual` adds `06c-driver-cam` + driver/wrap asserts |
+| Local suite | `check` + `build` pass (JS 1,007.08 kB / 283.73 kB gzip, CSS 77.72 kB / 15.10 kB gzip); `qa:smoke` pass, `qa:sprint` pass, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:damage` 36/36, `qa:pov` 106/106, `qa:visual` pass, `qa:preview` 21/21; 0 console issues |
+| Live (production) | Pending deploy (recorded in follow-up docs commit) |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
    `npm run qa:mobile`, `npm run qa:crash`, `npm run qa:handling`,
-   `npm run qa:garage`, `npm run qa:visual` (need `playwright-core`; set
-   `CHROME_PATH` if no Chromium is found).
+   `npm run qa:garage`, `npm run qa:damage`, `npm run qa:pov`,
+   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
+   Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
    (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

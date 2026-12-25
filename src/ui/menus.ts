@@ -1,4 +1,5 @@
 import type {
+  CameraMode,
   GameOverSummary,
   GameSettings,
   MenuCallbacks,
@@ -25,7 +26,8 @@ import {
  *    quit, save-quit (compatibility alias), settings, back, close-settings,
  *    reset-settings
  *  - `[data-setting]`: quality (native <select> mirror), volume,
- *    steerSensitivity, dayCycleMinutes, fov, cameraShake, muted
+ *    steerSensitivity, dayCycleMinutes, fov, cameraShake, cameraMode
+ *    (`button[data-camera="chase|far|hood|driver"]`), driverShake, muted
  */
 
 type MenuView = 'title' | 'pause' | 'settings' | 'garage' | 'gameover';
@@ -411,6 +413,35 @@ const MENU_HTML = `
                   </div>
                 </div>
               </div>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">CAMERA VIEW</span>
+                  <span class="hd-setting-desc">Chase, far, hood or driver eye. C cycles live.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-seg hd-seg-camera" data-setting="cameraMode" role="group" aria-label="Camera view">
+                    <button type="button" class="hd-seg-btn" data-camera="chase" aria-pressed="true">CHASE</button>
+                    <button type="button" class="hd-seg-btn" data-camera="far" aria-pressed="false">FAR</button>
+                    <button type="button" class="hd-seg-btn" data-camera="hood" aria-pressed="false">HOOD</button>
+                    <button type="button" class="hd-seg-btn" data-camera="driver" aria-pressed="false">DRIVER</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">FIRST-PERSON SHAKE</span>
+                  <span class="hd-setting-desc">Head vibration and impact kicks in driver view.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <span class="hd-value hd-driver-shake-value">ON</span>
+                  <label class="hd-switch">
+                    <input class="hd-switch-input" id="hd-driver-shake" data-setting="driverShake" type="checkbox" aria-label="First-person shake" checked>
+                    <span class="hd-switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
             </section>
 
             <section class="hd-setting-group" aria-labelledby="hd-group-world">
@@ -591,6 +622,9 @@ export class Menus {
   private readonly fovValue: HTMLOutputElement;
   private readonly shakeInput: HTMLInputElement;
   private readonly shakeValue: HTMLOutputElement;
+  private readonly cameraButtons: HTMLButtonElement[];
+  private readonly driverShakeInput: HTMLInputElement;
+  private readonly driverShakeValue: HTMLElement;
   private readonly settingsBody: HTMLElement;
   private readonly garageCards: HTMLElement;
   private readonly garageSwatches: HTMLElement;
@@ -662,6 +696,11 @@ export class Menus {
     this.fovValue = this.must<HTMLOutputElement>('#hd-fov-value');
     this.shakeInput = this.must<HTMLInputElement>('#hd-shake');
     this.shakeValue = this.must<HTMLOutputElement>('#hd-shake-value');
+    this.cameraButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>('button[data-camera]'),
+    );
+    this.driverShakeInput = this.must<HTMLInputElement>('#hd-driver-shake');
+    this.driverShakeValue = this.must<HTMLElement>('.hd-driver-shake-value');
     this.settingsBody = this.must<HTMLElement>('.hd-settings-body');
     this.garageCards = this.must<HTMLElement>('.hd-garage-cards');
     this.garageSwatches = this.must<HTMLElement>('.hd-garage-swatches');
@@ -831,6 +870,29 @@ export class Menus {
     };
     this.shakeInput.addEventListener('input', onShake);
     this.shakeInput.addEventListener('change', onShake);
+
+    for (const button of this.cameraButtons) {
+      button.addEventListener('click', () => {
+        const camera = button.dataset.camera;
+        const mode: CameraMode =
+          camera === 'far' || camera === 'hood' || camera === 'driver' ? camera : 'chase';
+        if (this.settings.cameraMode === mode) return;
+        this.settings.cameraMode = mode;
+        this.renderCameraMode();
+        this.emit();
+        this.cb.onCameraModeChange?.(mode);
+      });
+    }
+
+    const onDriverShake = (): void => {
+      const enabled = this.driverShakeInput.checked;
+      if (this.settings.driverShake !== false === enabled) return;
+      this.settings.driverShake = enabled;
+      this.renderDriverShake();
+      this.emit();
+    };
+    this.driverShakeInput.addEventListener('input', onDriverShake);
+    this.driverShakeInput.addEventListener('change', onDriverShake);
 
     // Window capture keeps Tab inside the modal even if a click on a card
     // background moves focus to the document body.
@@ -1260,6 +1322,8 @@ export class Menus {
     this.renderDayLength();
     this.renderFov();
     this.renderShake();
+    this.renderCameraMode();
+    this.renderDriverShake();
   }
 
   private renderQuality(): void {
@@ -1309,6 +1373,20 @@ export class Menus {
     this.shakeInput.value = String(shake);
     this.shakeValue.textContent = `${Math.round(shake * 100)}%`;
     this.setFill(this.shakeInput);
+  }
+
+  private renderCameraMode(): void {
+    const mode = this.settings.cameraMode;
+    for (const button of this.cameraButtons) {
+      button.setAttribute('aria-pressed', button.dataset.camera === mode ? 'true' : 'false');
+    }
+  }
+
+  private renderDriverShake(): void {
+    const on = this.settings.driverShake !== false;
+    this.driverShakeInput.checked = on;
+    this.driverShakeValue.textContent = on ? 'ON' : 'OFF';
+    this.driverShakeValue.classList.toggle('hd-on', on);
   }
 
   private setFill(input: HTMLInputElement): void {

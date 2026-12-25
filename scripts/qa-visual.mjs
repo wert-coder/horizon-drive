@@ -124,6 +124,14 @@ await page.keyboard.press('KeyC');
 await sleep(700);
 await shot('06b-hood-cam');
 await page.keyboard.press('KeyC');
+await sleep(700);
+await shot('06c-driver-cam');
+const driverMode = await page.evaluate(() => window.__HD__.snapshot().cameraMode);
+if (driverMode !== 'driver') issues.push(`[camera] expected driver got ${driverMode}`);
+await page.keyboard.press('KeyC');
+await sleep(300);
+const backToChase = await page.evaluate(() => window.__HD__.snapshot().cameraMode);
+if (backToChase !== 'chase') issues.push(`[camera] expected chase wrap got ${backToChase}`);
 
 await setTime(21.6);
 await sleep(900);

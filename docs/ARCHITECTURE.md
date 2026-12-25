@@ -31,7 +31,7 @@ src/
     car.ts              player vehicle physics + visuals + effects
     car-model.ts        keyed GLB loader, material tuning, paint/lights, cockpit nodes
     traffic.ts          AI cars following road splines + dynamic colliders
-  camera/chase.ts       chase/far/hood camera, per-spec framing (driver POV in W15)
+  camera/chase.ts       chase/far/hood/driver rig, per-spec framing, solid-prop boom clearance
   game/
     sprint.ts           Horizon Sprint gates, timing, overlay, best time
     endless.ts          infinite streamed highway, traffic, local map source
@@ -109,9 +109,12 @@ in `src/core/types.ts` are additive and optional.
   joined per-material meshes), `Wheel_FL/FR/RL/RR` (front at +Z, origins at
   wheel centres), and the cockpit subtree `Interior` → `Interior_Cabin`,
   `Steer_Wheel` → `SteerWheel_Mesh`, plus `DriverEye` under `Body`.
-  `Steer_Wheel` local +Z is the steering column (toward the driver), so
-  `setSteerAngle` writes `rotation.z`. Cockpit nodes stay hidden in exterior
-  views and are excluded from the shadow pass and the traffic kit.
+  `Steer_Wheel` carries a base tilt quaternion about X with the steering
+  column along local `+Y`; `setSteerAngle(angle)` writes
+  `steerWheel.rotation.y = +angle × 3.6` (Euler X tilt preserved; W15).
+  In driver view the cockpit subtree is shown and the exterior shell/glass
+  hidden; in exterior views it stays hidden and is excluded from the shadow
+  pass and the traffic kit.
 - **Loader**: `loadCarModel(url)` caches templates per URL, clones materials
   per instance (Paint/Taillight/ReverseLight/Headlight/BoostGlow/Glass) and
   reports `CarModelInfo` (dims, wheel centres, radius, wheelbase, track,
@@ -160,6 +163,56 @@ in `src/core/types.ts` are additive and optional.
   rejects wrecked HP and clamps low HP up to `ceil(25% maxHp)` on load. R
   repositions without repairing and never escapes Game Over or a wreck.
 
+## Driver-eye POV, cockpits and camera settings (W15)
+
+- **4-mode camera (`src/camera/chase.ts`)**: `0 CHASE`, `1 FAR`, `2 HOOD`,
+  `3 DRIVER`; `toggle()` = `(mode + 1) % 4`, `setMode('chase'|'far'|'hood'|
+  'driver')`. Near plane 0.1 for exterior, spec `nearPlane` 0.05 in driver.
+  - Driver branch: camera locked to `car.getDriverEyeWorld()` (DriverEye
+    anchor on the chassis, `eyeDistance` 0 in steady state), resting pitch
+    down `0.075 rad`, follows 0.85 of suspension pitch / 0.8 of body roll,
+    look-into-corner yaw `steer × 0.08` (+ small slip hint, clamp ±0.12),
+    lateral-g head lean (gain `0.0012`, clamp ±0.035), FOV = spec
+    `cockpitFov` (68/68/66/68) + 0.5× slider delta + speed kick ≤ `+4°`,
+    shake ×0.35 plus tiny head vibration only when `driverShake` is on, no
+    boom collision / obstacle avoidance.
+  - `cockpitActive` (title orbit sets it false) keeps the parked car
+    exterior-only even when DRIVER is the saved mode; `beginDrive()` and
+    `applyCameraSettings()` re-enable it.
+  - Exterior boom clearance (early W17 slice, `obstacles` = `carColliders`):
+    `avoidObstacles()` sweeps the chase/far boom from `CAM_BOOM_MIN 0.9 m` in
+    `CAM_BOOM_STEP 0.45 m` steps with probe radius `CAM_RADIUS 0.32 m`
+    (`colliderGap` handles circle/capsule/OBB, `sphereBlocked` checks the
+    vertical span) and pulls the camera in to the first blocked sample;
+    `avoidHoodObstacle()` pulls the hood camera toward the car anchor when a
+    prop blocks it. Runs before the terrain `clearBoom`.
+  - `getState(): CameraState` readback (`mode`, `index`, `fov`, `cameraFov`,
+    `baseFov`, `near`, `position`, `rotation`, `eye`, `eyeDistance`,
+    `lookYaw`, `headRoll`, `pitch`, `roll`, `yaw`, `impact`, `driverShake`,
+    `cockpitActive`, `boomCollision`).
+- **Cockpit contract (`src/vehicle/car-model.ts`, `src/vehicle/car.ts`)**:
+  `STEER_WHEEL_RATIO = 3.6`; GLB wheel rotates `+steerAngle × 3.6` about its
+  local `+Y` column axis, the procedural fallback torus `−steerAngle × 3.6`
+  about local Z. `Car.syncCockpitVisibility()` hides the exterior shell +
+  glass and shows `Interior` in driver view, and reverses it in exterior
+  views; `source` is `'glb' | 'fallback' | 'none'`. Fallback cockpit (dark
+  dash + amber dials + torus wheel/rim/column + mirror) renders at the spec
+  eye when the GLB fails. `getCockpitState()` reports the full state.
+  `getBodyPitch()`, `getBodyRoll()`, `getDriverEyeWorld(out)` feed the rig.
+  Only the local player car shows an interior.
+- **Speed FX**: `SpeedWind.setSuppressed(true)` in driver (streaks muted,
+  `WindState.suppressed`); `Engine.setSpeedFx(..., cockpit)` scales radial
+  blur/fringe/vignette ×0.35 inside the cockpit.
+- **UI + hooks**: settings `CAMERA VIEW` selector
+  (`button[data-camera]`) and `FIRST-PERSON SHAKE` switch
+  (`#hd-driver-shake`); `onCameraModeChange` → `announceCameraMode()` uses
+  `HUD.toastInstant('CAMERA · <MODE>')` for keyboard `C`, touch camera
+  button and settings. `settings.cameraMode` + `settings.driverShake`
+  persist in `horizon-drive.settings.v1`. `__HD__` adds
+  `setCameraMode(mode)`, `cameraShake(strength)`, `heightAt(x, z)`,
+  `collidersNear(x, z, radius)`; `snapshot()` adds `cameraMode`, `camera`
+  (`CameraState`), `cockpit`, `driverShake`.
+
 ## Conventions
 
 - Units: meters, seconds, kg-ish. The static island is 4000 × 4000, centered
@@ -178,7 +231,9 @@ in `src/core/types.ts` are additive and optional.
 
 `title → playing ↔ paused → title`, `playing → gameover → playing (RESTART) | title`
 
-- Title: menus visible, car parked at spawn, sky ambient.
+- Title: menus visible, car parked at spawn, sky ambient; the chase rig's
+  cockpit stays inactive so the parked car is always exterior-only even when
+  DRIVER is the saved camera mode.
 - Playing: full sim, autosave every 20 s. Two worlds share the loop: the
   static island and the streamed Endless Highway. `main.ts` routes
   `WorldSampler`/`ColliderWorld` calls to the active world and hides the

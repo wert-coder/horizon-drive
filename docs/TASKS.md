@@ -279,8 +279,8 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       rescale, save/settings v2 — done, `docs/handoffs/W13.md`
 - [x] W14 Damage 2.0, wear over time, Game Over, staged visuals/audio, HP
       save rules — done, `docs/handoffs/W14.md`
-- [ ] W15 Driver-eye POV, interiors, animated steering wheel, camera
-      settings, mobile camera button
+- [x] W15 Driver-eye POV, interiors, animated steering wheel, camera
+      settings, mobile camera button — done, `docs/handoffs/W15.md`
 - [ ] W16 Lane discipline: static opposing-lane fix, shared lane state
       machine, blind-spot lane changes, recovery, recycle occupancy, SAT
 - [ ] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
@@ -322,3 +322,22 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       overwrites, low HP loads clamped ≥25%, R repositions without repair and
       never escapes Game Over; `setHp`/`saveNow` QA hooks
 - [x] W14-07 `qa:damage` 36 checks, full local QA matrix, docs, deploy
+
+## Wave 15 — driver-eye POV (v0.6.0)
+
+- [x] W15-01 4-mode camera rig (`CHASE/FAR/HOOD/DRIVER`, `KeyC` modulo 4,
+      `setMode`, `CameraState` readback, spec `nearPlane` 0.05/0.1, driver
+      eye anchor + suspension pitch/roll, look-into-corner yaw, head lean,
+      speed FOV kick ≤ +4°, shake ×0.35 + `driverShake` toggle)
+- [x] W15-02 Cockpit visibility state machine + fallback procedural cockpit;
+      GLB `Steer_Wheel` rotation on local `+Y` × 3.6 (fallback torus
+      `−angle × 3.6`); only local player renders interior
+- [x] W15-03 Speed FX reduction: `SpeedWind.setSuppressed` in driver,
+      `Engine.setSpeedFx` cockpit scale ×0.35
+- [x] W15-04 Settings camera selector + first-person shake toggle persisted;
+      `HUD.toastInstant` + `CAMERA · <MODE>` toast for keyboard/touch/settings;
+      title orbit stays exterior-only with saved DRIVER
+- [x] W15-05 Solid-prop boom clearance for chase/far/hood (collider gap
+      circles/capsules/OBB + vertical span, early W17 slice)
+- [x] W15-06 `qa:pov` 106 checks + 65 shots, `qa:smoke`/`qa:visual` 4-mode
+      updates, full local QA matrix, docs, deploy

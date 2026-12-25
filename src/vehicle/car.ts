@@ -12,7 +12,7 @@ import type {
   SurfaceType,
   WorldSampler,
 } from '../core/types';
-import { loadCarModel } from './car-model';
+import { loadCarModel, STEER_WHEEL_RATIO } from './car-model';
 import type { CarModel, CarModelInfo } from './car-model';
 import {
   clampVehicleId,
@@ -377,6 +377,8 @@ export class Car {
   private readonly wheelSpins: THREE.Group[] = [];
   private readonly fallbackBody = new THREE.Group();
   private readonly fallbackWheels: THREE.Group[] = [];
+  private readonly fallbackCockpit = new THREE.Group();
+  private readonly fallbackSteerWheel = new THREE.Group();
   private brakeMat!: THREE.MeshStandardMaterial;
   private reverseMat!: THREE.MeshStandardMaterial;
   private headMat!: THREE.MeshStandardMaterial;
@@ -553,13 +555,30 @@ export class Car {
     model.dispose();
     this.model = null;
     this.attachedUrl = null;
-    this.showFallback(true);
+    this.syncCockpitVisibility();
   }
 
-  private showFallback(show: boolean): void {
-    this.fallbackBody.visible = show && !this.driverView;
+  /**
+   * Single source of truth for which body/cockpit meshes are drawn: the GLB
+   * exterior in normal views, the procedural fallback when no GLB is loaded,
+   * the GLB cockpit in driver view, or the procedural fallback cockpit when
+   * no GLB interior is available.
+   */
+  private syncCockpitVisibility(): void {
+    const glbCockpit = this.model !== null && this.model.hasInterior;
+    this.fallbackCockpit.visible = this.driverView && !glbCockpit;
+    const exteriorFallback = this.model === null && !this.driverView;
+    this.fallbackBody.visible = exteriorFallback;
     for (let i = 0; i < this.fallbackWheels.length; i++) {
-      this.fallbackWheels[i].visible = show && !this.driverView;
+      this.fallbackWheels[i].visible = exteriorFallback;
+    }
+    if (this.model) {
+      // Never let a GLB shell without an interior block the fallback cockpit.
+      const showShell = !(this.driverView && !this.model.hasInterior);
+      this.model.body.visible = showShell;
+      for (let i = 0; i < this.attachedWheels.length; i++) {
+        this.attachedWheels[i].visible = showShell;
+      }
     }
   }
 
@@ -597,7 +616,7 @@ export class Car {
       });
     }
 
-    this.showFallback(false);
+    this.syncCockpitVisibility();
 
     // Reposition lamps from the real body bounds.
     const bodyTop = Number.isFinite(box.max.y) ? box.max.y : 1.2;
@@ -630,6 +649,7 @@ export class Car {
 
   /** Scale/position the procedural fallback for the active spec. */
   private applySpecVisuals(): void {
+    this.layoutFallbackCockpit();
     const dims = this.spec.fallbackDims;
     this.fallbackBody.scale.set(dims[0] / 1.9, dims[1] / 1.28, dims[2] / 4.3);
     const wheelScale = this.spec.wheelRadius / FALLBACK_RADIUS;
@@ -785,6 +805,140 @@ export class Car {
       this.bodyPivot.add(light);
       this.headlights.push(light);
     }
+
+    this.buildFallbackCockpit();
+  }
+
+  /** Procedural cockpit used in driver view when no GLB interior is loaded. */
+  private buildFallbackCockpit(): void {
+    const root = this.fallbackCockpit;
+    root.name = 'fallback-cockpit';
+    const dashMat = new THREE.MeshStandardMaterial({
+      color: 0x15171c,
+      roughness: 0.86,
+      metalness: 0.05,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2e36,
+      roughness: 0.7,
+      metalness: 0.15,
+    });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0x2a1408,
+      emissive: 0xff8a3c,
+      emissiveIntensity: 1.7,
+      roughness: 0.5,
+      side: THREE.DoubleSide,
+    });
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0x061418,
+      emissive: 0x4dd8ff,
+      emissiveIntensity: 0.75,
+      roughness: 0.4,
+      side: THREE.DoubleSide,
+    });
+    const mirrorMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa7b8,
+      roughness: 0.16,
+      metalness: 0.85,
+    });
+
+    const part = (
+      parent: THREE.Object3D,
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0,
+    ): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, ry, rz);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    /* Everything is laid out relative to the driver eye at (0, 0, 0):
+       +Z forward (windscreen), +Y up, +X car left. */
+    // Dashboard slab + padded top.
+    part(root, new THREE.BoxGeometry(1.58, 0.34, 0.26), dashMat, 0, -0.43, 0.8);
+    part(root, new THREE.BoxGeometry(1.62, 0.05, 0.3), trimMat, 0, -0.25, 0.77);
+    // Centre console sloping toward the driver.
+    part(root, new THREE.BoxGeometry(0.3, 0.32, 0.62), dashMat, 0, -0.56, 0.42);
+    part(root, new THREE.BoxGeometry(0.26, 0.05, 0.3), trimMat, 0, -0.39, 0.45, 0.45);
+    // Instrument binnacle: hooded face with two glowing dials + centre screen.
+    part(root, new THREE.BoxGeometry(0.44, 0.055, 0.17), trimMat, 0, -0.19, 0.7, -0.18);
+    part(root, new THREE.BoxGeometry(0.38, 0.13, 0.03), dashMat, 0, -0.265, 0.655, 0.14);
+    const dialGeo = new THREE.RingGeometry(0.036, 0.048, 28);
+    const hubGeo = new THREE.CircleGeometry(0.012, 16);
+    for (const sx of [-1, 1]) {
+      part(root, dialGeo, glowMat, sx * 0.1, -0.268, 0.6365, 0.14, Math.PI);
+      part(root, hubGeo, glowMat, sx * 0.1, -0.268, 0.636, 0.14, Math.PI);
+    }
+    part(root, new THREE.BoxGeometry(0.075, 0.05, 0.012), screenMat, 0, -0.262, 0.632, 0.14);
+    // Secondary centre touchscreen + vents on the dash face toward the driver.
+    part(root, new THREE.BoxGeometry(0.19, 0.11, 0.03), trimMat, 0, -0.42, 0.665, -0.08);
+    part(root, new THREE.BoxGeometry(0.165, 0.085, 0.012), screenMat, 0, -0.42, 0.646, -0.08);
+    for (const sx of [-1, 1]) {
+      part(root, new THREE.BoxGeometry(0.14, 0.03, 0.03), trimMat, sx * 0.42, -0.36, 0.665);
+    }
+    // A-pillars framing the windscreen.
+    for (const sx of [-1, 1]) {
+      part(root, new THREE.BoxGeometry(0.06, 0.74, 0.07), dashMat, sx * 0.64, 0.06, 0.66, -0.2, 0, sx * 0.34);
+    }
+    // Roof header + headliner overhead, and the hanging rear-view mirror.
+    part(root, new THREE.BoxGeometry(1.2, 0.04, 0.2), dashMat, 0, 0.135, 0.64);
+    part(root, new THREE.BoxGeometry(1.26, 0.035, 0.62), dashMat, 0, 0.158, 0.36);
+    part(root, new THREE.BoxGeometry(0.03, 0.045, 0.03), trimMat, 0, 0.11, 0.645);
+    part(root, new THREE.BoxGeometry(0.2, 0.055, 0.035), trimMat, 0, 0.085, 0.635);
+    part(root, new THREE.BoxGeometry(0.17, 0.038, 0.008), mirrorMat, 0, 0.085, 0.615);
+    // Door cards / beltline at the screen edges.
+    for (const sx of [-1, 1]) {
+      part(root, new THREE.BoxGeometry(0.05, 0.42, 0.62), dashMat, sx * 0.78, -0.42, 0.42);
+      part(root, new THREE.BoxGeometry(0.06, 0.05, 0.64), trimMat, sx * 0.78, -0.2, 0.42);
+    }
+
+    // Steering wheel pivot: tilted column; spins about local Z (negative =
+    // left turn as seen by the driver, matching the GLB wheel convention).
+    const wheel = this.fallbackSteerWheel;
+    wheel.name = 'fallback-steer-wheel';
+    root.add(wheel);
+    part(wheel, new THREE.TorusGeometry(0.19, 0.021, 10, 32), dashMat, 0, 0, 0);
+    part(wheel, new THREE.CylinderGeometry(0.056, 0.056, 0.05, 20), trimMat, 0, 0, -0.012, Math.PI / 2);
+    part(wheel, new THREE.CylinderGeometry(0.02, 0.02, 0.03, 14), glowMat, 0, 0, 0.014, Math.PI / 2);
+    for (const sx of [-1, 1]) {
+      part(wheel, new THREE.BoxGeometry(0.16, 0.034, 0.018), trimMat, sx * 0.095, 0, -0.012, 0, 0, sx * -0.06);
+    }
+    part(wheel, new THREE.BoxGeometry(0.034, 0.15, 0.018), trimMat, 0, -0.09, -0.012);
+    part(wheel, new THREE.BoxGeometry(0.034, 0.016, 0.024), trimMat, 0, 0.184, 0.01);
+    part(wheel, new THREE.BoxGeometry(0.02, 0.014, 0.028), glowMat, 0, 0.184, 0.016);
+    part(wheel, new THREE.CylinderGeometry(0.032, 0.04, 0.24, 14), dashMat, 0, 0, -0.14, Math.PI / 2);
+
+    root.traverse((obj) => {
+      obj.frustumCulled = false;
+    });
+    root.visible = false;
+    this.bodyPivot.add(root);
+  }
+
+  /** Seat the fallback cockpit at the active spec's driver eye point. */
+  private layoutFallbackCockpit(): void {
+    const e = this.spec.driverEye;
+    const bodyOffsetY = -(this.spec.rideHeight - STATIC_SAG);
+    this.fallbackCockpit.position.set(e[0], e[1] + bodyOffsetY, e[2]);
+    const w = clamp(finite(this.spec.fallbackDims[0], 1.9) / 1.9, 0.82, 1.12);
+    this.fallbackCockpit.scale.setScalar(w);
+    this.fallbackSteerWheel.position.set(0, -0.3, 0.5);
+    this.fallbackSteerWheel.rotation.set(
+      0.42,
+      0,
+      -clamp(finite(this.steerAngle), -1, 1) * STEER_WHEEL_RATIO,
+    );
   }
 
   private buildWheel(): THREE.Group {
@@ -886,7 +1040,7 @@ export class Car {
     if (spec.modelUrl !== this.attachedUrl) {
       this.detachModel();
       this.applySpecVisuals();
-      this.showFallback(true);
+      this.syncCockpitVisibility();
       void this.loadModel(spec.modelUrl);
     } else if (this.model) {
       this.model.setPaint(this.paintColor);
@@ -985,11 +1139,20 @@ export class Car {
     this.syncTelemetry();
   }
 
-  /** Driver-eye POV helpers: reveal cockpit / hide glass + fallback body. */
+  /**
+   * Driver-eye POV: reveal the cockpit (GLB interior or fallback), hide the
+   * glass canopy and exterior fallback shell. Cheap no-op when unchanged.
+   */
   setDriverView(enabled: boolean): void {
-    this.driverView = enabled;
-    this.model?.setDriverView(enabled);
-    this.showFallback(!this.model);
+    const on = enabled === true;
+    if (this.driverView === on) return;
+    this.driverView = on;
+    this.model?.setDriverView(on);
+    this.syncCockpitVisibility();
+  }
+
+  isDriverView(): boolean {
+    return this.driverView;
   }
 
   setInteriorVisible(visible: boolean): void {
@@ -997,8 +1160,71 @@ export class Car {
     this.model?.setInteriorVisible(visible);
   }
 
+  /** Road-wheel steer angle (rad, + = left); drives camera look + cockpit wheel. */
   setSteerAngle(rad: number): void {
     this.model?.setSteerAngle(rad);
+    this.fallbackSteerWheel.rotation.z =
+      -clamp(finite(rad), -1, 1) * STEER_WHEEL_RATIO;
+  }
+
+  /** Body attitude incl. crash jolt (rad): + pitch = nose down. */
+  getBodyPitch(): number {
+    return this.bodyPitch + this.joltPitch;
+  }
+
+  /** Body roll incl. crash jolt (rad): + rolls the car's left side up. */
+  getBodyRoll(): number {
+    return this.bodyRoll + this.joltRoll;
+  }
+
+  /**
+   * World-space driver eye: the GLB DriverEye anchor when the model is
+   * attached, otherwise the spec eye point riding the body pivot (heave,
+   * pitch, roll). Returns false only if the result is non-finite.
+   */
+  getDriverEyeWorld(out: THREE.Vector3): boolean {
+    const eye = this.model?.driverEye;
+    if (eye) {
+      eye.updateWorldMatrix(true, false);
+      eye.getWorldPosition(out);
+    } else {
+      this.fallbackCockpit.updateWorldMatrix(true, false);
+      this.fallbackCockpit.getWorldPosition(out);
+    }
+    return Number.isFinite(out.x + out.y + out.z);
+  }
+
+  /** QA/debug: cockpit visibility + steering wheel state. */
+  getCockpitState(): {
+    driverView: boolean;
+    source: 'glb' | 'fallback' | 'none';
+    interiorVisible: boolean;
+    fallbackCockpitVisible: boolean;
+    glassVisible: boolean;
+    steerWheelRotation: number;
+    steerAngle: number;
+    steersWheel: boolean;
+  } {
+    const model = this.model;
+    const glbCockpit = model !== null && model.hasInterior;
+    const source: 'glb' | 'fallback' | 'none' = !this.driverView
+      ? 'none'
+      : glbCockpit
+        ? 'glb'
+        : 'fallback';
+    const steerWheelRotation = glbCockpit
+      ? model.getSteerAngle()
+      : this.fallbackSteerWheel.rotation.z;
+    return {
+      driverView: this.driverView,
+      source,
+      interiorVisible: glbCockpit ? model.isInteriorVisible() : this.fallbackCockpit.visible,
+      fallbackCockpitVisible: this.fallbackCockpit.visible,
+      glassVisible: model ? model.isGlassVisible() : false,
+      steerWheelRotation: +steerWheelRotation.toFixed(4),
+      steerAngle: +this.steerAngle.toFixed(4),
+      steersWheel: this.driverView,
+    };
   }
 
   /** 0 = full daylight, 1 = night. Keeps headlight beams subtle in daylight. */
@@ -2273,8 +2499,10 @@ export class Car {
       this.model.setBoost(this.boosting);
       this.lastBoostGlow = this.boosting;
     }
-    if (this.model && this.driverView) {
-      this.model.setSteerAngle(this.steerAngle);
+    if (this.driverView) {
+      this.model?.setSteerAngle(this.steerAngle);
+      this.fallbackSteerWheel.rotation.z =
+        -clamp(finite(this.steerAngle), -1, 1) * STEER_WHEEL_RATIO;
     }
 
     /* Damaged headlights stutter; healthy lamps track the night level. */

@@ -42,8 +42,19 @@ until each release is approved.
   `assets/index-BLEWG1rX.js` + `assets/index-zZx2reA9.css`. Live QA:
   `qa:damage` 36/36, `qa:crash` 11/11, `qa:aaa` 20/20, `qa:handling` 9/9,
   `qa:garage` 10/10, `qa:smoke` pass, `qa:preview` 21/21; 0 console issues.
-- Next: W15 (driver-eye POV + interiors + steering wheel), W16–W19 (v0.6.0),
-  then W20–W23 (v0.7.0).
+- **W15 done** on `feat/v0.6-foundation` (`docs/handoffs/W15.md`):
+  driver-eye POV as 4th camera mode (`CHASE/FAR/HOOD/DRIVER`, `KeyC` modulo
+  4) with cockpit visibility (shell + glass hidden, interior shown), fallback
+  procedural cockpit, GLB steering wheel tracking `steerAngle × 3.6` both
+  ways, look-into-corner + head lean, FOV kick ≤ +4°, shake ×0.35 +
+  `driverShake` toggle, wind muted + speed FX ×0.35 in driver, near plane
+  0.05/0.1, settings camera selector + first-person shake persisted, instant
+  `CAMERA · <MODE>` toasts on keyboard/touch/settings, title orbit stays
+  exterior-only with saved DRIVER, solid-prop boom clearance for
+  chase/far/hood (early W17 slice), `qa:pov` (106 checks, 65 shots),
+  `qa:smoke`/`qa:visual` updated.
+- Next: W16 lane discipline, W17 solidity + boundary, W18 roads/streaming,
+  W19 Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 
@@ -165,7 +176,18 @@ until each release is approved.
   ramping 0.03 @100 → 0.09 @200 → 0.13 @250 km/h, HUD speed arc/digits glow
   and swell with speed. Camera-space speed-wind streaks (64 additive quads,
   radial screen mask keeps the centre clear, comet tails) fade in above
-  26 km/h, stretch with speed, warm under boost and read on every camera mode.
+  26 km/h, stretch with speed, warm under boost and read on every exterior
+  mode. **W15 DRIVER mode** is the 4th mode: locked to the per-spec
+  `DriverEye` anchor inside the cockpit (near 0.05, exterior 0.1), spec
+  `cockpitFov` 68/68/66/68, reduced speed FOV kick ≤ +4°, shake ×0.35,
+  look-into-corner yaw `steer × 0.08`, head lean, suspension pitch/roll
+  follow, no boom collision; shell + glass hidden, `Interior` + `Steer_Wheel`
+  shown (wheel `+steerAngle × 3.6` on local `+Y`), fallback procedural
+  cockpit if the GLB fails; wind streaks muted and radial blur/vignette
+  ×0.35. Exterior chase/far/hood booms sweep against `carColliders` (0.32 m
+  probe radius, 0.45 m steps from 0.9 m) and pull in before
+  walls/trees/rocks/poles; hood pulls back toward the car anchor when
+  blocked.
 - Roads: procedural asphalt now carries tar seams, resurfacing patches,
   branched hairline cracks and edge dust, with a matching roughness map that
   darkens the polished wheel tracks for a sunlit sheen.
@@ -185,7 +207,8 @@ until each release is approved.
   birds) around forest/valley; graze → alert → flee from the car, scatter at
   the horn; dynamic colliders with low damage.
 - Controls: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
-  C camera, T sprint, R reset, M mute, Esc pause; gamepad stick + RT/LT +
+  C camera (cycles CHASE → FAR → HOOD → DRIVER, toast + persisted), T
+  sprint, R reset, M mute, Esc pause; gamepad stick + RT/LT +
   A/B/X/Start; touch controls on phones/tablets (`?touch=1` forces the
   layer): steering bottom-left, BRAKE + GAS bottom-right with a BOOST /
   DRIFT / HORN row above them, camera + pause under the top-left status
@@ -206,7 +229,9 @@ until each release is approved.
   Settings, plus Continue when a save exists), pause (Resume, Endless
   Highway, Horizon Sprint, Restart Drive, Settings, Save & Quit; the endless
   entry hides while already on the highway), settings (quality, FOV, volume,
-  mute, sensitivity, camera shake, day length), **Game Over** (W14: cause,
+  mute, sensitivity, camera shake, day length; W15: camera view selector
+  `CHASE/FAR/HOOD/DRIVER` + first-person shake toggle, both persisted),
+  **Game Over** (W14: cause,
   vehicle, distance, top speed, run time, drift score, RESTART / TITLE;
   autosave never writes a wrecked car), focus trap, responsive layout
   including a compact landscape-phone title that keeps every action above the
@@ -233,7 +258,10 @@ until each release is approved.
   (9 checks: launch, tap precision, full-lock grip, release settle,
   180 km/h stability, braking, handbrake recovery; pauses static traffic via
   `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
-  `qa:garage` (10 checks), `qa:damage` (36 checks), `qa:preview` (21 checks),
+  `qa:garage` (10 checks), `qa:damage` (36 checks), `qa:pov` (106 checks,
+  65 screenshots: 4-mode cycle, per-vehicle driver POV/steering/framing,
+  speed FX, settings persistence, title/resume, wall/tree boom clearance,
+  fallback cockpit, phone portrait + landscape), `qa:preview` (21 checks),
   `qa:visual` (18 shots) all pass with 0 console issues; screenshots
   refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
@@ -307,6 +335,11 @@ integration, QA and commits.
 
 ## Next actions
 
+0. Continue the approved v0.6.0/v0.7.0 plan on `feat/v0.6-foundation`:
+   W16 lane discipline → W17 solidity/boundary ring (extend W15 camera
+   clearance to rails/piers + shared `cameraClearance()`) → W18 roads/
+   streaming → W19 Horizon Ring + Time Trial, then release v0.6.0 after
+   approval; confirm Durable Object eligibility before W20.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -338,6 +371,9 @@ integration, QA and commits.
   emulation; a physical iOS/Android pass is still pending.
 - Guardrails/delineators/streetlights are now kept off all roadways and stop
   short of junction mouths; `qa:aaa` asserts 0 static colliders on asphalt.
+- W15 camera boom clearance covers `carColliders` (buildings, trees, rocks,
+  poles) for static-world chase/far/hood; endless rails/piers, the boundary
+  barrier and a shared camera-clearance contract land in W17.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
   meet (visual only; no height pokes).
 - Mountain loop grade maxes at 9.0%.
@@ -361,6 +397,7 @@ npm run qa:crash  # deterministic direction-aware crash physics probe
 npm run qa:handling # grip, steering precision and handbrake recovery probe
 npm run qa:garage # roster, garage, GLB footprints and fallback
 npm run qa:damage # damage 2.0, leak/wear, Game Over, save health rules
+npm run qa:pov    # 4-mode camera, driver POV, steering wheel, settings, clearance, phone
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
 npm run og        # regenerate public/og.jpg from a local preview

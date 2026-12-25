@@ -26,6 +26,9 @@ export const CAR_PAINTS = [
   0x4b2a7a, // violet
 ] as const;
 
+/** Steering wheel rotation per radian of road-wheel steer angle. */
+export const STEER_WHEEL_RATIO = 3.6;
+
 export interface CarModelInfo {
   /** [width, height, length] of the body (with wheels) in metres. */
   dims: [number, number, number];
@@ -66,8 +69,17 @@ export interface CarModel {
   /** Body bounds in the model's ground-centre space (after reparenting). */
   info: CarModelInfo;
   setInteriorVisible(visible: boolean): void;
-  /** Rotate the model's steering wheel node (radians, + = right). */
+  /** True while the cockpit interior is being rendered. */
+  isInteriorVisible(): boolean;
+  /** True while the exterior glass canopy is being rendered. */
+  isGlassVisible(): boolean;
+  /**
+   * Rotate the steering wheel node: road-wheel steer angle in radians
+   * (+ = left turn). Scaled by `STEER_WHEEL_RATIO` about the column axis.
+   */
   setSteerAngle(rad: number): void;
+  /** Last applied steering wheel rotation in radians (+ = left). */
+  getSteerAngle(): number;
   /** Driver-eye POV: show interior, hide windshield/glass blockers. */
   setDriverView(enabled: boolean): void;
   dispose(): void;
@@ -235,13 +247,28 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
     hasSteerWheel: steerWheel !== null,
     hasDriverEye: driverEye !== null,
   };
+  // Exterior shell panels parented directly to Body (paint, trim, glass,
+  // lamps...). The hull's inner deck runs through the cabin, so in driver
+  // view it would block the dashboard and show the body paint where the
+  // lower dash should be. The cockpit mesh carries its own dash, pillars,
+  // headliner and door cards, so the shell is hidden while inside.
+  const exteriorMeshes: THREE.Object3D[] = [];
+  for (const child of body.children) {
+    if (child === interior || child === steerWheel || child === driverEye) continue;
+    if ((child as THREE.Mesh).isMesh) exteriorMeshes.push(child);
+  }
+
   let driverView = false;
   let interiorShown = false;
+  let steerApplied = 0;
 
   const syncInterior = (): void => {
     if (interior) interior.visible = interiorShown || driverView;
     if (steerWheel && !interior) steerWheel.visible = driverView;
     for (let i = 0; i < glassMeshes.length; i++) glassMeshes[i].visible = !driverView;
+    for (let i = 0; i < exteriorMeshes.length; i++) {
+      exteriorMeshes[i].visible = !driverView;
+    }
   };
   if (hasInterior) {
     // Keep the optional cockpit cheap and hidden in exterior chase views.
@@ -274,10 +301,26 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
       interiorShown = visible;
       syncInterior();
     },
+    isInteriorVisible(): boolean {
+      return interior ? interior.visible : !!steerWheel && steerWheel.visible;
+    },
+    isGlassVisible(): boolean {
+      for (let i = 0; i < glassMeshes.length; i++) {
+        if (glassMeshes[i].visible) return true;
+      }
+      return false;
+    },
     setSteerAngle(rad: number): void {
-      // Steer_Wheel's local +Z is the steering column (toward the driver):
-      // a positive (left) steer turns the rim counter-clockwise about it.
-      if (steerWheel) steerWheel.rotation.z = clampNum(finiteNum(rad), -1, 1) * 2.4;
+      // Steer_Wheel's local +Y is the column axis, pointing up and back
+      // toward the driver (the rim lies in the node's XZ plane). Viewed from
+      // the driver a positive rotation about +Y is counter-clockwise, which
+      // is a left turn — the same sign as Car.steerAngle.
+      const angle = clampNum(finiteNum(rad), -1, 1) * STEER_WHEEL_RATIO;
+      steerApplied = angle;
+      if (steerWheel) steerWheel.rotation.y = angle;
+    },
+    getSteerAngle(): number {
+      return steerApplied;
     },
     setDriverView(enabled: boolean): void {
       driverView = enabled;

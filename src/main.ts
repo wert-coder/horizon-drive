@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input } from './core/input';
 import type {
+  CameraMode,
   CarControls,
+  Collider,
   ColliderKind,
   ColliderWorld,
   GameOverSummary,
@@ -115,7 +117,7 @@ const carColliders: ColliderWorld = {
 };
 
 const car = new Car(scene, world, roads, carColliders);
-const chase = new ChaseCamera(camera, car, world);
+const chase = new ChaseCamera(camera, car, world, carColliders);
 const wind = new SpeedWind(scene, camera);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, world);
@@ -166,6 +168,7 @@ const menus = new Menus(
     onQuitToTitle: () => quitToTitle(false),
     onSettingsChange: (updated) => applySettings(updated),
     onVehicleChange: (vehicleId, paint) => selectGarageVehicle(vehicleId, paint),
+    onCameraModeChange: (cameraMode) => announceCameraMode(cameraMode),
   },
   settings,
 );
@@ -198,11 +201,25 @@ function selectGarageVehicle(vehicleId: string, paint: number): void {
   }
 }
 
+const CAMERA_LABELS: Readonly<Record<CameraMode, string>> = {
+  chase: 'CHASE',
+  far: 'FAR',
+  hood: 'HOOD',
+  driver: 'DRIVER',
+};
+
+/** Short HUD toast naming the active camera mode (keyboard C / touch / settings). */
+function announceCameraMode(cameraMode: CameraMode = chase.getMode()): void {
+  if (mode !== 'playing' && mode !== 'paused') return;
+  hud.toastInstant(`CAMERA \u00b7 ${CAMERA_LABELS[cameraMode]}`);
+}
+
 /** Persist the chosen camera mode when the player cycles with C / touch. */
 function onCameraCycled(): void {
   settings.cameraMode = chase.getMode();
   save.saveSettings(settings);
   menus.setSettings(settings);
+  announceCameraMode();
 }
 
 const touch = new TouchControls(input.touch, {
@@ -245,10 +262,16 @@ function applySettings(updated: GameSettings): void {
   engine.setQuality(settings.quality);
   audio.setSettings(settings.volume, settings.muted);
   input.steerSensitivity = settings.steerSensitivity;
+  applyCameraSettings();
+  sky.setDayLength(settings.dayCycleMinutes * 60);
+}
+
+/** Push persisted camera preferences into the rig (mode, FOV, shake, head shake). */
+function applyCameraSettings(): void {
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
+  chase.setDriverShake(settings.driverShake !== false);
   chase.setMode(settings.cameraMode ?? 'chase');
-  sky.setDayLength(settings.dayCycleMinutes * 60);
 }
 
 function beginDrive(): void {
@@ -262,6 +285,9 @@ function beginDrive(): void {
   engine.setQuality(settings.quality);
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
+  chase.setDriverShake(settings.driverShake !== false);
+  chase.setCockpitActive(true);
+  chase.setMode(settings.cameraMode ?? 'chase');
   sky.setDayLength(settings.dayCycleMinutes * 60);
   chase.snap();
   autosaveTimer = 20;
@@ -440,8 +466,10 @@ function quitToTitle(saveProgress = true): void {
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
   car.reset(s.position, s.yaw);
-  chase.snap();
   mode = 'title';
+  // The title orbit is an exterior view: never keep the cockpit shell hidden.
+  chase.setCockpitActive(false);
+  chase.snap();
   gameOverSummary = null;
   hud.setVisible(false);
   audio.setPaused(true);
@@ -543,7 +571,8 @@ input.onMute = () => {
 car.setVehicle(garageVehicle, garagePaint);
 syncVehicleRefs();
 car.reset(spawn.position, spawn.yaw);
-chase.setMode(settings.cameraMode ?? 'chase');
+chase.setCockpitActive(false);
+applyCameraSettings();
 chase.snap();
 menus.setGarage(garageVehicle, garagePaint);
 hud.setVisible(false);
@@ -557,11 +586,13 @@ engine.onFrame((dt) => {
   const night = nightAmount(sky.timeOfDay);
   car.setNight(night);
   engine.setEnvironmentIntensity(0.9 - 0.62 * night);
+  const cockpitView = chase.isDriverMode();
   engine.setSpeedFx(
     car.telemetry.speedKph,
     car.telemetry.boosting,
     dt,
     car.getVehicleSpec().hudMaxKph,
+    cockpitView,
   );
 
   touch.setActive(mode === 'playing');
@@ -660,6 +691,7 @@ engine.onFrame((dt) => {
     camera.lookAt(freeCamLook);
   }
 
+  wind.setSuppressed(chase.isDriverMode());
   wind.update(
     dt,
     mode === 'playing' ? car.telemetry.speedKph : 0,
@@ -727,8 +759,16 @@ declare global {
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
       garageSelect(vehicleId: string, paint?: number): boolean;
-      cameraSet(mode: 'chase' | 'far' | 'hood' | 'driver'): string;
+      cameraSet(mode: CameraMode): string;
+      setCameraMode(mode: CameraMode): string;
       cameraMode(): string;
+      cameraShake(strength: number): void;
+      heightAt(x: number, z: number): number;
+      collidersNear(
+        x: number,
+        z: number,
+        radius: number,
+      ): Array<{ x: number; y: number; z: number; radius: number; height: number; kind: string }>;
     };
   }
 }
@@ -765,6 +805,9 @@ window.__HD__ = {
     controlsLocked: mode !== 'playing' || car.isWrecked(),
     effects: car.getEffectCounts(),
     cameraMode: chase.getMode(),
+    camera: chase.getState(),
+    cockpit: car.getCockpitState(),
+    driverShake: settings.driverShake !== false,
     speedCapKph: +car.getSpeedCapKph().toFixed(1),
     garage: { vehicleId: garageVehicle, paint: garagePaint },
     pos: car.telemetry.position.toArray().map((n) => +n.toFixed(2)),
@@ -890,14 +933,41 @@ window.__HD__ = {
     if (mode === 'title') chase.snap();
     return car.getVehicleId() === garageVehicle;
   },
-  cameraSet: (modeName) => {
-    chase.setMode(modeName);
+  setCameraMode: (modeName) => {
+    if (
+      modeName === 'chase' ||
+      modeName === 'far' ||
+      modeName === 'hood' ||
+      modeName === 'driver'
+    ) {
+      chase.setMode(modeName);
+    }
     settings.cameraMode = chase.getMode();
     save.saveSettings(settings);
     menus.setSettings(settings);
     return chase.getMode();
   },
+  cameraSet: (modeName) => window.__HD__?.setCameraMode(modeName) ?? chase.getMode(),
   cameraMode: () => chase.getMode(),
+  cameraShake: (strength) => {
+    chase.shake(strength);
+  },
+  heightAt: (x, z) => {
+    const h = world.heightAt(x, z);
+    return Number.isFinite(h) ? h : 0;
+  },
+  collidersNear: (x, z, radius) => {
+    const out: Collider[] = [];
+    carColliders.queryNear(x, z, radius, out);
+    return out.map((c) => ({
+      x: +c.x.toFixed(2),
+      y: +c.y.toFixed(2),
+      z: +c.z.toFixed(2),
+      radius: +c.radius.toFixed(2),
+      height: +c.height.toFixed(2),
+      kind: c.kind,
+    }));
+  },
   roadPoints: () =>
     roads.splines.map((s) => ({
       id: s.id,

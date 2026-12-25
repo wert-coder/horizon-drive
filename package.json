@@ -21,7 +21,8 @@
     "og": "node scripts/og-image.mjs",
     "qa:preview": "node scripts/qa-preview.mjs",
     "qa:garage": "node scripts/qa-garage.mjs",
-    "qa:damage": "node scripts/qa-damage.mjs"
+    "qa:damage": "node scripts/qa-damage.mjs",
+    "qa:pov": "node scripts/qa-pov.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
