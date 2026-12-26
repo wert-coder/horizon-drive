@@ -12,13 +12,16 @@ version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-26.
 
-## Active expansion (v0.6.0 / v0.7.0) — mega-swarm implementation
+## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
 Master plan: `docs/plans/multiplayer-v2.md` (defaults approved: roster/caps,
-damage/respawn tuning, circuit-only MP, curbs/foliage exception, v0.6.0
-before v0.7.0, Worker + Durable Objects pending eligibility check before
-W20). Work happens on feature branches; `main` stays at v0.5.5 (`47df423`)
-until each release is approved.
+damage/respawn tuning, circuit-only MP, curbs/foliage exception). **Release
+train (2026-12-26):** `v0.6.0` = W12–W18 (single-player foundation),
+`v0.7.0` = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage live
+preview, rendering/perf pass), `v0.8.0` = W20–W23 (live multiplayer; DO
+eligibility gate before W20). Process: `docs/RELEASES.md`, history:
+`CHANGELOG.md`. Work happens on feature branches; `main` stays at v0.5.5
+(`47df423`) until each release is approved.
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -105,15 +108,24 @@ until each release is approved.
   pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage`
   36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass,
   `qa:preview` 21/21, `qa:pov` 106/106.
-- **W19b added (user request 2026-12-26)**: garage live 3D vehicle preview
-  that updates as the selected vehicle/paint changes (from title and pause;
-  pause previews the pending selection without mutating the run) + a
-  rendering/overall performance pass (material/env reuse, program pre-warm,
-  model cache, `renderer.info`/frame-time budgets, no gameplay regression).
-  Plan: `docs/plans/multiplayer-v2.md` §5.4/§11.5, wave table, `docs/TASKS.md`.
-- Next: W18 roads/junctions/highway/streaming, W19 Horizon Ring + Time
-  Trial, W19b garage live preview + performance pass (v0.6.0), then W20–W23
-  (v0.7.0).
+- **W18 in progress** on `feat/v0.6-foundation` (ships **v0.6.0**; no circuit
+  or multiplayer dependency):
+  - Landed: `874913f` shared road profiles + junction topology + exact
+    connector trims/aprons + surface resolver + median barrier visual/solid
+    colliders + profile-driven guardrails/openings/census; `87d37f8`
+    `__HD__.roadsDebug()` hook + exact-arc `centerlinePose`; `e11681e`
+    `qa-solid` highway camera drive in a legal lane (79/79 pass, was 78/1).
+  - Remaining W18: budgeted endless streaming (phased chunk queue, seam
+    normals, dirty tiles double-buffer, incremental skirt, recycle
+    occupancy, deterministic anchor resume + telemetry), sprint route
+    metadata/plane-crossing gates, profile-driven minimap with revision
+    cache, `qa:roads`, full local/live QA matrix + docs/release prep.
+- **W19b** (garage live 3D preview on every vehicle/paint change + rendering/
+  performance pass) and **W19** (Horizon Ring circuit + solo Time Trial)
+  now ship together as **v0.7.0**, after v0.6.0. Plan:
+  `docs/plans/multiplayer-v2.md` §5.4/§11.5, `docs/TASKS.md`.
+- Next: finish W18 → release **v0.6.0** after approval → W19 + W19b
+  (**v0.7.0**) → confirm DO eligibility → W20–W23 (**v0.8.0**).
 
 ## How to resume in a fresh session
 
@@ -417,12 +429,14 @@ integration, QA and commits.
 
 ## Next actions
 
-0. Continue the approved v0.6.0/v0.7.0 plan on `feat/v0.6-foundation`:
-   W18 roads/junctions/highway/streaming (shared `RoadProfile` +
-   `JunctionTopology`, trims/aprons/surface resolver, median/paint, budgeted
-   streaming, seam normals, skirt, plane-crossing sprint gates, minimap) →
-   W19 Horizon Ring + Time Trial, then release v0.6.0 after approval;
-   confirm Durable Object eligibility before W20.
+0. Continue the approved release train on `feat/v0.6-foundation` (process
+   `docs/RELEASES.md`, history `CHANGELOG.md`): finish W18 (roads/junctions/
+   highway/streaming — shared `RoadProfile` + `JunctionTopology`, trims/
+   aprons/surface resolver, median/paint, budgeted streaming, seam normals,
+   skirt, plane-crossing sprint gates, minimap, `qa:roads`) → release prep +
+   full local/live QA + approval → **v0.6.0**; then W19 Horizon Ring +
+   Time Trial and W19b garage live preview + performance pass → **v0.7.0**;
+   confirm Durable Object eligibility before W20 → W20–W23 → **v0.8.0**.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.

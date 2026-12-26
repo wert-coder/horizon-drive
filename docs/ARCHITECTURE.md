@@ -65,7 +65,7 @@ Paused freezes simulation; sky advances only when playing (and slowly on title).
 ## Shared pure modules (v0.6 foundation)
 
 `src/shared/*` contains pure TypeScript with **no three.js, DOM or Node
-imports**. The client, QA probes and (v0.7.0) the multiplayer Worker import
+imports**. The client, QA probes and (v0.8.0) the multiplayer Worker import
 the same modules so physics tuning, damage, lane rules, the Horizon Ring
 geometry and race validation stay identical everywhere.
 

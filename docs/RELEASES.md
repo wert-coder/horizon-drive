@@ -1,0 +1,125 @@
+# Release management — Horizon Drive
+
+This file is the single reference for **how versions are named, tracked,
+verified and shipped**. Every release follows it; the plan
+(`docs/plans/multiplayer-v2.md` §1/§14/§17) and `CHANGELOG.md` are kept in
+sync with it.
+
+## Version train (decided 2026-12-26)
+
+The original two-release split (v0.6.0 single-player mega-release / v0.7.0
+multiplayer) was re-cut into three independently verifiable checkpoints so
+W18 road/streaming work ships without waiting on the circuit or backend.
+
+| Version | Waves | Theme | Highlights | Status |
+|---|---|---|---|---|
+| **v0.6.0** | W12–W18 | Single-player foundation | Shared contracts, 4 vehicles + caps + garage, damage 2.0 + wear + Game Over, driver-eye POV, lane discipline, solidity/borders, roads/junctions/median/guardrails, budgeted endless streaming, plane-crossing sprint gates, profile-driven minimap | **In progress** (W12–W17 done; W18 landing) |
+| **v0.7.0** | W19, W19b | Horizon Ring circuit, Time Trial & performance | Closed `Horizon Ring` circuit world, solo Time Trial (countdown, laps/sectors, best lap, game over/restart/exit), race HUD/circuit map, garage live 3D vehicle preview on every vehicle/paint change (title + pause), rendering/performance pass with frame-time budgets | Planned (starts after v0.6.0 ships) |
+| **v0.8.0** | W20–W23 | Live multiplayer race | Same-origin Worker + Durable Object rooms, quick + private code rooms (2–8 players), lobby/ready/laps, netcode, server-authoritative race rules/damage/respawn, results/rematch/reconnect | Planned — **hard gate:** DO eligibility must be confirmed before W20; if unavailable, v0.7.0 is the final release (+ async ghosts/time trial only) |
+
+`package.json` `version` always equals the **latest released tag** (currently
+`0.5.5`). It is bumped once in the release-prep commit, never during feature
+waves, and the tag matches the merged commit.
+
+## Semantic versioning policy
+
+- **0.MINOR.0** — a user-visible feature milestone / release wave bundle
+  (e.g. v0.6.0 single-player foundation, v0.7.0 circuit + performance,
+  v0.8.0 multiplayer).
+- **0.x.PATCH** — targeted fixes or tuning shipped after a minor release.
+- Pre-1.0: breaking changes to saves/settings must ship a validated migration
+  in `src/save/save.ts` and be noted in `CHANGELOG.md`.
+- `localStorage` key versions (`horizon-drive.save.v2`,
+  `horizon-drive.sprint.v1`, `horizon-drive.circuit.v1`, …) change only when
+  the stored format changes, independent of the app version.
+
+## What every version must update
+
+Each version ships **as one coherent release-prep commit** on its feature
+branch (after all wave commits), containing:
+
+1. `package.json` `version` bumped to the release version.
+2. `CHANGELOG.md` — `## [Unreleased]` section renamed to `## [X.Y.Z] - YYYY-MM-DD`
+   (Keep a Changelog: Added / Changed / Fixed / Removed / Security; entries
+   grouped by wave, user-facing language, no raw paths/captures/PII).
+3. `docs/STATE.md` — active phase, release commit/tag, live Worker version +
+   bundle filenames, QA result summary, pointers to handoffs.
+4. `docs/QA.md` — new verification section with local + live check counts and
+   what was tested.
+5. `docs/TASKS.md` — wave/task checkboxes updated (`[x]` for completed waves).
+6. `docs/handoffs/W<last>.md` (per wave) and a release handoff
+   `docs/handoffs/vX.Y.Z.md` summarising scope, commits, checks and known
+   issues.
+7. `docs/ARCHITECTURE.md` — module/contract changes, if any.
+8. `docs/plans/multiplayer-v2.md` — only if scope/sequencing changes.
+
+Feature-wave commits update STATE/TASKS/QA/handoff as they land; the
+release-prep commit closes the version.
+
+## Release checklist (best practice, in order)
+
+### 1. Prepare (feature branch)
+
+- [ ] All waves for the version are merged into the feature branch; working
+      tree clean; `npm run check` and `npm run build` green.
+- [ ] New/changed QA scripts exist and run in the full local matrix.
+
+### 2. Verify locally
+
+- [ ] Build fresh `dist/`; serve on a local preview port.
+- [ ] Run the **full** QA matrix (all `qa:*` scripts) and record exact
+      pass/fail counts. Perf-sensitive runs (`qa:endless`, `qa:solid`,
+      `qa:pov`, `qa:visual`) run serially on an idle machine.
+- [ ] Manual/visual spot check of new UI/screens (desktop + phone viewport).
+- [ ] No console errors or warnings in any QA run.
+
+### 3. Release prep commit
+
+- [ ] Bump `package.json` version; finalize `CHANGELOG.md` with release date.
+- [ ] Update `STATE.md`, `QA.md`, `TASKS.md`, release handoff, `ARCHITECTURE.md`.
+- [ ] Commit as `release: vX.Y.Z` on the feature branch; push the feature
+      branch only.
+- [ ] Pre-commit hygiene grep over the staged tree: no `/Users/`, `/home/`,
+      `/private/var`, MAC addresses, IPv6 link-local, `pid`/`build` numbers,
+      tokens/cookies, raw logs/captures.
+- [ ] Re-run `npm run check` + full local QA on the release-prep commit.
+
+### 4. Approval and landing (never before explicit approval)
+
+- [ ] User explicitly approves landing.
+- [ ] Merge feature branch into `main` (no fast-forward surprises: verify
+      `main` was untouched at the previous release tag).
+- [ ] Annotated tag `vX.Y.Z` on the merge/release commit with a short summary
+      matching `CHANGELOG.md`; push `main` and the tag.
+- [ ] Verify `main` is clean and synced.
+
+### 5. Deploy and live verification
+
+- [ ] `npm run deploy` from the release commit (builds + publishes Worker
+      assets).
+- [ ] Record Worker version and asset bundle names from the deploy output.
+- [ ] Run the **live** QA matrix against
+      `https://horizon-drive.wert-coder.workers.dev/` (at minimum: smoke,
+      AAA, endless, lanes, solid, sprint, damage, garage, mobile, preview,
+      pov, and the version's new script such as `qa:roads` or `qa:circuit`;
+      also `/models/*.glb` + asset HTTP checks via the QA scripts).
+- [ ] Verify no console errors/warnings live; record counts in `STATE.md`
+      and `QA.md`.
+- [ ] Post-release docs commit (if any live-only numbers/bundle names need
+      recording) on the feature branch merged to `main` without a version
+      bump; push.
+
+### 6. Aftercare
+
+- [ ] Update plan status/risk table.
+- [ ] Start the next version only from the updated `main`; keep `main`
+      stable between releases (hotfixes via patch branch → patch tag).
+
+## Evidence and records
+
+- Local QA result: commit SHA + script + pass/fail counts in `QA.md` and the
+  wave handoff.
+- Live verification: Worker version UUID, asset hashes, URL, pass/fail
+  counts.
+- Never commit raw logs, screenshots with device UI, network captures or
+  machine-specific paths (see `AGENTS.md`).

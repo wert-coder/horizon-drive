@@ -48,14 +48,24 @@ lanes and collision, adds road topology/streaming fixes, adds a new circuit
 world, and adds the project's first backend component (a Cloudflare Durable
 Object WebSocket room) for live multiplayer.
 
-- **v0.6.0 — single-player foundation**
+- **v0.6.0 — single-player foundation (W12–W18)**
   vehicles + speed caps + garage; damage 2.0 + wear + game over; driver-eye
   POV + interiors; lane discipline; solidity/borders/anti-phasing; roads,
-  junctions, highway and streaming fixes; `Horizon Ring` circuit + solo Time
-  Trial.
-- **v0.7.0 — live multiplayer race**
+  junctions, highway and streaming fixes; plane-crossing sprint gates and
+  profile-driven minimap.
+- **v0.7.0 — Horizon Ring circuit, Time Trial & performance (W19, W19b)**
+  dedicated closed `Horizon Ring` circuit + solo Time Trial; garage live 3D
+  vehicle preview for every vehicle/paint change (title + pause); rendering
+  and performance pass (shared materials/env, program pre-warm, model cache,
+  frame-time budgets).
+- **v0.8.0 — live multiplayer race (W20–W23)**
   Worker + Durable Object rooms, lobby, netcode, shared race rules, contact
   damage arbitration, upstream respawn, results, rematch, reconnect.
+
+Release-train rule (decided 2026-12-26): each version is an independently
+verifiable checkpoint — feature branch → full local QA matrix → version bump
++ CHANGELOG + docs/handoff → approval → annotated tag → deploy → live QA →
+merge to `main`. W18 does not wait on circuit or multiplayer work.
 
 | Feature | Fit with current code | Main effort | Main risk | Verdict |
 |---|---|---|---|---|
@@ -69,11 +79,12 @@ Object WebSocket room) for live multiplayer.
 | Live multiplayer | Medium — needs Worker entry + Durable Object; today deploy is static only | Protocol, lobby, netcode, server validation, multi-client QA | DO eligibility, netcode edge cases | Viable with DO |
 | Static-only (no backend) | — | — | No live multiplayer possible | Not viable for "proper" MP; only async ghosts |
 
-**Hard gate before v0.7.0:** Cloudflare Durable Objects must be available on
+**Hard gate before v0.8.0:** Cloudflare Durable Objects must be available on
 the account/plan. SQLite-backed Durable Objects are the target (verify
 current eligibility/limits in the Cloudflare dashboard before W20). If not
-eligible, ship v0.6.0 + async ghosts/time trial and stop; do not fake live
-multiplayer. v0.6.0 has no backend dependency.
+eligible, ship v0.6.0 + v0.7.0 (single-player releases) + async ghosts/time
+trial and stop; do not fake live multiplayer. v0.6.0 and v0.7.0 have no
+backend dependency.
 
 ---
 
@@ -102,10 +113,17 @@ multiplayer. v0.6.0 has no backend dependency.
   profile-driven paint/median/barriers, terrain carve/surface classification,
   budgeted streaming, dirty-tile rebuilds, seam normals, skirt, route
   metadata + gate plane crossing, minimap.
-- Dedicated closed circuit `Horizon Ring`, solo Time Trial with countdown,
-  laps/sectors, best lap saved, game over on wreck.
 
 **v0.7.0**
+- Dedicated closed circuit `Horizon Ring`, solo Time Trial with countdown,
+  laps/sectors, best lap saved, game over on wreck.
+- Garage live 3D vehicle preview updating on every vehicle/paint change
+  (title + pause), showroom layout that never hides the car, pending-selection
+  preview from pause without mutating the active run.
+- Rendering/performance pass (shared materials/env, program pre-warm, model
+  cache, `renderer.info` + frame-time budgets) with no gameplay regression.
+
+**v0.8.0**
 - Live multiplayer on the circuit: private 5-character cell rooms + quick
   race, 2–8 players, per-player vehicle/paint, ready-up, host lap selector
   (2–5 laps), countdown, 20 Hz snapshot sync, server-authoritative
@@ -1175,7 +1193,7 @@ solo probes):
 - Solo Time Trial and Worker use the same module; Worker drives the
   authoritative copy.
 
-### 11.3 Solo Time Trial (v0.6.0)
+### 11.3 Solo Time Trial (v0.7.0)
 
 - Title entry **TIME TRIAL** (behind a compact sub-view if needed for phone
   fit), countdown, 3-lap timer, best lap and best total saved locally
@@ -1183,7 +1201,7 @@ solo probes):
   run, exit back to title restores static world. Circuit entry/exit covered
   in `qa:circuit` and `qa:mobile`.
 - Multiplayer uses the same circuit world, race rules and HUD foundation,
-  adding lobby/netcode on top in v0.7.0.
+  adding lobby/netcode on top in v0.8.0.
 
 ### 11.4 QA `qa:circuit`
 
@@ -1197,8 +1215,10 @@ mobile Time Trial entry fit.
 
 User request (2026-12-26): "when selecting diff vehicle show preview as i
 change setting for new vehicle and also optimize rendering and overall game
-and performance must not suffer". Added as **W19b**, before the v0.6.0
-release. Swarm if subagents are available; otherwise orchestrator solo.
+and performance must not suffer". Added as **W19b**, after W19 and before
+the v0.7.0 release (release-train split 2026-12-26: W18 ships v0.6.0, W19 +
+W19b ship v0.7.0, W20–W23 ship v0.8.0). Swarm if subagents are available;
+otherwise orchestrator solo.
 
 - **Live preview UX**: garage sub-view (title + pause) renders the selected
   vehicle in a dedicated showroom/turntable view that is visually present
@@ -1230,7 +1250,7 @@ release. Swarm if subagents are available; otherwise orchestrator solo.
 
 ---
 
-## 12. Multiplayer architecture (v0.7.0)
+## 12. Multiplayer architecture (v0.8.0)
 
 ### 12.1 Options and topology
 
@@ -1385,7 +1405,7 @@ Browser (client)                                  Cloudflare Worker (same origin
 - Bandwidth target: ≤ 14 KB/s down and ≤ 4 KB/s up per client at 8 players
   (compact arrays/quantization; verify actuals). Server 30 Hz tick/20 Hz
   snapshots; room CPU tiny; DO storage minimal; clean up empty rooms. Verify
-  DO eligibility before W20; if not eligible, stop at v0.6.0 + async ghosts.
+  DO eligibility before W20; if not eligible, stop at v0.7.0 + async ghosts.
 - `qa:race` starts `wrangler dev --local` (or targets deployed URL after
   release), opens 2–4 isolated browser contexts: create/join/quick, lobby
   config/ready, countdown lock, movement replication under throttled
@@ -1449,7 +1469,7 @@ feature branch), merged only after approval. Orchestrator owns
 `wrangler.jsonc`, `vite.config.ts`, `docs/*` and QA scripts. Agents own their
 files exclusively per wave; files touched in multiple waves are sequenced.
 
-### v0.6.0 — single-player foundation
+### v0.6.0 — single-player foundation (W12–W18)
 
 | Wave | Lanes / exclusive files | Deliverable | Depends | Exit criteria |
 |---|---|---|---|---|
@@ -1460,24 +1480,29 @@ files exclusively per wave; files touched in multiple waves are sequenced.
 | **W16** | Traffic agent: `src/vehicle/traffic.ts`, `src/vehicle/lane-ai.ts` · World agent: `src/game/endless.ts` (traffic/lane/recycle/SAT sections) · Orchestrator: `scripts/qa-lanes.mjs`, QA updates | **Lane discipline**: fix static opposing-lane side bug, shared lane state machine, safe margins, blind-spot-aware lane changes, yaw along path, contact recovery, occupancy-safe recycle, no U-turn flips, SAT overlaps | W12 | `qa:lanes` green (opposite sides, lane centers, no blind-spot changes, no crab, recovery, recycle occupancy, U-turn/connector continuity, overlaps 0 over soak); fleet counts preserved; `qa:aaa`/`qa:endless` traffic checks pass; deploy/live |
 | **W17** | Vehicle agent: `src/vehicle/car.ts` solver (two-circle static, swept/adaptive, vertical range, convergence, reset depenetration, boundary normals) · World agent: `src/world/props.ts`, `src/game/endless.ts` (rails/piers/decor colliders/teleport clamp), `src/world/wildlife.ts`, `src/world/roads.ts` (curb/collider hooks if needed) · Traffic agent: `src/vehicle/traffic.ts` (NPC-vs-static, SAT) · Camera agent: `src/camera/chase.ts` boom clearance · Orchestrator: `src/main.ts` frame order/moving collider sync, `qa:solid`, update `qa:crash`/`qa:aaa`/`qa:endless` | **Solidity, borders, anti-phasing**: schema v2 + shape-aware broadphase, geometry-matched colliders for all objects, thin capsule rails, visible world boundary barrier, swept/adaptive player vs statics/moving NPCs, two-circle body everywhere, NPC/deer solidity, camera clearance | W13, W15, W16 | `qa:solid` green (body-accurate penetration ≤0.05 m, rail gaps 0.02–0.12 m, boundary mesh/normal, 300/400 km/h sweep, moving-collider ordering, NPC soak, deer cooldown, camera clearance, drive-through regressions); existing QA green; check/build/deploy/live |
 | **W18** | World agent: `src/world/roads.ts`, `src/world/terrain.ts`, `src/world/props.ts` (topology openings/terminals), `src/game/endless.ts` (streaming/normals/tiles/skirt/bridge/anchor), `src/game/sprint.ts` · Interface agent: `src/ui/hud.ts` minimap/cache · Orchestrator: `qa:roads`, update `qa:aaa`/`qa:endless`/`qa:sprint`, docs lane text | **Roads, junctions, highway, streaming**: RoadProfile + JunctionTopology, exact trims/aprons/caps, multi-spline surface resolver, median/paint, terrain carve/surface, topology openings, budgeted streaming/dirty tiles/seam normals/skirt, plane-crossing sprint gates, profile minimap | W12, W16, W17 | `qa:roads` green (junction overlap/clearance/height error, opening alignment, streaming frame time/zero stale, shoulder/bridge gaps, sprint wrong-way/opposite-lane/bounds, minimap/profile); existing QA green; deploy/live |
-| **W19** | World agent: `src/game/circuit.ts`, `src/game/race-session.ts` · Interface agent: `src/ui/hud.ts` race HUD/circuit map, `src/ui/menus.ts` Time Trial entry, `src/ui/ui.css` · Orchestrator: `src/main.ts` worldKind circuit/Time Trial/best-lap key/hooks, `qa:circuit` + QA updates | **Horizon Ring circuit + solo Time Trial**: circuit world, barriers/gantry/grid/sectors/minimap, shared race rules, Time Trial mode with countdown/laps/best lap/game over/restart/exit | W13, W14, W17, W18 | `qa:circuit` green (closed loop, barriers solid, sector/lap order, shortcut rejection, timing/best persistence, game over/restart, exit restores static world, minimap/HUD, frame budget); full local + live QA matrix; release v0.6.0 after review/approval/tag/deploy/live verify |
-| **W19b** | Orchestrator/Interface: `src/ui/menus.ts`, `src/ui/ui.css`, `src/main.ts` (showroom preview scene/camera, garage hooks), `src/vehicle/car-model.ts` (model cache/material reuse/preview instance), `src/core/engine.ts` (render audit), `scripts/qa-garage.mjs` | **Garage live vehicle preview + rendering/performance pass** (user request 2026-12-26): live 3D preview updates on every vehicle/paint change from title and pause, showroom layout not hiding the car, pause preview of pending selection without mutating the run; shared materials/env, program pre-warm, model cache, renderer.info + frame-time budgets; overall gameplay performance must not regress | W19 (can start after W18) | `qa:garage` green incl. preview swaps from title + pause + mobile fit + renderer.info/frame-time budgets; full local + live QA matrix, docs, deploy |
+### v0.7.0 — Horizon Ring circuit, Time Trial & performance (W19, W19b)
 
-### v0.7.0 — live multiplayer race
+| Wave | Lanes / exclusive files | Deliverable | Depends | Exit criteria |
+|---|---|---|---|---|
+| **W19** | World agent: `src/game/circuit.ts`, `src/game/race-session.ts` · Interface agent: `src/ui/hud.ts` race HUD/circuit map, `src/ui/menus.ts` Time Trial entry, `src/ui/ui.css` · Orchestrator: `src/main.ts` worldKind circuit/Time Trial/best-lap key/hooks, `qa:circuit` + QA updates | **Horizon Ring circuit + solo Time Trial**: circuit world, barriers/gantry/grid/sectors/minimap, shared race rules, Time Trial mode with countdown/laps/best lap/game over/restart/exit | W13, W14, W17, W18 | `qa:circuit` green (closed loop, barriers solid, sector/lap order, shortcut rejection, timing/best persistence, game over/restart, exit restores static world, minimap/HUD, frame budget) |
+| **W19b** | Orchestrator/Interface: `src/ui/menus.ts`, `src/ui/ui.css`, `src/main.ts` (showroom preview scene/camera, garage hooks), `src/vehicle/car-model.ts` (model cache/material reuse/preview instance), `src/core/engine.ts` (render audit), `scripts/qa-garage.mjs` | **Garage live vehicle preview + rendering/performance pass** (user request 2026-12-26): live 3D preview updates on every vehicle/paint change from title and pause, showroom layout not hiding the car, pause preview of pending selection without mutating the run; shared materials/env, program pre-warm, model cache, renderer.info + frame-time budgets; overall gameplay performance must not regress | W19 | `qa:garage` green incl. preview swaps from title + pause + mobile fit + renderer.info/frame-time budgets; full local + live QA matrix; release v0.7.0 after review/approval/tag/deploy/live verify |
+
+### v0.8.0 — live multiplayer race (W20–W23)
 
 | Wave | Lanes / exclusive files | Deliverable | Depends | Exit criteria |
 |---|---|---|---|---|
 | **W20** | Backend agent: `worker/index.ts`, `worker/race-room.ts`, `worker/matchmaker.ts`, `worker/types.d.ts`, `worker/tsconfig.json` · Net agent: `src/shared/protocol.ts`, `src/net/protocol.ts`, `src/net/room-client.ts` · Orchestrator: `wrangler.jsonc`, `vite.config.ts`, `package.json`, `qa:race` bootstrap, feature flag off | **Worker + room skeleton**: DO bindings/migration, `/ws` routing, room/matchmaker, connect/reconnect, protocol, local dev proxy/wrangler dev, raw WS room join/roster/snapshot/ping | DO eligibility confirmed; W19 | `npm run check:worker` green; two raw WS clients join same room code, get `welcome`/roster/snapshots/pong; static assets/QA still pass via Worker/assets routing; no UI exposure yet |
 | **W21** | Net agent: `src/net/room-client.ts`, `src/net/race-client.ts` · Backend agent: `worker/race-room.ts` lobby/countdown/sync · Interface agent: `src/ui/menus.ts` multiplayer/lobby views, `src/ui/hud.ts` race HUD, `src/ui/ui.css` · Orchestrator: `src/main.ts` multiplayer wiring, QA | **Lobby + race sync**: quick/create/join by code, vehicle/paint/ready/laps, countdown lock, input/state streaming, snapshot interpolation/reconciliation, remote car rendering (exterior-only, per-player vehicle/paint), race HUD/standings/wrong-way | W20, W19 | `qa:race` with 2–4 clients: create/join/quick, roster/ready, countdown locks until GO, replicated movement smooth under throttled network, vehicle/paint match, no console errors; deploy/live? (feature-flagged until W22 release) |
 | **W22** | Backend agent: `worker/race-room.ts` validation/damage/respawn/results · Vehicle agent: `src/shared/damage-rules.ts` read-only use, client respawn/ghost integration · Net agent: `src/net/race-client.ts` damage/respawn events · Interface agent: `src/ui/menus.ts` results/respawn overlay · Orchestrator: `src/main.ts`, `qa:respawn`, `qa:race` extension | **Race rules, contact damage, upstream respawn, results**: server authority for caps/corridor/sectors/laps/finish; contact-damage arbitration; wreck → 1.6 s beat → ~14 m upstream respawn (sector-clamped, free lane, 60% HP, 1.5 s invuln/ghost); reconnect grace, host migration, rematch/results | W21, W14 | `qa:race` covers car-car/wall damage, wreck/respawn (not in place, race continues), finish order/results/rematch, host leave/migration, reconnect within grace, room full/bad code; `qa:respawn` green; deploy/live |
-| **W23** | All agents: mobile lobby/race polish, audio cues, anti-cheat sanity, perf/soak; orchestrator: docs/handoffs/tag/deploy/live verify | **Polish, mobile, 8-client soak, release v0.7.0**: mobile layouts, audio countdown/finish, 8-client local soak, bandwidth/tick/fps measurements, docs | W22 | Full QA matrix (single-player + mobile + race), 8-client local soak at 60 fps client-side, snapshot size/tick/fps recorded, live deploy with DO, live `qa:race` against production, annotated `v0.7.0`, docs/handoffs |
+| **W23** | All agents: mobile lobby/race polish, audio cues, anti-cheat sanity, perf/soak; orchestrator: docs/handoffs/tag/deploy/live verify | **Polish, mobile, 8-client soak, release v0.8.0**: mobile layouts, audio countdown/finish, 8-client local soak, bandwidth/tick/fps measurements, docs | W22 | Full QA matrix (single-player + mobile + race), 8-client local soak at 60 fps client-side, snapshot size/tick/fps recorded, live deploy with DO, live `qa:race` against production, annotated `v0.8.0`, docs/handoffs |
 
 Dependencies: W12 blocks all. W14/W15/W16 can proceed in parallel after
 W12/W13 as files allow; W17 must land before circuit (barriers/solidity) and
-after W16 (traffic collisions); W18 after W16/W17 for `endless.ts`/`props.ts`;
-W19 then W19b (garage live preview + rendering/performance pass, added
-2026-12-26) last before v0.6.0. W20 needs DO eligibility; W21–W23 stack on
-W20/W19.
+after W16 (traffic collisions); W18 after W16/W17 for `endless.ts`/`props.ts`.
+Release train (2026-12-26): W18 completes **v0.6.0**; W19 then W19b (garage
+live preview + rendering/performance pass) complete **v0.7.0**; W20 needs DO
+eligibility and W21–W23 stack on W20/W19 to complete **v0.8.0**. Each
+release is tagged, deployed and live-verified independently after approval.
 
 ---
 
@@ -1540,7 +1565,7 @@ branch committed and reported before merge. No raw captures/PII in commits.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Cloudflare DO unavailable/limited | Blocks live MP | Verify before W20; SQLite DO if eligible; fallback v0.6.0 + async ghosts/time trial; keep MP feature-flagged |
+| Cloudflare DO unavailable/limited | Blocks live MP | Verify before W20; SQLite DO if eligible; fallback v0.7.0 + async ghosts/time trial; keep MP feature-flagged |
 | Netcode edge cases (ghost hits, teleporting, disputed damage, respawn overlap) | Bad race feel | Server-authoritative progression/HP/respawn; shared deterministic rules; contact cooldown + distance/closing checks + snapshot overlap fallback; 2–4 client throttled `qa:race`; upstream respawn occupancy checks |
 | Vehicle/interior Blender effort | Slips W13/W15 | Parameterized builder + shared parts; exteriors first, interiors second; procedural fallback cockpit; QA visual per model |
 | Damage balance too punishing/trivial | Core feel | Central constants + `qa:damage` brackets (15/50/100 km/h); DOT only when damaged; tune via scripted matrix |
@@ -1549,7 +1574,7 @@ branch committed and reported before merge. No raw captures/PII in commits.
 | Driver POV clipping/nausea | Unplayable view | Dedicated near plane/interior/glass handling, reduced shake/FOV/wind, fallback cockpit, desktop+phone visual QA |
 | Mobile title/lobby overflow | Mobile regression | Sub-views/compaction, re-run `qa:mobile` per wave, touch invariants |
 | Worker + assets routing breaks single-player | Live outage | `/ws` + `/api/*` worker-first only, assets fallback; run preview/static QA after wrangler changes; deploy with rollback via version |
-| Scope creep (open-world MP, accounts, chat) | Never ships | Freeze v1 scope to circuit race, name-only; revisit after v0.7.0 |
+| Scope creep (open-world MP, accounts, chat) | Never ships | Freeze v1 scope to circuit race, name-only; revisit after v0.8.0 |
 
 ---
 
@@ -1569,9 +1594,21 @@ branch committed and reported before merge. No raw captures/PII in commits.
   CDNs or new npm runtime dependencies.
 - Git workflow: plan on `plan/multiplayer-v2`; implementation on feature
   branches; `main` untouched until explicit approval; annotated tags
-  `v0.6.0`, `v0.7.0`; deploy + live-verify after each user-visible wave;
+  `v0.6.0`, `v0.7.0`, `v0.8.0`; deploy + live-verify after each user-visible wave;
   never commit `dist/`, `.wrangler/`, `.dev.vars`, raw logs/captures, or
   device/personal data.
+- Release train (decided 2026-12-26; checklist in `docs/RELEASES.md`,
+  history in `CHANGELOG.md`): **v0.6.0** = W12–W18 (single-player
+  foundation: vehicles, damage, POV, lanes, solidity, roads/junctions/
+  streaming/sprint/minimap); **v0.7.0** = W19 + W19b (Horizon Ring circuit +
+  solo Time Trial, garage live preview, rendering/perf pass); **v0.8.0** =
+  W20–W23 (live multiplayer, DO gate). Each release is prepared on its own
+  feature branch with a single release-prep commit bumping
+  `package.json` version and finalizing `CHANGELOG.md` + `docs/STATE.md` +
+  `docs/TASKS.md` + `docs/QA.md` + handoff; only after explicit approval is
+  the branch merged to `main`, annotated-tagged, deployed and live-verified.
+  Never mix release-prep version bumps or changelog edits into feature
+  waves.
 
 ---
 
@@ -1580,8 +1617,8 @@ branch committed and reported before merge. No raw captures/PII in commits.
 1. **Durable Objects approval** — OK to add a same-origin Cloudflare Worker +
    Durable Object WebSocket backend for race rooms (small deliberate
    exception to "no runtime network calls")? **Yes; verify DO eligibility
-   before W20.** If no, v0.6.0 ships without live multiplayer (async
-   ghosts/time trial only).
+   before W20.** If no, v0.7.0 is the final single-player release
+   (async ghosts/time trial only; no live multiplayer).
 2. **Roster and caps** — confirm `hatch` 145/160 km/h (1050 kg, 90 HP), `gt`
    175/195 (1280 kg, 100 HP), `muscle` 205/225 (1560 kg, 120 HP), `trail`
    125/140 (1900 kg, 150 HP), boost +15–25 km/h. **Recommended as drafted;
@@ -1605,12 +1642,14 @@ branch committed and reported before merge. No raw captures/PII in commits.
    at playable edge ±1900–1950 with matching colliders instead of invisible
    clamp. **Recommended yes.**
 8. **Circuit reuse in single-player** — ship TIME TRIAL on `Horizon Ring` in
-   v0.6.0 before multiplayer exists. **Recommended yes.**
+   v0.7.0 before multiplayer exists. **Recommended yes.**
 9. **Asset budget** — Blender work for 3 new exterior models + interiors/
    steering wheel/eye anchors for all 4 vehicles. **Recommended yes**
    (required for different driveable vehicles + driver-eye POV).
-10. **Sequencing** — ship/approve v0.6.0 first, then v0.7.0 multiplayer.
-    **Recommended yes** (delivers most value early, de-risks backend).
+10. **Sequencing** — ship/approve v0.6.0 (W12–W18) first, then v0.7.0
+    (W19 circuit + W19b garage preview/perf), then v0.8.0 multiplayer.
+    **Decided 2026-12-26** — one verifiable checkpoint per release; W18 is
+    not held back by circuit or backend work.
 
 ---
 

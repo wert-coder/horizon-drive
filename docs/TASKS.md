@@ -266,11 +266,18 @@ task changes state. Keep IDs stable.
       11 checks, staged `qa:endless` lane/contact scenarios (18 checks);
       docs, deploy v0.5.5
 
-## Planned waves 12–23 — v0.6.0 / v0.7.0 expansion (approved, in progress)
+## Waves 12–23 — v0.6.0 / v0.7.0 / v0.8.0 expansion (approved, in progress)
 
-Full plan: `docs/plans/multiplayer-v2.md` (branch `plan/multiplayer-v2`).
+Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
+`docs/RELEASES.md`; history: `CHANGELOG.md`.
 Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
 (v0.5.5) until v0.6.0 is approved and tagged.
+
+Release train (2026-12-26):
+- **v0.6.0** = W12–W18 (single-player foundation)
+- **v0.7.0** = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage
+  live preview, rendering/performance pass)
+- **v0.8.0** = W20–W23 (live multiplayer race; DO eligibility gate)
 
 - [x] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
       road profile, lanes, collision, circuit path, race rules) + additive
@@ -287,21 +294,23 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
 - [x] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
       matched colliders, capsule rails, visible boundary, swept solver,
       NPC/deer solidity, camera clearance — done, `docs/handoffs/W17.md`
-- [ ] W18 Roads, junctions, highway, streaming: profile/topology, trims/
-      aprons/surface resolver, median/paint, budgeted streaming, seam
-      normals, skirt, plane-crossing sprint gates, minimap
-- [ ] W19 Horizon Ring circuit + solo Time Trial + race rules; release
-      v0.6.0 after approval
-- [ ] W19b Garage live vehicle preview as settings change (title + pause) +
-      rendering/overall performance pass (user request 2026-12-26; see
-      `docs/plans/multiplayer-v2.md` §5.4/§11.5)
-- [ ] W20 Worker + Durable Object room skeleton, protocol, local dev proxy
-      (requires DO eligibility)
-- [ ] W21 Multiplayer lobby + race sync + remote car rendering
-- [ ] W22 Race rules, contact damage arbitration, upstream respawn,
+- [>] W18 (v0.6.0) Roads, junctions, highway, streaming: profile/topology,
+      trims/aprons/surface resolver, median/paint, budgeted streaming, seam
+      normals, skirt, plane-crossing sprint gates, minimap — profiles/
+      topology/median/guardrails/roadsDebug/qa-solid landed; streaming,
+      sprint, minimap, `qa:roads` in progress
+- [ ] W19 (v0.7.0) Horizon Ring circuit + solo Time Trial + race rules
+- [ ] W19b (v0.7.0) Garage live vehicle preview as settings change (title +
+      pause) + rendering/overall performance pass (user request 2026-12-26;
+      see `docs/plans/multiplayer-v2.md` §5.4/§11.5); then release v0.7.0
+      after approval
+- [ ] W20 (v0.8.0) Worker + Durable Object room skeleton, protocol, local
+      dev proxy (requires DO eligibility)
+- [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
+- [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
       results/rematch/reconnect/host migration
-- [ ] W23 Mobile/audio/polish, 8-client soak, live deploy + live race QA,
-      release v0.7.0
+- [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
+      race QA, release v0.8.0
 
 ## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
 
