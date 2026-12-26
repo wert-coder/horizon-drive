@@ -1,5 +1,15 @@
 import './ui.css';
 import type { HudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
+import {
+  barrierOffset,
+  medianHalfWidth,
+  openingInsideMargin,
+  profileFor,
+  profileForRoad,
+  type JunctionOpening,
+  type JunctionTopology,
+  type RoadProfile,
+} from '../shared/road-profile';
 import { clampVehicleId, specOf } from '../shared/vehicle-specs';
 
 /**
@@ -58,6 +68,634 @@ export interface EndlessMapSource {
   fillMapPolyline(out: number[], range: number): void;
   /** World x,z,dir triples of live traffic. */
   fillMapTraffic(out: number[]): void;
+  /** Optional road profile; falls back to the 20 m 3+3 highway profile. */
+  profile?: RoadProfile;
+}
+
+/** QA readback of the minimap: scale bar, focus, cache state and road detail. */
+export interface MapDebug {
+  viewMetres: number;
+  scaleMetres: number;
+  scaleBarPx: number;
+  mapWidth: number;
+  relief: boolean;
+  endless: boolean;
+  focusX: number;
+  focusZ: number;
+  /** Topology/profile revision the cached raster was built from. */
+  revision: number;
+  /** Number of world-raster builds since load. */
+  builds: number;
+  /** Draws served from the cached world raster. */
+  cacheHits: number;
+  /** Cache key of the cached raster ('' before the first build). */
+  cacheKey: string;
+  /** Splines rasterised into the cached image. */
+  roadCount: number;
+  /** Unique profile kinds drawn in the cached image. */
+  profileKinds: string[];
+  /** Junction openings whose road detail was masked in the cached image. */
+  junctionCount: number;
+}
+
+/**
+ * Optional W18 road-network data the minimap reads when present on the
+ * injected `roads` query. `Roads` exposes all of it, so the static map is
+ * profile-driven with no constructor change; a bare `RoadQuery` still renders
+ * via the canonical profile fallback (no junction masks or median runs).
+ */
+interface MapRoadSource extends RoadQuery {
+  readonly revision?: number;
+  readonly topology?: readonly JunctionTopology[];
+  readonly medianRuns?: readonly MedianRunLike[];
+  profileOf?(spline: RoadSpline): RoadProfile;
+  junctionOpenings?(spline: RoadSpline): readonly JunctionOpening[];
+}
+
+interface MedianRunLike {
+  spline: RoadSpline;
+  points: ReadonlyArray<{ x: number; z: number }>;
+  halfWidth?: number;
+  thickness?: number;
+}
+
+/** Endless highway fallback profile: 20 m, 3+3 lanes, dashed white, median. */
+const ENDLESS_HIGHWAY_PROFILE: RoadProfile = profileFor('highway', 20);
+const NO_OPENINGS: readonly JunctionOpening[] = [];
+const NO_DASH: number[] = [];
+/** Extra metres of junction mouth kept clear of lane paint on each side. */
+const MAP_MASK_PAD = 1.5;
+
+/** Map-pixel transform: `origin + (world + shift) * scale`. */
+interface MapXform {
+  scale: number;
+  originX: number;
+  originY: number;
+  shiftX: number;
+  shiftZ: number;
+}
+
+/** Resampled centreline with unit right normals and arc lengths (metres). */
+interface MapTrack {
+  xs: number[];
+  zs: number[];
+  rx: number[];
+  rz: number[];
+  arcs: number[];
+  closed: boolean;
+  length: number;
+}
+
+interface PaintedRoadEntry {
+  spline: RoadSpline;
+  profile: RoadProfile;
+  track: MapTrack;
+  openings: readonly JunctionOpening[];
+}
+
+const MAP_GLOW = 'rgba(77, 216, 255, 0.1)';
+const MAP_SHOULDER = 'rgba(176, 190, 200, 0.32)';
+const MAP_OUTLINE = 'rgba(2, 5, 10, 0.9)';
+/** Opaque so overlapping bodies and junction fills composite idempotently. */
+const MAP_BODY = '#a4bdd2';
+const MAP_LANE_WHITE = 'rgba(250, 252, 255, 0.94)';
+const MAP_YELLOW = 'rgba(255, 206, 92, 0.96)';
+const MAP_MEDIAN_CASING = 'rgba(5, 10, 18, 0.92)';
+const MAP_MEDIAN = 'rgba(255, 190, 92, 0.96)';
+const MAP_RAIL = 'rgba(34, 52, 72, 0.6)';
+const MAP_WALL = 'rgba(232, 236, 242, 0.72)';
+
+/** Sample a raw polyline (arc-monotonic) at `arc`; out = [x, z, tx, tz]. */
+function evalRawArc(
+  xs: number[],
+  zs: number[],
+  tx: number[],
+  tz: number[],
+  arcs: number[],
+  arc: number,
+  out: number[],
+): void {
+  const n = xs.length;
+  if (n === 0) {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    out[3] = 1;
+    return;
+  }
+  if (n === 1 || arc <= arcs[0]) {
+    out[0] = xs[0];
+    out[1] = zs[0];
+    out[2] = tx[0];
+    out[3] = tz[0];
+    return;
+  }
+  if (arc >= arcs[n - 1]) {
+    out[0] = xs[n - 1];
+    out[1] = zs[n - 1];
+    out[2] = tx[n - 1];
+    out[3] = tz[n - 1];
+    return;
+  }
+  let i = 0;
+  while (i < n - 2 && arcs[i + 1] <= arc) i += 1;
+  const span = Math.max(1e-6, arcs[i + 1] - arcs[i]);
+  const t = clamp01((arc - arcs[i]) / span);
+  out[0] = xs[i] + (xs[i + 1] - xs[i]) * t;
+  out[1] = zs[i] + (zs[i + 1] - zs[i]) * t;
+  let px = tx[i] + (tx[i + 1] - tx[i]) * t;
+  let pz = tz[i] + (tz[i + 1] - tz[i]) * t;
+  if (Math.hypot(px, pz) < 1e-6) {
+    px = xs[i + 1] - xs[i];
+    pz = zs[i + 1] - zs[i];
+  }
+  out[2] = px;
+  out[3] = pz;
+}
+
+/**
+ * Centreline track for the minimap. Open connectors are clipped to the drawn
+ * ribbon range [trimStart, length - trimEnd]; closed loops wrap at `length`.
+ * Right normals follow the road convention (t.z, -t.x).
+ */
+function buildSplineTrack(
+  spline: RoadSpline,
+  trimStart: number,
+  trimEnd: number,
+): MapTrack | null {
+  let xs: number[] = [];
+  let zs: number[] = [];
+  let tx: number[] = [];
+  let tz: number[] = [];
+  let arcs: number[] = [];
+  const samples = spline.samples;
+  const useSamples = samples.length >= 2;
+  if (useSamples) {
+    for (let i = 0; i < samples.length; i += 1) {
+      const s = samples[i];
+      xs.push(s.point.x);
+      zs.push(s.point.z);
+      tx.push(s.tangent.x);
+      tz.push(s.tangent.z);
+      arcs.push(s.distance);
+    }
+  } else {
+    const pts = spline.curve.getPoints(120);
+    let acc = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+      if (i > 0) acc += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      if (spline.closed && i === pts.length - 1 && pts.length > 2) break;
+      xs.push(pts[i].x);
+      zs.push(pts[i].z);
+      tx.push(0);
+      tz.push(0);
+      arcs.push(acc);
+    }
+  }
+  if (xs.length < 2) return null;
+
+  let length = arcs[arcs.length - 1];
+  if (useSamples && spline.length > 0) length = spline.length;
+  const closed = spline.closed;
+
+  if (!spline.closed && (trimStart > 0 || trimEnd > 0) && length > 0) {
+    const a = Math.max(0, trimStart);
+    const b = Math.min(length, length - Math.max(0, trimEnd));
+    if (!(b > a + 1e-3)) return null;
+    const cxs: number[] = [];
+    const czs: number[] = [];
+    const ctxs: number[] = [];
+    const ctzs: number[] = [];
+    const carcs: number[] = [];
+    const pos = [0, 0, 0, 0];
+    evalRawArc(xs, zs, tx, tz, arcs, a, pos);
+    cxs.push(pos[0]);
+    czs.push(pos[1]);
+    ctxs.push(pos[2]);
+    ctzs.push(pos[3]);
+    carcs.push(a);
+    for (let i = 0; i < xs.length; i += 1) {
+      if (arcs[i] > a + 1e-3 && arcs[i] < b - 1e-3) {
+        cxs.push(xs[i]);
+        czs.push(zs[i]);
+        ctxs.push(tx[i]);
+        ctzs.push(tz[i]);
+        carcs.push(arcs[i]);
+      }
+    }
+    evalRawArc(xs, zs, tx, tz, arcs, b, pos);
+    cxs.push(pos[0]);
+    czs.push(pos[1]);
+    ctxs.push(pos[2]);
+    ctzs.push(pos[3]);
+    carcs.push(b);
+    xs = cxs;
+    zs = czs;
+    tx = ctxs;
+    tz = ctzs;
+    arcs = carcs;
+  }
+
+  const m = xs.length;
+  const rx: number[] = new Array(m);
+  const rz: number[] = new Array(m);
+  for (let i = 0; i < m; i += 1) {
+    let nx = tx[i];
+    let nz = tz[i];
+    let hl = Math.hypot(nx, nz);
+    if (hl < 1e-6) {
+      const ia = i > 0 ? i - 1 : closed ? m - 1 : 0;
+      const ib = i < m - 1 ? i + 1 : closed ? 0 : m - 1;
+      nx = xs[ib] - xs[ia];
+      nz = zs[ib] - zs[ia];
+      hl = Math.hypot(nx, nz);
+    }
+    if (hl < 1e-6) {
+      rx[i] = 1;
+      rz[i] = 0;
+    } else {
+      rx[i] = nz / hl;
+      rz[i] = -nx / hl;
+    }
+  }
+  return { xs, zs, rx, rz, arcs, closed, length };
+}
+
+/** Refill `track` in place from flat world x,z pairs (endless per-frame). */
+function fillTrackFromPairs(track: MapTrack, pts: readonly number[]): boolean {
+  const { xs, zs, rx, rz, arcs } = track;
+  xs.length = 0;
+  zs.length = 0;
+  rx.length = 0;
+  rz.length = 0;
+  arcs.length = 0;
+  const n = pts.length >> 1;
+  let acc = 0;
+  for (let i = 0; i < n; i += 1) {
+    const x = pts[i * 2];
+    const z = pts[i * 2 + 1];
+    if (i > 0) acc += Math.hypot(x - xs[i - 1], z - zs[i - 1]);
+    xs.push(x);
+    zs.push(z);
+    arcs.push(acc);
+    const a = i > 0 ? i - 1 : i;
+    const b = i < n - 1 ? i + 1 : i;
+    let tx = pts[b * 2] - pts[a * 2];
+    let tz = pts[b * 2 + 1] - pts[a * 2 + 1];
+    const hl = Math.hypot(tx, tz);
+    if (hl > 1e-6) {
+      tx /= hl;
+      tz /= hl;
+    } else {
+      tx = 0;
+      tz = 1;
+    }
+    rx.push(tz);
+    rz.push(-tx);
+  }
+  track.closed = false;
+  track.length = acc;
+  return n >= 2;
+}
+
+/** World point on `track` at `arc` (wraps on closed loops); out = [x, z]. */
+function trackPointAtArc(track: MapTrack, arc: number, out: number[]): void {
+  const { xs, zs, arcs } = track;
+  const n = xs.length;
+  if (n === 0) {
+    out[0] = 0;
+    out[1] = 0;
+    return;
+  }
+  if (n === 1) {
+    out[0] = xs[0];
+    out[1] = zs[0];
+    return;
+  }
+  const total = track.length > 0 ? track.length : arcs[n - 1];
+  let a = arc;
+  if (track.closed && total > 0) a = ((a % total) + total) % total;
+  if (a <= arcs[0]) {
+    out[0] = xs[0];
+    out[1] = zs[0];
+    return;
+  }
+  if (a >= arcs[n - 1]) {
+    if (track.closed && total > arcs[n - 1]) {
+      const span = Math.max(1e-6, total - arcs[n - 1]);
+      const t = clamp01((a - arcs[n - 1]) / span);
+      out[0] = xs[n - 1] + (xs[0] - xs[n - 1]) * t;
+      out[1] = zs[n - 1] + (zs[0] - zs[n - 1]) * t;
+      return;
+    }
+    out[0] = xs[n - 1];
+    out[1] = zs[n - 1];
+    return;
+  }
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arcs[mid] <= a) lo = mid;
+    else hi = mid;
+  }
+  const span = Math.max(1e-6, arcs[hi] - arcs[lo]);
+  const t = clamp01((a - arcs[lo]) / span);
+  out[0] = xs[lo] + (xs[hi] - xs[lo]) * t;
+  out[1] = zs[lo] + (zs[hi] - zs[lo]) * t;
+}
+
+/** Connector trim arcs at each end, derived from junction topology records. */
+function collectConnectorTrims(
+  source: MapRoadSource,
+): Map<RoadSpline, { start: number; end: number }> {
+  const trims = new Map<RoadSpline, { start: number; end: number }>();
+  const topo = source.topology;
+  if (!topo || topo.length === 0) return trims;
+  for (let i = 0; i < topo.length; i += 1) {
+    const rec = topo[i];
+    const conn = rec.connector;
+    if (!conn) continue;
+    let cur = trims.get(conn);
+    if (!cur) {
+      cur = { start: 0, end: 0 };
+      trims.set(conn, cur);
+    }
+    if (rec.connectorEnd === 'start') {
+      cur.start = Math.max(cur.start, finiteOr(rec.trimStart, 0));
+    } else {
+      cur.end = Math.max(cur.end, finiteOr(rec.trimEnd, 0));
+    }
+  }
+  return trims;
+}
+
+function traceTrackPath(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  xf: MapXform,
+  closePath: boolean,
+): void {
+  const { xs, zs } = track;
+  ctx.beginPath();
+  for (let i = 0; i < xs.length; i += 1) {
+    const x = xf.originX + (xs[i] + xf.shiftX) * xf.scale;
+    const y = xf.originY + (zs[i] + xf.shiftZ) * xf.scale;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  if (closePath) ctx.closePath();
+}
+
+/**
+ * Trace one lane line at lateral offset `lateral`, breaking the path wherever
+ * the arc falls inside a junction opening (plus `maskPad`). Returns false when
+ * the whole line is masked.
+ */
+function traceOffsetLine(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  lateral: number,
+  xf: MapXform,
+  openings: readonly JunctionOpening[],
+  totalLength: number,
+  maskPad: number,
+): boolean {
+  const { xs, zs, rx, rz, arcs } = track;
+  const n = xs.length;
+  if (n < 2) return false;
+  const closed = track.closed;
+  const segs = closed ? n : n - 1;
+  const masked = openings.length > 0 && totalLength > 0;
+  ctx.beginPath();
+  let pen = false;
+  let traced = false;
+  for (let i = 0; i < segs; i += 1) {
+    const j = i + 1 === n ? 0 : i + 1;
+    const a0 = arcs[i];
+    const a1 = i + 1 === n ? totalLength : arcs[j];
+    if (masked) {
+      const mid = (a0 + a1) * 0.5;
+      let hide = false;
+      for (let k = 0; k < openings.length; k += 1) {
+        if (openingInsideMargin(mid, openings[k], totalLength) >= -maskPad) {
+          hide = true;
+          break;
+        }
+      }
+      if (hide) {
+        pen = false;
+        continue;
+      }
+    }
+    const x0 = xf.originX + (xs[i] + rx[i] * lateral + xf.shiftX) * xf.scale;
+    const y0 = xf.originY + (zs[i] + rz[i] * lateral + xf.shiftZ) * xf.scale;
+    const x1 = xf.originX + (xs[j] + rx[j] * lateral + xf.shiftX) * xf.scale;
+    const y1 = xf.originY + (zs[j] + rz[j] * lateral + xf.shiftZ) * xf.scale;
+    if (!pen) {
+      ctx.moveTo(x0, y0);
+      pen = true;
+    }
+    ctx.lineTo(x1, y1);
+    traced = true;
+  }
+  return traced;
+}
+
+function strokeOffsetDetail(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  lateral: number,
+  xf: MapXform,
+  openings: readonly JunctionOpening[],
+  totalLength: number,
+  maskPad: number,
+  lineWidth: number,
+  color: string,
+  dash: number[],
+): boolean {
+  if (!traceOffsetLine(ctx, track, lateral, xf, openings, totalLength, maskPad)) return false;
+  ctx.lineWidth = lineWidth;
+  ctx.strokeStyle = color;
+  ctx.setLineDash(dash);
+  ctx.stroke();
+  if (dash.length > 0) ctx.setLineDash(NO_DASH);
+  return true;
+}
+
+/** Shoulder hint, dark casing and cyan glow under every road body. */
+function paintRoadBase(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  profile: RoadProfile,
+  xf: MapXform,
+): void {
+  const bodyPx = Math.max(2, profile.width * xf.scale);
+  const shoulderPx = Math.max(0, profile.shoulderWidth) * 2 * xf.scale;
+  // Shoulder hint stays visible outside the pavement casing at any map scale.
+  const shoulderOuter = bodyPx + shoulderPx + 2.6;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash(NO_DASH);
+  traceTrackPath(ctx, track, xf, track.closed);
+  ctx.lineWidth = shoulderOuter + 4.2;
+  ctx.strokeStyle = MAP_GLOW;
+  ctx.stroke();
+  if (shoulderPx > 0.2) {
+    ctx.lineWidth = shoulderOuter;
+    ctx.strokeStyle = MAP_SHOULDER;
+    ctx.stroke();
+  }
+  ctx.lineWidth = bodyPx + 1.8;
+  ctx.strokeStyle = MAP_OUTLINE;
+  ctx.stroke();
+}
+
+/** Paved body at the exact profile width. */
+function paintRoadBody(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  profile: RoadProfile,
+  xf: MapXform,
+): void {
+  ctx.setLineDash(NO_DASH);
+  traceTrackPath(ctx, track, xf, track.closed);
+  ctx.lineWidth = Math.max(2, profile.width * xf.scale);
+  ctx.strokeStyle = MAP_BODY;
+  ctx.stroke();
+}
+
+/** Median barrier mark along the centreline (fallback when no runs exist). */
+function strokeMedianTrack(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  lateral: number,
+  xf: MapXform,
+  openings: readonly JunctionOpening[],
+  totalLength: number,
+  maskPad: number,
+  medianMeters: number,
+): void {
+  if (!traceOffsetLine(ctx, track, lateral, xf, openings, totalLength, maskPad)) return;
+  const casingW = Math.max(1, (medianMeters + 0.9) * xf.scale + 0.55);
+  ctx.setLineDash(NO_DASH);
+  ctx.lineWidth = casingW;
+  ctx.strokeStyle = MAP_MEDIAN_CASING;
+  ctx.stroke();
+  ctx.lineWidth = Math.max(0.6, casingW * 0.62);
+  ctx.strokeStyle = MAP_MEDIAN;
+  ctx.stroke();
+}
+
+/** Draw one pre-broken median barrier run (already split at junction mouths). */
+function strokeMedianRun(
+  ctx: CanvasRenderingContext2D,
+  run: MedianRunLike,
+  xf: MapXform,
+): void {
+  const pts = run.points;
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i += 1) {
+    const x = xf.originX + (pts[i].x + xf.shiftX) * xf.scale;
+    const y = xf.originY + (pts[i].z + xf.shiftZ) * xf.scale;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  const meters = typeof run.halfWidth === 'number' ? run.halfWidth * 2 : 0.6;
+  const casingW = Math.max(1, (meters + 0.9) * xf.scale + 0.55);
+  ctx.setLineDash(NO_DASH);
+  ctx.lineWidth = casingW;
+  ctx.strokeStyle = MAP_MEDIAN_CASING;
+  ctx.stroke();
+  ctx.lineWidth = Math.max(0.6, casingW * 0.62);
+  ctx.strokeStyle = MAP_MEDIAN;
+  ctx.stroke();
+}
+
+/**
+ * Lane paint from the road profile: dashed/solid lane dividers, double-yellow
+ * or dashed centre, highway median mark and barrier hints. Lines break inside
+ * junction openings so intersections stay clean.
+ */
+function paintRoadDetail(
+  ctx: CanvasRenderingContext2D,
+  track: MapTrack,
+  profile: RoadProfile,
+  xf: MapXform,
+  openings: readonly JunctionOpening[],
+  totalLength: number,
+  medianFromRuns: boolean,
+): void {
+  const halfWpx = profile.width * 0.5 * xf.scale;
+  const lanePx = Math.max(0.01, profile.laneWidth) * xf.scale;
+  // Detail widths follow the lane spacing so 3+3 lanes never merge at the
+  // endless map's display scale nor vanish in the 2048 px world raster.
+  const laneW = Math.min(1.3, Math.max(0.55, lanePx * 0.5));
+  const dash: number[] = [Math.max(2, 9 * xf.scale), Math.max(2, 13 * xf.scale)];
+  const medianHalf = medianHalfWidth(profile);
+  const center = profile.paint.center;
+  const dividerStyle = profile.paint.laneDivider;
+
+  // Interior lane dividers (the centre slot is handled by the centre rule).
+  if (dividerStyle !== 'none') {
+    const lineDash = dividerStyle === 'dashed-white' ? dash : NO_DASH;
+    for (let i = 0; i < profile.dividers.length; i += 1) {
+      const off = profile.dividers[i];
+      if (Math.abs(off) <= Math.max(medianHalf, 0.05) + 1e-6) continue;
+      strokeOffsetDetail(
+        ctx,
+        track,
+        off,
+        xf,
+        openings,
+        totalLength,
+        MAP_MASK_PAD,
+        laneW,
+        MAP_LANE_WHITE,
+        lineDash,
+      );
+    }
+  }
+
+  if (center === 'double-yellow' || (center === 'median' && profile.median?.kind === 'painted')) {
+    const sep = Math.min(halfWpx * 0.55, Math.max(0.75, lanePx * 0.62));
+    const yellowW = Math.max(0.55, laneW * 0.9);
+    strokeOffsetDetail(
+      ctx, track, sep, xf, openings, totalLength, MAP_MASK_PAD, yellowW, MAP_YELLOW, NO_DASH,
+    );
+    strokeOffsetDetail(
+      ctx, track, -sep, xf, openings, totalLength, MAP_MASK_PAD, yellowW, MAP_YELLOW, NO_DASH,
+    );
+  } else if (center === 'dashed-white') {
+    strokeOffsetDetail(
+      ctx, track, 0, xf, openings, totalLength, MAP_MASK_PAD, laneW, MAP_LANE_WHITE, dash,
+    );
+  } else if (center === 'median' && !medianFromRuns) {
+    strokeMedianTrack(
+      ctx,
+      track,
+      0,
+      xf,
+      openings,
+      totalLength,
+      MAP_MASK_PAD,
+      profile.median ? profile.median.width : 0.6,
+    );
+  }
+
+  // Barrier / rail hint along the shoulder edge (opens at junction mouths).
+  const railOff = barrierOffset(profile);
+  if (profile.barrier && railOff !== null) {
+    const color = profile.barrier.kind === 'wall' ? MAP_WALL : MAP_RAIL;
+    const railW = Math.min(1.05, Math.max(0.55, profile.barrier.thickness * xf.scale + 0.5));
+    strokeOffsetDetail(
+      ctx, track, railOff, xf, openings, totalLength, MAP_MASK_PAD, railW, color, NO_DASH,
+    );
+    strokeOffsetDetail(
+      ctx, track, -railOff, xf, openings, totalLength, MAP_MASK_PAD, railW, color, NO_DASH,
+    );
+  }
 }
 
 interface GaugeMetrics {
@@ -224,7 +862,13 @@ export class HUD {
   private mapChrome: HTMLCanvasElement | null = null;
   private mapScale = 0;
   private mapWorldSize = 0;
-  private mapSplineCount = -1;
+  private mapCacheKey = '';
+  private mapRevision = 0;
+  private mapBuilds = 0;
+  private mapCacheHits = 0;
+  private mapRoadCount = 0;
+  private mapJunctionCount = 0;
+  private mapProfileKinds: string[] = [];
   private mapScaleMetres = 0;
   private mapScaleBarPx = 0;
   private mapFocusX = 0;
@@ -232,6 +876,22 @@ export class HUD {
   private endlessMap: EndlessMapSource | null = null;
   private readonly endlessRoad: number[] = [];
   private readonly endlessTraffic: number[] = [];
+  private readonly endlessTrack: MapTrack = {
+    xs: [],
+    zs: [],
+    rx: [],
+    rz: [],
+    arcs: [],
+    closed: false,
+    length: 0,
+  };
+  private readonly endlessXform: MapXform = {
+    scale: 1,
+    originX: 0,
+    originY: 0,
+    shiftX: 0,
+    shiftZ: 0,
+  };
 
   constructor(
     private root: HTMLElement,
@@ -371,20 +1031,13 @@ export class HUD {
   setEndlessMap(source: EndlessMapSource | null): void {
     this.endlessMap = source;
     this.mapEl.classList.toggle('is-endless', source !== null);
-    if (!source) this.mapSplineCount = -1;
   }
 
-  /** QA readback: scale-bar accuracy and basemap/relief presence. */
-  getMapDebug(): {
-    viewMetres: number;
-    scaleMetres: number;
-    scaleBarPx: number;
-    mapWidth: number;
-    relief: boolean;
-    endless: boolean;
-    focusX: number;
-    focusZ: number;
-  } {
+  /**
+   * QA readback: scale-bar accuracy, basemap/relief presence and W18 cache
+   * state (revision, build/cache-hit counters, profile kinds, junction masks).
+   */
+  getMapDebug(): MapDebug {
     return {
       viewMetres: MAP_VIEW_METERS,
       scaleMetres: this.mapScaleMetres,
@@ -394,6 +1047,13 @@ export class HUD {
       endless: this.endlessMap !== null,
       focusX: +this.mapFocusX.toFixed(1),
       focusZ: +this.mapFocusZ.toFixed(1),
+      revision: this.mapRevision,
+      builds: this.mapBuilds,
+      cacheHits: this.mapCacheHits,
+      cacheKey: this.mapCacheKey,
+      roadCount: this.mapRoadCount,
+      profileKinds: [...this.mapProfileKinds],
+      junctionCount: this.mapJunctionCount,
     };
   }
 
@@ -1090,7 +1750,6 @@ export class HUD {
     this.mapW = cssW;
     this.mapH = cssH;
     this.buildMapChrome();
-    this.mapSplineCount = -1;
   }
 
   /**
@@ -1179,13 +1838,46 @@ export class HUD {
     return canvas;
   }
 
+  private roadRevision(source: MapRoadSource): number {
+    const rev = source.revision;
+    return typeof rev === 'number' && Number.isFinite(rev) ? rev : 0;
+  }
+
+  private profileForSpline(source: MapRoadSource, spline: RoadSpline): RoadProfile {
+    return source.profileOf ? source.profileOf(spline) : profileForRoad(spline.id, spline.width);
+  }
+
+  /**
+   * World-raster cache key: world size, topology/profile revision, junction
+   * topology and a per-spline signature (profile kind/paint/width, sample
+   * count, length, opening count). Any profile or topology change misses.
+   */
+  private mapCacheSignature(source: MapRoadSource, size: number): string {
+    const splines = source.splines ?? [];
+    let key = `${size}|r${this.roadRevision(source)}|t${source.topology?.length ?? 0}|m${source.medianRuns?.length ?? 0}`;
+    const topo = source.topology;
+    if (topo && topo.length > 0) {
+      for (let i = 0; i < topo.length; i += 1) {
+        const rec = topo[i];
+        key += `|j${rec.connector.id}:${rec.host.id}:${Math.round(rec.trimStart)}:${Math.round(rec.trimEnd)}:${Math.round(rec.hostArc)}`;
+      }
+    }
+    for (let i = 0; i < splines.length; i += 1) {
+      const spline = splines[i];
+      const profile = this.profileForSpline(source, spline);
+      const openings = source.junctionOpenings ? source.junctionOpenings(spline).length : 0;
+      key += `|${spline.id}:${spline.width}:${spline.closed ? 'c' : 'o'}:${profile.kind}:${profile.laneCount}:${profile.width}:${profile.paint.center}/${profile.paint.laneDivider}:${spline.samples.length}:${Math.round(spline.length)}:${openings}`;
+    }
+    return key;
+  }
+
   private rebuildMapImage(): void {
     const size = Math.max(1, this.world.size || 4000);
-    if (
-      this.mapImage &&
-      this.mapWorldSize === size &&
-      this.mapSplineCount === this.roads.splines.length
-    ) {
+    const source = this.roads as MapRoadSource;
+    const revision = this.roadRevision(source);
+    const key = this.mapCacheSignature(source, size);
+    if (this.mapImage && this.mapWorldSize === size && this.mapCacheKey === key) {
+      this.mapCacheHits += 1;
       return;
     }
     const res = MAP_WORLD_RES;
@@ -1198,7 +1890,6 @@ export class HUD {
     const scale = res / size;
     this.mapScale = scale;
     this.mapWorldSize = size;
-    this.mapSplineCount = this.roads.splines.length;
 
     const bg = ctx.createRadialGradient(res / 2, res / 2, 0, res / 2, res / 2, res * 0.72);
     bg.addColorStop(0, '#0a1420');
@@ -1249,52 +1940,107 @@ export class HUD {
       ctx.stroke();
     }
 
-    for (const spline of this.roads.splines) {
-      this.paintRoad(ctx, spline, scale);
+    // Profile-driven geometry: connectors are clipped to their drawn ribbon
+    // range from topology trims; loops carry junction openings for masking.
+    const xf: MapXform = {
+      scale,
+      originX: 0,
+      originY: 0,
+      shiftX: size / 2,
+      shiftZ: size / 2,
+    };
+    const splines = source.splines ?? [];
+    const trims = collectConnectorTrims(source);
+    const entries: PaintedRoadEntry[] = [];
+    const kinds = new Set<string>();
+    const halfById = new Map<string, number>();
+    for (let i = 0; i < splines.length; i += 1) halfById.set(splines[i].id, splines[i].width * 0.5);
+    for (let i = 0; i < splines.length; i += 1) {
+      const spline = splines[i];
+      const profile = this.profileForSpline(source, spline);
+      const trim = trims.get(spline);
+      const track = buildSplineTrack(spline, trim ? trim.start : 0, trim ? trim.end : 0);
+      if (!track) continue;
+      const openings = source.junctionOpenings ? source.junctionOpenings(spline) : NO_OPENINGS;
+      entries.push({ spline, profile, track, openings });
+      kinds.add(profile.kind);
     }
+    // Connectors before loops so host pavement always sits on top at joins.
+    entries.sort((a, b) => Number(a.spline.closed) - Number(b.spline.closed));
+
+    for (let i = 0; i < entries.length; i += 1) {
+      paintRoadBase(ctx, entries[i].track, entries[i].profile, xf);
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      paintRoadBody(ctx, entries[i].track, entries[i].profile, xf);
+    }
+
+    // Junction pavement fill: a body-coloured patch at each host opening so
+    // connector and host pavement meet with no seam (counted for mapDebug).
+    let junctionCount = 0;
+    const point = [0, 0];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const ops = entry.openings;
+      if (ops.length === 0 || !(entry.spline.length > 0)) continue;
+      for (let k = 0; k < ops.length; k += 1) {
+        const op = ops[k];
+        trackPointAtArc(entry.track, op.hostArc, point);
+        const connHalf = halfById.get(op.connectorId) ?? 0;
+        const radius = Math.max(entry.profile.width * 0.5, connHalf) * scale + 0.35;
+        const x = xf.originX + (point[0] + xf.shiftX) * scale;
+        const y = xf.originY + (point[1] + xf.shiftZ) * scale;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, TAU);
+        ctx.fillStyle = MAP_BODY;
+        ctx.fill();
+        junctionCount += 1;
+      }
+    }
+
+    // Median barrier runs (already broken at junction mouths); splines with a
+    // median paint rule but no runs fall back to a masked centreline mark.
+    const runsBySpline = new Map<RoadSpline, MedianRunLike[]>();
+    const medianRuns = source.medianRuns;
+    if (medianRuns && medianRuns.length > 0) {
+      for (let i = 0; i < medianRuns.length; i += 1) {
+        const run = medianRuns[i];
+        if (!run || !run.spline || !run.points || run.points.length < 2) continue;
+        let list = runsBySpline.get(run.spline);
+        if (!list) {
+          list = [];
+          runsBySpline.set(run.spline, list);
+        }
+        list.push(run);
+      }
+    }
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const runs = runsBySpline.get(entry.spline);
+      const hasRuns = runs !== undefined && runs.length > 0;
+      paintRoadDetail(
+        ctx,
+        entry.track,
+        entry.profile,
+        xf,
+        entry.openings,
+        entry.spline.length,
+        hasRuns,
+      );
+      if (runs) {
+        for (let k = 0; k < runs.length; k += 1) strokeMedianRun(ctx, runs[k], xf);
+      }
+    }
+    ctx.setLineDash(NO_DASH);
 
     this.mapImage = canvas;
-  }
-
-  private paintRoad(ctx: CanvasRenderingContext2D, spline: RoadSpline, scale: number): void {
-    const points =
-      spline.samples.length >= 2
-        ? spline.samples.map((sample) => sample.point)
-        : spline.curve.getPoints(120);
-    if (points.length < 2) return;
-
-    const offset = this.mapWorldSize / 2;
-    ctx.beginPath();
-    for (let i = 0; i < points.length; i += 1) {
-      const p = points[i];
-      const x = (p.x + offset) * scale;
-      const y = (p.z + offset) * scale;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    if (spline.closed) ctx.closePath();
-
-    const widthPx = Math.max(2, spline.width * scale);
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-
-    ctx.lineWidth = widthPx + 5;
-    ctx.strokeStyle = 'rgba(77, 216, 255, 0.1)';
-    ctx.stroke();
-
-    ctx.lineWidth = widthPx + 1.8;
-    ctx.strokeStyle = 'rgba(2, 5, 10, 0.9)';
-    ctx.stroke();
-
-    ctx.lineWidth = widthPx;
-    ctx.strokeStyle = 'rgba(206, 226, 246, 0.72)';
-    ctx.stroke();
-
-    ctx.lineWidth = Math.max(0.9, widthPx * 0.14);
-    ctx.strokeStyle = 'rgba(255, 122, 72, 0.62)';
-    ctx.setLineDash([7, 9]);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    this.mapCacheKey = key;
+    this.mapRevision = revision;
+    this.mapBuilds += 1;
+    this.mapRoadCount = entries.length;
+    this.mapJunctionCount = junctionCount;
+    this.mapProfileKinds = Array.from(kinds).sort();
   }
 
   private buildMapChrome(): void {
@@ -1524,33 +2270,22 @@ export class HUD {
       ctx.stroke();
     }
 
+    // Endless ribbon: same profile pipeline as the static map, using the
+    // source's profile when provided (else the canonical 20 m 3+3 highway).
+    const profile = source.profile ?? ENDLESS_HIGHWAY_PROFILE;
     source.fillMapPolyline(this.endlessRoad, MAP_VIEW_METERS * 0.85);
-    const pts = this.endlessRoad;
-    if (pts.length >= 4) {
-      ctx.beginPath();
-      for (let i = 0; i < pts.length; i += 2) {
-        const x = cx + (pts[i] - px) * scale;
-        const y = cy + (pts[i + 1] - pz) * scale;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      const width = Math.max(3, 20 * scale);
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.lineWidth = width + 6;
-      ctx.strokeStyle = 'rgba(77, 216, 255, 0.12)';
-      ctx.stroke();
-      ctx.lineWidth = width + 2;
-      ctx.strokeStyle = 'rgba(2, 5, 10, 0.92)';
-      ctx.stroke();
-      ctx.lineWidth = width;
-      ctx.strokeStyle = 'rgba(206, 226, 246, 0.74)';
-      ctx.stroke();
-      ctx.lineWidth = Math.max(1, width * 0.12);
-      ctx.strokeStyle = 'rgba(255, 196, 102, 0.72)';
-      ctx.setLineDash([6, 8]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+    const track = this.endlessTrack;
+    if (fillTrackFromPairs(track, this.endlessRoad)) {
+      const xf = this.endlessXform;
+      xf.scale = scale;
+      xf.originX = cx;
+      xf.originY = cy;
+      xf.shiftX = -px;
+      xf.shiftZ = -pz;
+      paintRoadBase(ctx, track, profile, xf);
+      paintRoadBody(ctx, track, profile, xf);
+      paintRoadDetail(ctx, track, profile, xf, NO_OPENINGS, track.length, false);
+      ctx.setLineDash(NO_DASH);
     }
 
     // Live traffic: small warm dots (x,z,dir triples) so the ribbon stays the

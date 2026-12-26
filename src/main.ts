@@ -16,7 +16,7 @@ import type {
 import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
 import type { RoadSurfaceHit } from './world/roads';
-import type { RoadProfile } from './shared/road-profile';
+import { profileFor, type RoadProfile } from './shared/road-profile';
 import { PropSystem } from './world/props';
 import { SkySystem } from './world/sky';
 import { WildlifeSystem } from './world/wildlife';
@@ -409,7 +409,13 @@ function enterEndless(
 ): void {
   setStaticWorldVisible(false);
   const pose = endless.start(atS, lateral, anchor);
-  hud.setEndlessMap(endless);
+  // Hand the HUD an explicit highway profile (20 m, 3+3 lanes, median
+  // barrier) so the endless minimap ribbon matches the driven road.
+  hud.setEndlessMap({
+    fillMapPolyline: (out, range) => endless.fillMapPolyline(out, range),
+    fillMapTraffic: (out) => endless.fillMapTraffic(out),
+    profile: profileFor('highway', 20),
+  });
   car.reset(pose.position, pose.yaw);
   chase.snap();
 }
