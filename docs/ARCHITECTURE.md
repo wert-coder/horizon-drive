@@ -439,6 +439,102 @@ in `src/core/types.ts` are additive and optional.
   pause overlay compacts to keep all seven actions and the touch legend above
   the fold; touch HUD chassis/integrity labels stay nowrap on a 134 px chip.
 
+## Horizon Ring, Time Trial, live showroom & perf pass (W19/W19b)
+
+- **Circuit world (`src/game/circuit.ts`, `src/shared/circuit-path.ts`)**:
+  standalone closed `Horizon Ring` loop built from the dense shared
+  centreline (1,398 samples @ 2 m, 2,795.89 m, bounds x −458.81..496.32,
+  z −387.78..274.46). Flat elevation: 14 m asphalt at y 0.06 (`profileFor
+  ('circuit', 14)` + cached `Roads.circuitAsphaltMaterial`), 2.5 m shoulders
+  stepping to 0.03, grass at 0; `heightAt`/`surfaceAt`/`normalAt` answer the
+  circuit facade. Visuals are 7 merged objects / 38,842 tris: asphalt ribbon,
+  runoff, 1700×1400 grass/hill patch, one vertex-colored props mesh (barrier
+  walls, corner kerbs, edge lines, chequered start band, grid boxes, sector
+  lines, gantry, 3 sector arches, grandstand, pit building, marshal posts,
+  light masts, tire stacks, 8 grid bays), 1024×256 banner atlas, and 5
+  instanced start lamps. No ambient traffic, wildlife or open-world props are
+  visible. `CircuitWorld` API: `start(gridIndex)`/`stop`/`resetPose`,
+  `gridPose`, `poseAt`, `setStartLights(redCount, green)`, sampler/collider
+  queries, `colliderList`, `fillMapOutline`, `fillMapGates`, `getState`.
+- **Barriers**: capsule chains on both sides at ±9.5 m (`wallOffset =
+  track half 7 + runoff 2.5`), radius 0.18, height 0.9 (`yMin 0.02`,
+  `yMax 0.9`), sampled every 2 centreline steps (4 m) → 1,398 colliders
+  (699/side, ids `circuit-wall-l/r-000..698`, kind `building`, tag `wall`).
+  A 24 m uniform grid with stamp dedup answers allocation-free `queryNear` /
+  `querySwept`; impacts zero inward velocity (low restitution) and stop at
+  the visible wall face.
+- **Time Trial (`src/game/race-session.ts`, `src/shared/race-rules.ts`)**:
+  `RaceSession` wraps shared `advanceRacerProgress`, `updateWrongWayDt`,
+  `createRacerProgress` and `CIRCUIT_GRID_SLOTS`; `RACE_RULES` drives 4 s
+  countdown, 3 laps, 3 sectors and `maxForwardStepMeters 34` shortcut/
+  teleport rejection. `start(laps, gridIndex)` loads saved records under
+  `horizon-drive.circuit.v1`; countdown locks controls, maps countdown to
+  `ceil(countdown/4 × 5)` red lamps, then switches to green + `racing` with
+  throttle released on the same step. Gate/lap/finish events update sector
+  pips, last/best lap, record flags and save records immediately. `stop()`
+  clears lamps/session; `controlsLocked()` is true unless racing;
+  `getHudData()` reuses one payload object; `getState()` backs QA.
+  `race-rules.ts` uses scratch progress/pose targets (`progressAtInto`/
+  `poseAtInto`) so the hot path stays allocation-free without signature
+  changes.
+- **World routing & UI (`src/main.ts`, `src/ui/hud.ts`, `src/ui/menus.ts`,
+  `src/ui/ui.css`)**: `world` sampler and `carColliders` route to the circuit
+  when active; `startTimeTrial()` exits sprint/endless, hides the static
+  world, swaps to the selected garage vehicle on the grid, fixes sky time at
+  10.5, starts the race and installs the closed-loop map source
+  (`closedLoop: true`, label `HORIZON RING`); `exitCircuit()` restores static
+  visibility/map and stops the race. Entering endless/new/sprint/applySave/
+  title exit the circuit. `activeRunMode()` adds `'time-trial'`; `R`,
+  pause restart and Game Over RESTART call `startTimeTrial()` with a fresh
+  car. Save & Quit from the circuit persists the static spawn pose, fresh HP
+  and 10.5 time so Continue resumes the static coast. HUD adds `.hd-race`
+  (lap, lap/total clocks, last/best, records, 3 sector pips, countdown/GO,
+  WRONG WAY, finish card with new-record note) with cached text updates, and
+  `drawCircuitMap()` draws the 200-point loop outline, 3 gates/start marker
+  and racer arrow. Touch live races keep the circuit minimap visible in the
+  top-left column under camera/pause, hide the distance pill, and in portrait
+  move toasts below the minimap. Title adds `TIME TRIAL` (`3 LAPS`) and
+  footer/meta `V0.7 · OPEN HORIZON` / `HORIZON RING`; pause hides duplicate
+  Time Trial, Game Over labels `HORIZON RING TIME TRIAL` /
+  `RESTART TIME TRIAL · FRESH CAR`.
+- **Showroom (`src/core/engine.ts`, `src/vehicle/showroom.ts`,
+  `src/main.ts`, `src/ui/menus.ts`, `src/ui/ui.css`)**: `Engine` owns a
+  dedicated showroom `Scene`, perspective camera (fov 30, setViewOffset to
+  the visible stage rect with fit scaling), turntable, backdrop dome, floor,
+  plinth/rings, hemisphere + key shadow + cool fill + warm rim lights, and
+  reuses the main PMREM environment. While active, `render()` draws only the
+  showroom and leaves game camera/scene untouched; closing restores the exact
+  game view. `ShowroomPreview` caches one `CarModel` per vehicle id under
+  `engine.showroomRoot`, toggles visibility, applies pending paint/lamps/steer,
+  prewarms all four GLBs after 650 ms on title and debounces
+  `compileShowroom()` 90 ms after attachments. `main.ts` opens it from title
+  or pause via `onGarageViewChange`, hides HUD when opening from pause,
+  previews pending vehicle/paint without mutating the run, restores HUD on
+  back, and applies selection on restart. Garage CSS uses a side-by-side
+  transparent stage (640×470 at 1440×900) with radial vignette scrim only, no
+  card blur; phone landscape 34% stage / portrait stacked stage above the
+  card. `__HD__.garagePreviewState()` returns render audit/framing state.
+- **Model cache & render audit (`src/vehicle/car-model.ts`,
+  `src/vehicle/car.ts`, `src/core/engine.ts`)**: URL-keyed `PreparedCarModel`
+  cache parses/tunes each GLB once; static geometry and materials are shared
+  (`userData.hdCarShared`), while only per-instance mutable materials
+  (`Paint`, `Taillight`, `ReverseLight`, `Headlight`, `BoostGlow`) are cloned
+  and owned/disposed by each instance. `prewarmCarModel(s)`,
+  `instantiateCarModel`, `isCarModelPrepared` and
+  `disposeCarModelInstance` allow synchronous cached attaches (`Car.
+  attachCachedModel`) without re-parsing/recompiling. `Engine.getRenderInfo()`
+  reports calls, triangles, programs, textures and geometries from
+  `renderer.info`; QA budgets assert showroom ≤120 calls / ≤160k tris / ≤48
+  programs / ≤48 textures / ≤260 geometries and circuit ≤160 calls / ≤220k
+  tris / ≤48 programs / ≤48 textures, fps ≥45 and p95 ≤40 ms.
+- **Measured (1440×900, HEAD build `assets/index-BsVTjM0d.js` +
+  `assets/index-mhEZ1Ohd.css`)**: showroom 60 fps / p95 16.7 ms, 69 calls,
+  112,040 tris, 41 programs, 30 textures, 138 geometries, 4 models loaded,
+  open/close cycles unchanged (geometries 138→138, textures 30→30, programs
+  41→41); live circuit drive 51.5 fps / p95 33.3 ms at 58.3 km/h, 93 calls,
+  151,617 tris, 45 programs, 32 textures. Full serial QA matrix green with 0
+  console issues (`qa:circuit` 34/34, `qa:garage` 20/20, rest unchanged).
+
 ## Conventions
 
 - Units: meters, seconds, kg-ish. The static island is 4000 × 4000, centered
@@ -508,6 +604,14 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
 - Quality: high starts at native CSS pixels (ratio 1) and adaptively steps
   down 1 → 0.85 → 0.75 if a window holds under 48 fps; low is ratio 1 with
   bloom and composer off.
+- W19/W19b budgets (1440×900): showroom 60 fps / p95 16.7 ms (fake-frame
+  budget fps ≥45, p95 ≤40 ms), 69 calls / 112,040 tris / 41 programs / 30
+  textures / 138 geometries; live Horizon Ring Time Trial 51.5 fps / p95
+  33.3 ms at 58.3 km/h, 93 calls / 151,617 tris / 45 programs / 32 textures.
+  Vehicle GLBs are parsed/tuned once into a URL-keyed cache; static geometry
+  and materials are shared across cars and only mutable paint/light materials
+  are cloned, so showroom swaps avoid shader recompilation and no GPU
+  resources accumulate over open/close cycles.
 - Deploy: fully static `dist/` on Cloudflare Workers Static Assets
   (`wrangler.jsonc`), cache rules in `public/_headers`; `npm run deploy`
   builds and publishes. No server code, no runtime network calls.

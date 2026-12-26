@@ -10,9 +10,9 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 `scripts/qa-damage.mjs` (`npm run qa:damage`), `scripts/qa-pov.mjs`
 (`npm run qa:pov`), `scripts/qa-solid.mjs` (`npm run qa:solid`),
 `scripts/qa-lanes.mjs` (`npm run qa:lanes`),
-`scripts/qa-roads.mjs` (`npm run qa:roads`), `scripts/qa-preview.mjs`
-(`npm run qa:preview`) and `scripts/qa-visual.mjs` (`npm run qa:visual`)
-against `npm run preview`.
+`scripts/qa-roads.mjs` (`npm run qa:roads`), `scripts/qa-circuit.mjs`
+(`npm run qa:circuit`), `scripts/qa-preview.mjs` (`npm run qa:preview`) and
+`scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
 
@@ -701,10 +701,31 @@ for the player and each other, and keep the camera out of geometry.
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
    `npm run qa:lanes`, `npm run qa:mobile`, `npm run qa:crash`,
-   `npm run qa:handling`, `npm run qa:garage`, `npm run qa:damage`,
-   `npm run qa:pov`, `npm run qa:solid`, `npm run qa:roads`,
-   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
-   Chromium is found).
+   `npm run qa:handling`, `npm run qa:garage`, `npm run qa:circuit`,
+   `npm run qa:damage`, `npm run qa:pov`, `npm run qa:solid`,
+   `npm run qa:roads`, `npm run qa:visual` (need `playwright-core`; set
+   `CHROME_PATH` if no Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/`, `qa-pov/` and
    `qa-visual/` (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.
+
+### v0.7.0 W19/W19b — Horizon Ring Time Trial & garage live showroom
+
+Branch `feat/v0.7-ring` from `7d90870` (`main` at v0.6.0 + docs). Local suite
+on final build `assets/index-BsVTjM0d.js` + `assets/index-mhEZ1Ohd.css`
+(JS 1,160.50 kB / 335.45 kB gzip, CSS 89.83 kB / 17.23 kB gzip); not deployed
+yet — release awaits explicit approval.
+
+| Area | Result |
+|---|---|
+| Circuit world (`src/game/circuit.ts`) | Closed shared `Horizon Ring` centreline 2,795.89 m / 1,398 samples @ 2 m; 14 m asphalt ribbon (dark asphalt material + continuous white edge lines) + 2.5 m shoulder/runoff; red/white kerbs, start/finish gantry with 5 red lamps + green start and `HORIZON RING` banner, 8 staggered grid slots behind start, 3 sector gates (s=0, L/3, 2L/3), tire stacks, grandstand, marshal posts, light masts, procedural grass/terrain patch, fixed 10:30 time; 1,398 barrier wall capsules (699/side, kind `building`, tag `wall`, r 0.18, h 0.9, wall centreline ±9.5 m, ids `circuit-wall-l/r-###`); no ambient traffic/wildlife/static props rendered; circuit bounds x −458.81..496.32, z −387.78..274.46; 7 scene objects / 38,842 tris |
+| Time Trial (`src/game/race-session.ts`) | Shared `circuit-path.ts` + `race-rules.ts`; start modes/labels: title `TIME TRIAL · 3 LAPS`, race HUD shows `TIME TRIAL` + `HORIZON RING`, lap `1/3`, sector pips `c--`; 4 s countdown locks controls (speed 0, pos unchanged, lamps R5 → R4 → … → green, overlay `4/3/…/GO`), releases on green; gates advance in order (`dc-`, `ddc` per lap), 3-lap finish records lapTimes / best lap / finish total and stores under `horizon-drive.circuit.v1`; `R` restarts fresh run on grid keeping records; reload restores records; faster run lowers both records and flags `NEW BEST TOTAL · NEW BEST LAP`; shortcut/teleport rejection (`rejectedSteps` + `invalid` event; finish crossing without sectors never counts; teleport past gate invalid) |
+| Barriers / wrong way | Both walls solid in contact probes (closing 14.7 m/s → 0 rebound/0 inward, hp loss 15.6, maxDistance 8.32 < wall 9.5) with continuous 699+699 closed chains (max gap 0); reverse heading triggers WRONG WAY after grace and clears on recovery |
+| Game Over / exit / save | Wrecking in Time Trial opens Game Over with mode `HORIZON RING TIME TRIAL`, `runMode: 'time-trial'`, restart copy `RESTART TIME TRIAL · FRESH CAR`, RESTART gives full HP/countdown on grid; pause hides duplicate Time Trial entry and shows `RESTART TIME TRIAL · FRESH CAR`; Save & Quit writes static-world v2 save (`horizon-drive.save.v2`, no endless field) and restores static visibility + HUD; Continue resumes static coast; `circuitExit()` restores static world / clears race HUD and stops race; 0 console issues |
+| HUD / minimap / phone | Closed-loop circuit outline (200 reduced points, ~14 m spacing, span 2,784.2 m) + racer dots + `HORIZON RING` badge replaces open-world map in race; `.hd-race` overlay; desktop live drive 51.5 fps / p95 33.3 ms, 93 calls, 151,617 tris, 45 programs, 32 textures; phone 844×390: title 6 actions fit, race HUD [593,11.9,228.9×86.3] clear of touch controls (0 overlaps/clipped), minimap 108×108 at (18.6,160.6) clear of HUD/buttons; phone 390×844: race HUD [149.5,113.5,225×97], minimap 109.2×109.2 at (12,154), finish card width 322 ≤ 358 bounded |
+| `qa:circuit` | 34/34 checks, 0 console issues (title entry, circuit isolation/world state, HUD/minimap, outline/gates/grid, surface heights, barrier chain + solidity, countdown lights/lock, shortcut/teleport rejections, wrong-way, ordered sectors/laps/finish card, R restart, reload persistence, faster-run record update, Game Over/restart, pause labels, Save & Quit + Continue static, `circuitExit`, live frame budget, phone landscape/portrait fit) |
+| W19b showroom (`src/vehicle/showroom.ts`, `src/core/engine.ts`) | Dedicated showroom `Scene`, perspective camera, turntable, lights and rect-framed projection inside `Engine`; reuses main PMREM environment; renders instead of paused game scene; per-vehicle `CarModel` cache under `engine.showroomRoot` with visibility toggle, paint/brakes/lights/steer, 4 models loaded; `prewarmAll()` after 650 ms, debounced 90 ms `compileShowroom()`; title orbit paused while showroom active; HUD hidden when garage opens from pause and restored on back; desktop 1440×900 stage 640×470 beside card (overlap 0) |
+| W19b perf/QA (`qa:garage` 20/20) | Showroom frame budget 60 fps / p95 16.7 ms, 69 calls, 112,040 tris, 41 programs, 30 textures, 138 geometries; open/close cycles restore game view with geometries 138→138, textures 30→30, programs 41→41; all 4 vehicles selectable and match roster stats/paints; vehicle swaps update preview without remounting UI (`programSets` stays 41); paint swatches apply live; `__HD__.garageSelect` syncs parked car + preview; pause garage preview shows pending vehicle/paint while active run stays original (`muscle/d9dde2` vs preview `hatch/c4121f`), back restores paused camera/game view, restart applies pending `hatch/c4121f`; procedural fallback still drives with GLBs blocked; phone landscape stage 282×378 + 4 cards/8 swatches/SELECT fit, portrait stage 370×270 stacked above fitting card |
+| UI polish | Garage scrim vignette only (no blur over cards/stage); phone touch-live race minimap visible in open top-left column during race (distance pill hidden), portrait race toast moved below HUD/minimap; title meta `HORIZON RING`, footer `V0.7 · OPEN HORIZON`; screenshots reviewed: desktop title, garage/showroom, circuit countdown/driving/finish, gameover; phone race landscape/portrait with minimap |
+| Local suite | `npm run check` + `npm run build` pass; serial isolated matrix (0 console issues): `qa:smoke` PASS, `qa:mobile` 20/20, `qa:garage` 20/20, `qa:circuit` 34/34, `qa:visual` PASS, `qa:pov` 106/106, `qa:preview` 21/21, `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9 (isolated rerun after host-load flake in full-lock check), `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97, `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS |
+| Live (production) | Not deployed — v0.7.0 release (merge/tag/deploy/live QA) awaits explicit user approval |

@@ -1,10 +1,11 @@
 # State — resume here
 
-**Phase:** **v0.6.0 released** (2026-12-26) on `main` and live — W12–W18
-single-player foundation + W18b–W18d release polish + W18e/W18f QA harness
-fixes. Tag `v0.6.0` on release commit `94e68f2` (`8a052d5` release prep,
-`4c6560d` W18f + post-release docs commits follow on `main`). Next: v0.7.0
-(W19 + W19b) on a fresh feature branch from `main`.
+**Phase:** **v0.6.0 released** on `main` and live; **v0.7.0 (W19 + W19b)
+implemented and QA-green on `feat/v0.7-ring`, awaiting explicit approval
+before release**. v0.6.0 = W12–W18 single-player foundation + W18b–W18d
+release polish + W18e/W18f QA harness fixes. Tag `v0.6.0` on release commit
+`94e68f2` (`8a052d5` release prep, `4c6560d` W18f + post-release docs commits
+follow on `main`).
 Last live release: **v0.6.0** (`94e68f2`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production (0 console issues), live game bundle `assets/index-B8rQEWnG.js` +
@@ -188,14 +189,58 @@ released tag (`v0.6.0`).
   handling 9/9, lanes 27/27 (after W18f harness fix), solid 79/79, roads
   97/97, damage 43/43, endless 19/19, sprint PASS; recorded in `docs/QA.md`
   and `docs/handoffs/v0.6.0.md`.
-- **v0.7.0** = **W19** (Horizon Ring circuit + solo Time Trial) +
-  **W19b** (garage live 3D preview on every vehicle/paint change + rendering/
-  performance pass). Plan: `docs/plans/multiplayer-v2.md` §5.4/§11.5,
-  `docs/TASKS.md`. **v0.8.0** = W20–W23 multiplayer (confirm Durable Object
-  eligibility before W20).
-- Next: start v0.7.0 (W19 Horizon Ring + solo Time Trial; W19b garage live
-  preview + performance pass) on a fresh feature branch from updated `main` →
-  confirm DO eligibility → W20–W23 (**v0.8.0**).
+- **v0.7.0 (W19 + W19b) implemented on `feat/v0.7-ring` — awaiting approval
+  before release** (`docs/handoffs/W19.md`, `docs/handoffs/W19b.md`):
+  - **Horizon Ring circuit** (`src/game/circuit.ts`): standalone closed
+    2,795.89 m circuit (1,398 samples @ 2 m), 14 m asphalt (`CIRCUIT_WIDTH
+    14`) + 2.5 m shoulder/runoff + low-restitution barrier walls
+    (`offsetFromEdge 2.5` → wall centreline ±9.5 m, 0.9 m high, 1,398
+    capsule colliders = 699/side, ids `circuit-wall-l/r-###`), 8 staggered
+    grid slots behind the start line, 3 sector gates (s = 0, L/3, 2L/3),
+    start/finish gantry with 5 red lamps / green start, red-white kerbs,
+    tire stacks, grandstand, marshal posts, light masts, procedural
+    grass/terrain patch, fixed 10:30 time of day. Static/endless groups
+    (terrain/roads/props/wildlife/traffic/endless) hidden; collider/sampler
+    facades route to the circuit; own closed-loop minimap outline + racer
+    dots + `HORIZON RING` badge; dark asphalt ribbon + continuous white edge
+    lines.
+  - **Solo Time Trial** (`src/game/race-session.ts`): shared
+    `circuit-path.ts` + `race-rules.ts`; 4 s countdown with control lock and
+    red→green gantry lights, 3 laps, ordered sector pips, implausible jumps
+    rejected (`maxForwardStepMeters 34`, shortcut/teleport rejection),
+    wrong-way detection, lap/total timing with best lap/total saved under
+    `horizon-drive.circuit.v1`; wreck opens Game Over with `runMode
+    'time-trial'` and fresh-car Time Trial restart; `R` restarts a run;
+    Save & Quit / Continue / circuit exit restore the static world; title
+    `TIME TRIAL` entry (`3 LAPS`) and mode-aware pause menu; phone race HUD
+    + circuit minimap fit (touch minimap pinned in the open top-left column,
+    distance pill hidden during touch race, portrait race toast moved below
+    the HUD/minimap); `qa:circuit` 34/34 checks, 0 console issues.
+  - **W19b garage live showroom preview**: garage sub-view (title + pause)
+    renders the selected vehicle on a dedicated showroom scene/camera/
+    turntable/lights beside the card grid (`src/vehicle/showroom.ts`,
+    `src/core/engine.ts`), reusing the main PMREM environment; live vehicle
+    and paint swaps update the preview without remounting UI or recompiling
+    shaders; pause selection previews pending vehicle/paint without mutating
+    the active run and applies on restarted drive; closing restores the
+    exact game view/camera; scrim is a vignette only (no card blur);
+    shared non-mutable materials + URL-keyed prepared model cache with
+    clone-only mutable materials (Paint/Taillight/ReverseLight/Headlight/
+    BoostGlow) and 650 ms idle prewarm; open/close leaves renderer
+    geometries/textures/programs unchanged; desktop/landscape/portrait
+    layouts reviewed; `qa:garage` 20 checks, 0 console issues.
+  - **QA matrix on final build** (bundle `assets/index-BsVTjM0d.js` +
+    `assets/index-mhEZ1Ohd.css`, JS 1,160.50 kB / 335.45 kB gzip, CSS
+    89.83 kB / 17.23 kB gzip): `npm run check` + `npm run build` pass;
+    `qa:smoke` PASS, `qa:mobile` 20/20, `qa:garage` 20/20, `qa:circuit`
+    34/34, `qa:visual` PASS, `qa:pov` 106/106, `qa:preview` 21/21,
+    `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9 (serial rerun after a
+    host-load flake), `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97,
+    `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS; 0 console
+    issues.
+- **v0.8.0** = W20–W23 multiplayer (confirm Durable Object eligibility before
+  W20). Next after v0.7.0 approval: merge/tag/deploy/live QA v0.7.0, then
+  W20–W23.
 
 ## How to resume in a fresh session
 
@@ -207,8 +252,9 @@ released tag (`v0.6.0`).
 
 ## Current status
 
-- Game is fully playable: title → garage (4 vehicles + paints) → free roam /
-  Endless Highway / Horizon Sprint → drift/boost → damage → crash → Game
+- Game is fully playable: title → garage (4 vehicles + paints, live 3D
+  showroom preview) → free roam / Endless Highway / Horizon Sprint /
+  Horizon Ring Time Trial → drift/boost → damage → crash → Game
   Over/restart → pause → save & quit → reload → continue, with four camera
   modes incl. driver-eye POV and touch controls.
 - Vehicles: four hand-modelled Blender GLBs (`public/models/{gt,hatch,muscle,
@@ -411,11 +457,17 @@ released tag (`v0.6.0`).
   integrity HP bar, `ENG`/`OIL`/`TEMP` warning lamps (engine heavy+, temp
   critical+, oil wrecked), stage/HP classes + vignette, directional hit
   popup (`-N HP`).
+- **Horizon Ring Time Trial (v0.7.0)**: title `TIME TRIAL` (`3 LAPS`,
+  Horizon Ring · Closed Circuit) starts the standalone circuit world with
+  race HUD, closed-loop minimap and countdown; `R` restarts the time trial,
+  pause adapts its restart label, Game Over carries `HORIZON RING TIME
+  TRIAL`; records persist under `horizon-drive.circuit.v1`.
 - Menus: cinematic title (New Drive, Continue when a save exists, Endless
-  Highway, Horizon Sprint, Garage, Settings), pause (Resume, Endless
-  Highway, Horizon Sprint, Restart Drive, Garage, Settings, Save & Quit;
-  endless/sprint entries hide when already active; W18b mode-aware restart
-  subtitles), settings (quality, FOV, volume, mute, sensitivity, camera
+  Highway, Horizon Sprint, TIME TRIAL, Garage, Settings; footer `V0.7 ·
+  OPEN HORIZON`, meta `HORIZON RING`), pause (Resume, Endless Highway,
+  Horizon Sprint, Restart Drive, Garage, Settings, Save & Quit;
+  endless/sprint/time-trial entries hide when already active; W18b
+  mode-aware restart subtitles), settings (quality, FOV, volume, mute, sensitivity, camera
   shake, day length; W15: camera view selector `CHASE/FAR/HOOD/DRIVER` +
   first-person shake toggle, both persisted; W18d `hd-scrollable`/
   `hd-scroll-end` fade cue, all sections fit 1280×720), **Game Over** (W14:
@@ -446,7 +498,12 @@ released tag (`v0.6.0`).
   (9 checks: launch, tap precision, full-lock grip, release settle,
   180 km/h stability, braking, handbrake recovery; pauses static traffic via
   `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
-  `qa:garage` (10 checks), `qa:damage` (43 checks, incl. tuned brackets and
+  `qa:garage` (20 checks, incl. live showroom preview swaps, frame/render
+  budgets, open/close leak checks, pause pending preview and phone fit),
+  `qa:circuit` (34 checks: isolated closed circuit, barrier chain/solidity,
+  countdown/gates/laps/shortcut rejection, record persistence, Game Over/
+  restart, save/exit, live frame budget and phone fit),
+  `qa:damage` (43 checks, incl. tuned brackets and
   mode-aware Game Over/restart), `qa:pov` (106 checks,
   65 screenshots: 4-mode cycle, per-vehicle driver POV/steering/framing,
   speed FX, settings persistence, title/resume, wall/tree boom clearance,
@@ -537,10 +594,10 @@ integration, QA and commits.
 
 0. **v0.6.0 is released** (tag `v0.6.0`, release commit `94e68f2`, Worker
    version `94de786c-e64c-42db-965b-3dbc97574568`, live QA green; recorded
-   in `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`). Next:
-   start W19 Horizon Ring circuit + Time Trial and W19b garage live preview +
-   performance pass on a fresh feature branch from `main` → v0.7.0; confirm
-   Durable Object eligibility before
+   in `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`).
+   **v0.7.0 (W19 + W19b) is implemented and QA-green on `feat/v0.7-ring`**
+   and awaits explicit user approval before merge/tag/deploy/live QA. After
+   v0.7.0 ships: confirm Durable Object eligibility before
    W20 → W20–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
@@ -582,8 +639,11 @@ integration, QA and commits.
   meet (visual only; no height pokes — `qa:roads` asserts connector − host
   ≤ 1 mm, designed ≥ 4 mm clearance and ≥ 2 mm z-fight gap).
 - Timing-sensitive QA (`qa:roads` per-frame streaming slice, `qa:damage`
-  real-time acceleration) must run serially on an idle machine; under heavy
-  parallel host load they can report marginal failures and pass on rerun.
+  real-time acceleration, `qa:aaa` crash deceleration, `qa:handling`
+  steering sweeps) must run serially on an idle machine; under heavy
+  parallel host load they can report marginal failures and pass on rerun
+  (W19 local matrix: `qa:handling` full-lock heading 15.3° flaked once after
+  `qa:aaa`, then passed 9/9 isolated).
 - Mountain loop grade maxes at 9.0%.
 - High quality starts at native CSS pixels and steps the render scale down to
   0.85 / 0.75 on slower GPUs when a window stays under 48 fps.
@@ -604,7 +664,8 @@ npm run qa:lanes # lane discipline: own-sided traffic, clearance, recovery, recy
 npm run qa:mobile # touch controls on an emulated phone
 npm run qa:crash  # deterministic direction-aware crash physics probe
 npm run qa:handling # grip, steering precision and handbrake recovery probe
-npm run qa:garage # roster, garage, GLB footprints and fallback
+npm run qa:garage # roster, live 3D showroom, GLB footprints and fallback
+npm run qa:circuit # Horizon Ring world, barriers, countdown, laps, records, exit, phone fit
 npm run qa:damage # damage 2.0, leak/wear, Game Over, save health rules
 npm run qa:pov    # 4-mode camera, driver POV, steering wheel, settings, clearance, phone
 npm run qa:solid  # solidity, boundary ring, rails, sweeps, moving colliders, soaks, camera
