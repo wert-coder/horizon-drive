@@ -15,7 +15,7 @@ src/
     damage-rules.ts     impact formula, stages, critical leak, damaged-only wear
     road-profile.ts     road profiles, lane centres, paint/barrier/bridge specs
     lanes.ts            lane-state machine (LaneState/stepLane), blind-spot clearances, recovery, recycle helpers
-    collision.ts        circle/capsule/OBB contacts, allocation-free 2D SAT overlap/MTV, circle sweep
+    collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
     circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
     race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
   core/
@@ -25,10 +25,10 @@ src/
   world/
     terrain.ts          heightfield, detail texture, surfaces (WorldSampler)
     roads.ts            spline loops, ribbon meshes, nearest query (RoadQuery)
-    props.ts            trees/rocks/buildings/poles + colliders (ColliderWorld)
+    props.ts            trees/rocks/buildings/poles/rails + geometry-matched colliders, visible boundary ring
     sky.ts              sky/cloud shader, sun/moon, stars, fog, day cycle
   vehicle/
-    car.ts              player vehicle physics + visuals + effects
+    car.ts              player vehicle physics + solid swept solver + visuals + effects
     car-model.ts        keyed GLB loader, material tuning, paint/lights, cockpit nodes
     traffic.ts          AI traffic on static splines: shared lane state, clearance, recovery, open-route lifecycle
     lane-ai.ts          shared lane-AI glue for static + endless: pooled blockers, cruise offsets
@@ -49,12 +49,13 @@ tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fle
 ## Frame order
 
 1. `input.update(dt)` — poll keys/pad.
-2. `car.update(dt, controls)` — physics, visuals, telemetry.
-3. World tick — static: `sprint.update`, `traffic.update`, `wildlife.update`;
-   endless: `endless.update` (centreline window, chunks, tiles, skirt,
-   endless traffic).
-4. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
-5. `chase.update(dt)` — camera.
+2. World tick then player (`stepWorldAndCar`): static `sprint.update`,
+   `traffic.update`, `wildlife.update`; endless `endless.update` (centreline
+   window, chunks, tiles, skirt, endless traffic); QA mover advance; then
+   `car.update(dt, controls)` — solver, physics, visuals, telemetry; then
+   `chase.update(dt)` — camera. World runs first so moving colliders resolve
+   against the player's current frame pose (solid traffic).
+3. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
 6. `audio.update(telemetry, dt)` — engine sound follows RPM.
 7. `hud.update(data)` — gauges/minimap.
 8. `engine.render()` — composer (bloom) or plain renderer.
@@ -282,6 +283,66 @@ in `src/core/types.ts` are additive and optional.
   'recover'|'recycle'|'blind')`. `snapshot().traffic` / `.endless` expose
   the counters. Steady-state per-frame lane AI is allocation-free
   (`LaneBlockerList` pool + preallocated step params/scratch result).
+
+## Solidity, borders and anti-phasing (W17)
+
+- **Collider schema v2** (`src/shared/collision.ts`): additive fields on
+  `Collider` — `shape ('circle'|'capsule'|'obb')`, capsule `ax/az/bx/bz`,
+  `radius`, OBB `halfWidth/halfLength`, vertical `yMin/yMax`, and
+  `prevX/prevZ/prevYaw` for moving colliders. Allocation-free numeric
+  helpers on structural `ShapeSource` (`SHAPE_CIRCLE 0`, `SHAPE_CAPSULE 1`,
+  `SHAPE_OBB 2`): `shapeKindOf`, `colliderBounds`,
+  `colliderPointDistance`, `colliderCircleContact`,
+  `segmentColliderDistance`, `sweepCircleCollider` → `SweepHit {t,nx,nz,cx,
+  cz}`, plus `satObbContactNumbers`/`satObbOverlapNumbers` from W16.
+  `RAIL_CONTACT_SKIN 0.04` is the shared rail standoff.
+  `WorldSampler.playableHalf?` bounds resets/teleports.
+- **ColliderWorld queries**: `queryNear(x,z,radius,out)` and
+  `querySwept(x0,z0,x1,z1,radius,out)`; static `props` uses an AABB spatial
+  hash, `endless` per-chunk collider arrays with chunk AABB early-out
+  (incl. long rail capsules). `main.ts` routes to endless colliders only
+  while endless is active; QA mover is static-world only.
+- **Player solver (`src/vehicle/car.ts`)**: two-circle body (spec-driven)
+  used for static and traffic against `[y−0.95, y+0.85]` vertical spans;
+  fixed `1/120 s` step (dt clamped 0.05 s, `MAX_SUBSTEPS 12`); within a step
+  collision time slices ≤0.25 m (`COLLISION_SUBSTEP_CAP 48`) run
+  analytic circle-vs-shape sweeps with relative velocity and slide
+  (`SWEEP_SLIDE_ITERS 8`); `resolveCollisions` picks the deepest contact,
+  pushes `pen + contactSkin` (0.002, rails 0.04), re-queries up to
+  `COLLISION_PASSES 12`; opposing normals or pinch zones use `hullEscape`
+  shortest-exit. Zero-fixed-step frames still run `resolveCollisions` so
+  movers cannot sink. `applySolidContact` skips crashes when relative normal
+  velocity ≥ −0.05; `handleCrash` has a 0.25 s cooldown keyed by collider
+  `id` (deer double-hit = one response); rail response `{loss 0.42,
+  refSpeed 26}`; impact events carry `tag`/`kind`/`colliderId`; reset and
+  teleport clamp to `playableHalf` then depenetrate until clear.
+- **Static colliders (`src/world/props.ts`)**: geometry-matched OBB/circle/
+  capsule colliders for buildings/landmarks/benches/water tower (88 OBBs),
+  tree trunks, rock bounds, hay bales, delineators (r 0.11), billboard posts
+  (r 0.26 at ±4.6 m, panel non-solid), turbine plinth r 3.4 + tower r 2.25,
+  mast plinth r 4.2, 4,480 thin capsule guardrails (r 0.05, 6 m step, at
+  `halfW + 2.3`, clipped off junctions/road ends). Visible boundary barrier
+  ring at ±1908 m (`BOUNDARY_LIMIT 1908`, `playableHalf 1906.8`): cliff
+  backdrop + four full-height capsules (`boundary-±x/±z`, r 0.4, inner face
+  at ±1908, tag `boundary`) emitting inward normals; `getBoundaryInfo()`.
+- **Endless (`src/game/endless.ts`)**: 1,280 capsule rail segments (r 0.05,
+  3 m, at 12.06 m, body 0.4–0.9 m), `RAIL_STOP_LATERAL = 12.06 − 0.05 −
+  1.08 − 0.04`; per-chunk pier cap + twin column OBBs (kind `building`, tag
+  `pier`), lamps, sign posts, trees; bushes non-solid.
+- **Traffic & wildlife**: static/endless NPCs capture prev pose, query
+  shapes, and after SAT re-run `resolveCollisions()` against static props
+  (reverting lane state when pushed). Deer own one persistent collider
+  (`deer-slot`, kind `traffic`, tag `animal`, r 0.78·scale, h 1.35·scale)
+  updated in place; `DEER_BOUND 1900`.
+- **Camera (`src/camera/chase.ts`)**: boom swept via `querySwept`/
+  `queryNear` + `sweepCircleCollider`, vertical clipping, `CAM_BOOM_MIN 0.9`,
+  `CAM_RADIUS 0.32`, `boomBlocked`; `cameraClearance()` exposes
+  `{mode, clearance, penetration, terrainGap, boomBlocked}`.
+- **QA**: `qa:solid` (79 checks) covers invariants, body-accurate probes,
+  rail gaps, drive-through regressions, boundary sweeps, 300/400 km/h
+  sweeps across dt 1/240…0.05, moving-collider ordering, depenetration,
+  substep budget, deer cooldown, camera clearance drives and 120 s static/
+  endless NPC soaks.
 
 ## Conventions
 

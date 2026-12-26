@@ -15,6 +15,7 @@ import {
 } from '../shared/lanes';
 import type { LanePhase, LaneState, LaneStepParams } from '../shared/lanes';
 import { satObbContactNumbers, satObbOverlapNumbers } from '../shared/collision';
+import { colliderPointDistance, segmentColliderDistance } from '../shared/collision';
 import type { ObbContactResult } from '../shared/collision';
 import {
   computeCruiseOffset,
@@ -157,6 +158,19 @@ interface TrafficCar {
   tangentYaw: number;
   pathYaw: number;
   collider: Collider;
+  /** Pre-SAT snapshot so static re-checks can revert pushed poses. */
+  preS: number;
+  preLateral: number;
+  preLateralVel: number;
+  preLane: number;
+  preTargetLane: number;
+  prePhase: LanePhase;
+  preTimer: number;
+  preRecoveryLane: number;
+  preChanging: boolean;
+  preChangeElapsed: number;
+  preChangeDuration: number;
+  preLaneCooldown: number;
   bump: number;
   /** Post-collision plant timer (controls locked until it expires). */
   stun: number;
@@ -174,6 +188,8 @@ export interface TrafficCarState {
   index: number;
   x: number;
   z: number;
+  /** Road-surface Y under the car when the streamed world provides it. */
+  y?: number;
   yaw: number;
   speed: number;
   stun: number;
@@ -412,6 +428,12 @@ export class TrafficSystem {
       const car = this.cars[i];
       const st = car.laneState;
       const spline = car.spline;
+
+      /* Moving-collider bookkeeping: previous-frame pose for swept queries. */
+      const pcol = car.collider;
+      pcol.prevX = pcol.x;
+      pcol.prevZ = pcol.z;
+      pcol.prevYaw = pcol.yaw;
 
       /* Open-route cars parked beyond the travel end wait for a free slot at
          the route start; closed-loop cars never park. */
@@ -895,6 +917,25 @@ export class TrafficSystem {
     const reach = NPC_HALF_LENGTH * 2 + 1.2;
     const reachSq = reach * reach;
     const contact = this.contact;
+    let touched = false;
+
+    for (let i = 0; i < n; i++) {
+      const car = cars[i];
+      if (!car.group.visible || car.parked) continue;
+      const st = car.laneState;
+      car.preS = car.s;
+      car.preLateral = st.lateral;
+      car.preLateralVel = st.lateralVel;
+      car.preLane = st.lane;
+      car.preTargetLane = st.targetLane;
+      car.prePhase = st.phase;
+      car.preTimer = st.timer;
+      car.preRecoveryLane = st.recoveryLane;
+      car.preChanging = st.changing;
+      car.preChangeElapsed = st.changeElapsed;
+      car.preChangeDuration = st.changeDuration;
+      car.preLaneCooldown = st.laneCooldown;
+    }
 
     for (let iter = 0; iter < NPC_RESOLVE_ITERATIONS; iter++) {
       let moved = false;
@@ -1003,6 +1044,7 @@ export class TrafficSystem {
           }
           this.npcContacts++;
           moved = true;
+          touched = true;
         }
       }
       if (!moved) break;
@@ -1021,6 +1063,34 @@ export class TrafficSystem {
         this.placeCar(car);
       }
     }
+
+    /* Static re-check: an NPC pushed by SAT separation must never end the
+       frame inside a prop, tree, building or rail. Revert its pre-SAT pose
+       (the next frame's lane controller recovers cleanly). */
+    const probe = this.laneObstacleProbe;
+    if (probe && touched) {
+      const clearance = NPC_HALF_LENGTH + 0.1;
+      for (let i = 0; i < n; i++) {
+        const car = cars[i];
+        if (!car.group.visible || car.parked) continue;
+        if (probe(car.collider.x, car.collider.z, clearance)) {
+          const st = car.laneState;
+          car.s = car.preS;
+          st.lateral = car.preLateral;
+          st.lateralVel = car.preLateralVel;
+          st.lane = car.preLane;
+          st.targetLane = car.preTargetLane;
+          st.phase = car.prePhase;
+          st.timer = car.preTimer;
+          st.recoveryLane = car.preRecoveryLane;
+          st.changing = car.preChanging;
+          st.changeElapsed = car.preChangeElapsed;
+          st.changeDuration = car.preChangeDuration;
+          st.laneCooldown = car.preLaneCooldown;
+          this.placeCar(car);
+        }
+      }
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -1036,17 +1106,45 @@ export class TrafficSystem {
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
     if (this.disposed || this.cars.length === 0) return out;
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius)) return out;
-    const reach = Math.max(0, radius) + TRAFFIC_COLLIDER_RADIUS;
-    const reachSq = reach * reach;
+    const reach = radius > 0 ? radius : 0;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       if (!car.group.visible || car.parked) continue;
       const c = car.collider;
       if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) continue;
-      const dx = c.x - x;
-      const dz = c.z - z;
-      if (dx * dx + dz * dz > reachSq) continue;
-      if (!out.includes(c)) out.push(c);
+      if (colliderPointDistance(x, z, c) <= reach && !out.includes(c)) out.push(c);
+    }
+    return out;
+  }
+
+  /** Swept broadphase matching the player's continuous solver. */
+  querySwept(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[] {
+    if (this.disposed || this.cars.length === 0) return out;
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(z0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(z1) ||
+      !Number.isFinite(radius)
+    ) {
+      return out;
+    }
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (!car.group.visible || car.parked) continue;
+      const c = car.collider;
+      if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) continue;
+      if (segmentColliderDistance(x0, z0, x1, z1, c) <= reach && !out.includes(c)) {
+        out.push(c);
+      }
     }
     return out;
   }
@@ -1374,6 +1472,7 @@ export class TrafficSystem {
       tangentYaw: 0,
       pathYaw: 0,
       collider: {
+        id: `traffic-${index}`,
         x: 0,
         y: 0,
         z: 0,
@@ -1383,7 +1482,24 @@ export class TrafficSystem {
         halfLength: TRAFFIC_HALF_LENGTH,
         halfWidth: TRAFFIC_HALF_WIDTH,
         yaw: 0,
+        vx: 0,
+        vz: 0,
+        prevX: 0,
+        prevZ: 0,
+        prevYaw: 0,
       },
+      preS: s,
+      preLateral: 0,
+      preLateralVel: 0,
+      preLane: 0,
+      preTargetLane: 0,
+      prePhase: 'cruise',
+      preTimer: 0,
+      preRecoveryLane: 0,
+      preChanging: false,
+      preChangeElapsed: 0,
+      preChangeDuration: 0,
+      preLaneCooldown: 0,
       bump: 0,
       stun: 0,
       parked: false,

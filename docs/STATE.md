@@ -10,7 +10,7 @@ version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
 (`955c926`), live bundle `assets/index-CrN-GfFp.js` +
 `assets/index-CXd47ovG.css`, Worker version
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
-**Last updated:** 2026-12-25.
+**Last updated:** 2026-12-26.
 
 ## Active expansion (v0.6.0 / v0.7.0) — mega-swarm implementation
 
@@ -80,9 +80,27 @@ until each release is approved.
   pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage`
   10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov`
   106/106.
-- Next: W17 solidity + boundary ring (extend W15 camera clearance to
-  rails/piers + shared `cameraClearance()`), W18 roads/streaming, W19
-  Horizon Ring + Time Trial (v0.6.0), then W20–W23 (v0.7.0).
+- **W17 done** on `feat/v0.6-foundation` (`docs/handoffs/W17.md`):
+  collider schema v2 + allocation-free shape helpers (`colliderBounds`,
+  `colliderPointDistance`, `colliderCircleContact`,
+  `segmentColliderDistance`, `sweepCircleCollider`, shared
+  `RAIL_CONTACT_SKIN 0.04`); two-circle player body for static + traffic
+  with vertical span, `1/120 s` fixed step, dt clamp 0.05 s, `MAX_SUBSTEPS
+  12`, adaptive ≤0.25 m swept substeps with relative velocity, deepest-first
+  12-pass `resolveCollisions` (+ `hullEscape` shortest-exit for deep
+  resets), 0.25 s per-collider crash cooldown, rail response, real
+  tag/id/normal impact events, reset/teleport depenetration via
+  `playableHalf`; geometry-matched static colliders (88 OBBs, trunk/rock
+  radii, bales, benches, billboard posts, turbine/mast plinths, 4,480 thin
+  capsule guardrails); visible boundary barrier ring at ±1908 m with 4
+  full-height capsules (inner face exactly ±1908, `playableHalf 1906.8`) +
+  `getBoundaryInfo()`; endless 1,280 capsule rails + pier/lamp/sign/tree
+  colliders; traffic prev-pose + post-SAT static re-check; persistent deer
+  colliders; swept camera boom + `cameraClearance()`; `qa:solid` 79 checks
+  (0 console issues), `qa:aaa` 22/22, `qa:endless` 18/18, `qa:pov` 106/106,
+  `qa:lanes` 27/27. Deployed: PENDING.
+- Next: W18 roads/junctions/highway/streaming, W19 Horizon Ring + Time
+  Trial (v0.6.0), then W20–W23 (v0.7.0).
 
 ## How to resume in a fresh session
 
@@ -294,7 +312,7 @@ until each release is approved.
   viaducts and the 96-car fleet), and a generated 1200×630 `public/og.jpg`
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
-- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (19 checks),
+- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (22 checks),
   `qa:endless` (18 checks), `qa:mobile` (20 checks, incl. real hit-tested
   touch input, closed-menu/active-view assertions, layout overlap / target
   size / speedo clearance / menu hint swaps), `qa:crash` (11 deterministic
@@ -308,8 +326,12 @@ until each release is approved.
   fallback cockpit, phone portrait + landscape), `qa:lanes` (27 checks:
   static spawn/soak/seam wrap/staged lane + contact/open-route recycle +
   route end/endless spawn + staged lane, recover, recycle, contact, blind +
-  natural soak; 38.8 s combined soak, 0 overlaps), `qa:preview` (21 checks),
-  `qa:visual` (18 shots) all pass with 0 console issues; screenshots
+  natural soak; 38.8 s combined soak, 0 overlaps), `qa:solid` (79 checks:
+  boundary ring, geometry-matched colliders, body-accurate probes, rail
+  gaps, drive-through regressions, 300/400 km/h sweeps, moving collider
+  ordering, substep budget, deer cooldown, camera clearance, 120 s static
+  and endless NPC soaks), `qa:preview` (21 checks), `qa:visual` (18 shots)
+  all pass with 0 console issues; screenshots
   refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
   cache rules in `public/_headers`); `npm run deploy` builds and publishes;
@@ -383,12 +405,11 @@ integration, QA and commits.
 ## Next actions
 
 0. Continue the approved v0.6.0/v0.7.0 plan on `feat/v0.6-foundation`:
-   W17 solidity/boundary ring (collider schema v2, geometry-matched
-   colliders, capsule rails, visible boundary barrier, swept/adaptive solver,
-   NPC/deer solidity, full camera clearance incl. rails/piers + shared
-   `cameraClearance()`) → W18 roads/streaming → W19 Horizon Ring + Time
-   Trial, then release v0.6.0 after approval; confirm Durable Object
-   eligibility before W20.
+   W18 roads/junctions/highway/streaming (shared `RoadProfile` +
+   `JunctionTopology`, trims/aprons/surface resolver, median/paint, budgeted
+   streaming, seam normals, skirt, plane-crossing sprint gates, minimap) →
+   W19 Horizon Ring + Time Trial, then release v0.6.0 after approval;
+   confirm Durable Object eligibility before W20.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -405,11 +426,11 @@ integration, QA and commits.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
   `BEACON_*` in `src/game/sprint.ts` if it feels too hot.
-- Traffic is solid against the player and other traffic (oriented boxes,
-  multi-pass separation, SAT contacts + lane recovery since W16); static
-  NPCs only *avoid* props via the lane-obstacle probe/mask — they still do
-  not physically collide with props or guardrails (W17), and guardrails keep
-  the player car on the endless highway.
+- Traffic and wildlife are solid against the player, each other and static
+  colliders (W17): two-circle player body with swept/adaptive solver,
+  geometry-matched OBB/capsule/circle colliders, post-SAT NPC static
+  re-checks, persistent deer colliders. Curbs, grass, flowers, shrubs and
+  tree canopies are visual-only by design.
 - Endless off-road terrain is scenery: trees/rocks on the outer tiles are
   visual only, and continuous guardrails keep the car on the highway.
 - The endless minimap is a local north-up ribbon with terrain relief; it is
@@ -422,9 +443,9 @@ integration, QA and commits.
   emulation; a physical iOS/Android pass is still pending.
 - Guardrails/delineators/streetlights are now kept off all roadways and stop
   short of junction mouths; `qa:aaa` asserts 0 static colliders on asphalt.
-- W15 camera boom clearance covers `carColliders` (buildings, trees, rocks,
-  poles) for static-world chase/far/hood; endless rails/piers, the boundary
-  barrier and a shared camera-clearance contract land in W17.
+- W17 camera boom clearance covers all colliders (buildings, trees, rocks,
+  rails, piers, billboards, boundary) in static and endless worlds via
+  swept queries + `cameraClearance()`.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
   meet (visual only; no height pokes).
 - Mountain loop grade maxes at 9.0%.
@@ -450,6 +471,7 @@ npm run qa:handling # grip, steering precision and handbrake recovery probe
 npm run qa:garage # roster, garage, GLB footprints and fallback
 npm run qa:damage # damage 2.0, leak/wear, Game Over, save health rules
 npm run qa:pov    # 4-mode camera, driver POV, steering wheel, settings, clearance, phone
+npm run qa:solid  # solidity, boundary ring, rails, sweeps, moving colliders, soaks, camera
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
 npm run og        # regenerate public/og.jpg from a local preview

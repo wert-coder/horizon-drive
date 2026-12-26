@@ -176,6 +176,39 @@ check(
 check('wildlife populated', s.wildlife.deer >= 16 && s.wildlife.birds >= 24, JSON.stringify({ deer: s.wildlife.deer, birds: s.wildlife.birds }));
 const roadwayBlockers = await page.evaluate(() => window.__HD__.roadwayBlockers());
 check('roadways clear of props', roadwayBlockers === 0, `${roadwayBlockers} static colliders on asphalt`);
+// W17 solid world: visible boundary barrier ring + geometry-matched colliders.
+const solidWorld = await page.evaluate(() => {
+  const hd = window.__HD__;
+  const b = hd.boundaryInfo();
+  const boundary = hd.collidersBy({ world: 'static', tag: 'boundary', limit: 16 });
+  const rails = hd.collidersBy({ world: 'static', tag: 'guardrail', limit: 6000 });
+  const obbs = hd.collidersBy({ world: 'static', shape: 'obb', limit: 400 });
+  let railMaxR = 0;
+  for (const r of rails) if (r.radius > railMaxR) railMaxR = r.radius;
+  return {
+    b,
+    boundary: boundary.length,
+    boundaryMinY: Math.min(...boundary.map((c) => c.yMin)),
+    boundaryMaxY: Math.max(...boundary.map((c) => c.yMax)),
+    rails: rails.length,
+    railMaxR: +railMaxR.toFixed(3),
+    obbs: obbs.length,
+  };
+});
+check(
+  'visible boundary barrier ring: 4 full-height capsules at ±1908',
+  solidWorld.boundary === 4 &&
+    solidWorld.b.limit === 1908 &&
+    solidWorld.b.playableHalf === 1906.8 &&
+    solidWorld.boundaryMinY <= -100 &&
+    solidWorld.boundaryMaxY >= 300,
+  JSON.stringify(solidWorld),
+);
+check(
+  'geometry-matched colliders: thin capsule guardrails + OBB footprints',
+  solidWorld.rails >= 4000 && solidWorld.railMaxR <= 0.06 && solidWorld.obbs >= 80,
+  `rails=${solidWorld.rails} maxR=${solidWorld.railMaxR} obbs=${solidWorld.obbs}`,
+);
 
 // Hoot the horn from ~90 m away: deer within earshot bolt.
 const deerAt = s.wildlife.nearestDeerAt;

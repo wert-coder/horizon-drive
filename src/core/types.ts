@@ -7,6 +7,11 @@ export type SurfaceType = 'asphalt' | 'dirt' | 'grass' | 'sand';
 export interface WorldSampler {
   /** World is a square from -size/2..size/2 on X and Z. */
   readonly size: number;
+  /**
+   * Optional playable half-extent for resets/teleports. When set, reset poses
+   * are clamped inside the physical boundary barrier before depenetration.
+   */
+  readonly playableHalf?: number;
   heightAt(x: number, z: number): number;
   normalAt(x: number, z: number, out?: THREE.Vector3): THREE.Vector3;
   surfaceAt(x: number, z: number): SurfaceType;
@@ -66,7 +71,8 @@ export type ColliderTag =
   | 'bale'
   | 'animal'
   | 'boundary'
-  | 'curb';
+  | 'curb'
+  | 'pier';
 
 export interface Collider {
   x: number;

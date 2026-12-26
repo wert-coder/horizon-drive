@@ -14,8 +14,17 @@ import {
   travelPathYaw,
 } from '../shared/lanes';
 import type { LanePhase, LaneState, LaneStepParams } from '../shared/lanes';
-import { satObbContactNumbers, satObbOverlapNumbers } from '../shared/collision';
-import type { ObbContactResult } from '../shared/collision';
+import {
+  RAIL_CONTACT_SKIN,
+  satObbContactNumbers,
+  satObbOverlapNumbers,
+} from '../shared/collision';
+import {
+  colliderBounds,
+  colliderPointDistance,
+  segmentColliderDistance,
+} from '../shared/collision';
+import type { Bounds2D, ObbContactResult } from '../shared/collision';
 import { computeCruiseOffset, createLaneStepParams, LaneBlockerList } from '../vehicle/lane-ai';
 import { CAR_PAINTS, loadTrafficKit } from '../vehicle/car-model';
 import type { TrafficKit } from '../vehicle/car-model';
@@ -112,9 +121,109 @@ const NPC_RESOLVE_ITERATIONS = 4;
 const PLAYER_CIRCLE_RADIUS = 1.0;
 const PLAYER_CIRCLE_OFFSET = 1.12;
 
+/* Guardrail colliders: thin capsules along the visible rail at ±12.06 with
+ * radius 0.05 and vertical span [rail base + 0.40, rail base + 0.90]. */
+const RAIL_LATERAL = SHOULDER_OUTER + 0.16;
+const RAIL_TUBE = 0.05;
+/** Widest player body half-width (trail) used for physical lateral clamps. */
+const RAIL_MAX_BODY_HALF = 1.08;
+const RAIL_STOP_LATERAL =
+  RAIL_LATERAL - RAIL_TUBE - RAIL_MAX_BODY_HALF - RAIL_CONTACT_SKIN;
+
 const COLLIDER_SPACING = 2.4;
 const COLLIDER_RADIUS = 1.4;
 const RAIL_POST_SPACING = 12;
+
+/* Chunk prop colliders. */
+const TREE_TRUNK_BASE_RADIUS = 0.28;
+const TREE_SCENERY_TOP = 6.75;
+const LAMP_COLLIDER_RADIUS = 0.3;
+const LAMP_COLLIDER_HEIGHT = 9.2;
+const SIGN_POST_RADIUS = 0.11;
+const SIGN_POST_HEIGHT = 3.5;
+
+function pushBoxCollider(
+  list: Collider[],
+  x: number,
+  y: number,
+  z: number,
+  halfLength: number,
+  halfWidth: number,
+  yaw: number,
+  height: number,
+  kind: Collider['kind'],
+  tag?: Collider['tag'],
+  id?: string,
+): Collider {
+  const c: Collider = {
+    x,
+    y,
+    z,
+    radius: Math.hypot(halfLength, halfWidth),
+    height,
+    kind,
+    shape: 'obb',
+    halfLength,
+    halfWidth,
+    yaw,
+  };
+  if (tag !== undefined) c.tag = tag;
+  if (id !== undefined) c.id = id;
+  list.push(c);
+  return c;
+}
+
+function pushCapsuleCollider(
+  list: Collider[],
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  radius: number,
+  yMin: number,
+  yMax: number,
+  kind: Collider['kind'],
+  tag?: Collider['tag'],
+  id?: string,
+): Collider {
+  const c: Collider = {
+    x: (ax + bx) * 0.5,
+    y: yMin,
+    z: (az + bz) * 0.5,
+    radius,
+    height: yMax - yMin,
+    kind,
+    shape: 'capsule',
+    ax,
+    az,
+    bx,
+    bz,
+    yMin,
+    yMax,
+  };
+  if (tag !== undefined) c.tag = tag;
+  if (id !== undefined) c.id = id;
+  list.push(c);
+  return c;
+}
+
+function pushCircleCollider(
+  list: Collider[],
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  height: number,
+  kind: Collider['kind'],
+  tag?: Collider['tag'],
+  id?: string,
+): Collider {
+  const c: Collider = { x, y, z, radius, height, kind };
+  if (tag !== undefined) c.tag = tag;
+  if (id !== undefined) c.id = id;
+  list.push(c);
+  return c;
+}
 
 /* Elevated bridge sections: smooth ramps up to a concrete viaduct deck.
  * Every value is a pure function of arc length so streaming / saving / QA
@@ -342,6 +451,7 @@ interface StripSlot {
   trees: THREE.InstancedMesh;
   bushes: THREE.InstancedMesh;
   railColliders: Collider[];
+  propColliders: Collider[];
   railActive: boolean;
   minX: number;
   maxX: number;
@@ -557,6 +667,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   private readonly colorScratch = new THREE.Color();
   private readonly pointScratch = new THREE.Vector3();
+  private readonly boundsScratch: Bounds2D = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
   private readonly normalScratch = new THREE.Vector3();
   private readonly matrixScratch = new THREE.Matrix4();
   private readonly quatScratch = new THREE.Quaternion();
@@ -695,7 +806,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const startS = clamp(finite(atS, s0), -MAX_SAVE_S, MAX_SAVE_S);
     this.ensureRange(startS - SAMPLE_BEHIND, startS + SAMPLE_AHEAD);
     this.playerS = startS;
-    this.playerLat = clamp(finite(lateral), -ROAD_HALF, ROAD_HALF);
+    this.playerLat = clamp(finite(lateral), -RAIL_STOP_LATERAL, RAIL_STOP_LATERAL);
     this.runStartS = startS;
 
     // Capture the start pose before chunk/tile/skirt builds reuse sampleOut.
@@ -783,7 +894,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       const lastS = firstS + (n - 1) * STEP;
       this.playerS = clamp(finite(s, this.playerS), firstS + 30, lastS - 30);
     }
-    this.playerLat = clamp(finite(lateral), -ROAD_HALF + 0.4, ROAD_HALF - 0.4);
+    this.playerLat = clamp(finite(lateral), -RAIL_STOP_LATERAL, RAIL_STOP_LATERAL);
     const smp = this.sampleAt(this.playerS, this.sampleOut);
     const x = smp.x;
     const y = smp.y;
@@ -846,7 +957,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       const smp = this.samples[this.nrIndex];
       const lat =
         (x - smp.x) * Math.cos(smp.heading) + (z - smp.z) * -Math.sin(smp.heading);
-      this.playerLat = clamp(lat, -ROAD_HALF - 3, ROAD_HALF + 3);
+      this.playerLat = clamp(lat, -RAIL_STOP_LATERAL, RAIL_STOP_LATERAL);
     } else {
       this.playerLat = 0;
     }
@@ -1313,6 +1424,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         trees,
         bushes,
         railColliders: [],
+        propColliders: [],
         railActive: true,
         minX: Number.POSITIVE_INFINITY,
         maxX: Number.NEGATIVE_INFINITY,
@@ -1449,6 +1561,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     slot.rail.visible = railActive;
     slot.posts.visible = railActive;
     slot.railColliders.length = 0;
+    slot.propColliders.length = 0;
     slot.minX = Number.POSITIVE_INFINITY;
     slot.maxX = Number.NEGATIVE_INFINITY;
     slot.minZ = Number.POSITIVE_INFINITY;
@@ -1501,26 +1614,35 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       slot.posts.count = postCount;
       slot.posts.instanceMatrix.needsUpdate = true;
 
-      // Dense overlapping circles keep the rail barrier continuous.
+      /* Thin capsules following the visible rail polyline vertex-for-vertex
+         (3 m segments). Inner face sits 0.05 m inside the rail line; the
+         vertical span [base+0.40, base+0.90] matches the visible beam. */
       for (let side = -1; side <= 1; side += 2) {
-        for (let s = startS + 1.6; s < startS + CHUNK_LEN; s += COLLIDER_SPACING) {
-          this.sampleAt(s, smp);
-          const lat = side * off;
-          const x = smp.x + smp.rx * lat;
-          const z = smp.z + smp.rz * lat;
-          slot.railColliders.push({
-            x,
-            y: smp.y + bridgeLift(s),
-            z,
-            radius: COLLIDER_RADIUS,
-            height: 1.05,
-            kind: 'pole',
-          });
-          if (x < slot.minX) slot.minX = x;
-          if (x > slot.maxX) slot.maxX = x;
-          if (z < slot.minZ) slot.minZ = z;
-          if (z > slot.maxZ) slot.maxZ = z;
-          // (bounds feed the per-slot early-out in queryNear)
+        const vertexBase = side < 0 ? 0 : 2;
+        for (let i = 0; i < roadRows - 1; i++) {
+          const ia = i * 4 + vertexBase;
+          const ib = (i + 1) * 4 + vertexBase;
+          const ax = railPos.getX(ia);
+          const az = railPos.getZ(ia);
+          const bx = railPos.getX(ib);
+          const bz = railPos.getZ(ib);
+          const ya = railPos.getY(ia) - 0.46;
+          const yb = railPos.getY(ib) - 0.46;
+          const lo = (ya < yb ? ya : yb) + 0.4;
+          const hi = (ya > yb ? ya : yb) + 0.9;
+          pushCapsuleCollider(
+            slot.railColliders,
+            ax,
+            az,
+            bx,
+            bz,
+            RAIL_TUBE,
+            lo,
+            hi,
+            'pole',
+            'rail',
+            `rail-${chunk}-${side < 0 ? 'l' : 'r'}-${i}`,
+          );
         }
       }
     }
@@ -1578,6 +1700,22 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         this.scaleScratch.set(14.4, capH, 2.1),
       );
       slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
+      /* Cap beam: 14.4 x 1.0 x 2.1 m box aligned with the road (local X is
+         lateral, local Z along travel). Overhead for cars on the deck; blocks
+         the chase camera and anything underneath. */
+      pushBoxCollider(
+        slot.propColliders,
+        smp.x,
+        botY - capH,
+        smp.z,
+        1.05,
+        7.2,
+        smp.heading,
+        capH,
+        'building',
+        'pier',
+        `pier-cap-${s}`,
+      );
       for (const side of [-1, 1]) {
         const lat = side * 5.4;
         const cx = smp.x + smp.rx * lat;
@@ -1592,6 +1730,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           this.scaleScratch.set(1.7, height, 1.9),
         );
         slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
+        /* Twin columns: 1.7 x 1.9 m cross-section. */
+        pushBoxCollider(
+          slot.propColliders,
+          cx,
+          groundY,
+          cz,
+          0.95,
+          0.85,
+          smp.heading,
+          height,
+          'building',
+          'pier',
+          `pier-col-${s}-${side < 0 ? 'l' : 'r'}`,
+        );
       }
     }
     slot.piers.count = pierCount;
@@ -1623,6 +1775,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         slot.lampPosts.setMatrixAt(lampCount, this.matrixScratch);
         slot.lampHeads.setMatrixAt(lampCount, this.matrixScratch);
         lampCount++;
+        /* Lamp mast: 0.46 m base + 0.16 m pole -> 0.3 m circle, 9.2 m tall. */
+        pushCircleCollider(
+          slot.propColliders,
+          x,
+          baseY,
+          z,
+          LAMP_COLLIDER_RADIUS,
+          LAMP_COLLIDER_HEIGHT,
+          'pole',
+          'pole',
+          `lamp-${Math.round(s)}-${side < 0 ? 'l' : 'r'}`,
+        );
       }
     }
     slot.lampPosts.count = lampCount;
@@ -1652,6 +1816,24 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         this.scaleScratch.set(1, 1, 1),
       );
       slot.signs.setMatrixAt(signCount++, this.matrixScratch);
+      /* Twin 0.14 m square sign posts (the panel starts at y+2.42, above
+         car height). */
+      const signYaw = smp.heading + (side > 0 ? Math.PI : 0);
+      const postCos = Math.cos(signYaw);
+      const postSin = Math.sin(signYaw);
+      for (const lx of [-0.95, 0.95]) {
+        pushCircleCollider(
+          slot.propColliders,
+          x + lx * postCos,
+          groundY,
+          z - lx * postSin,
+          SIGN_POST_RADIUS,
+          SIGN_POST_HEIGHT,
+          'pole',
+          'pole',
+          `sign-post-${Math.round(s)}-${lx < 0 ? 'a' : 'b'}`,
+        );
+      }
     }
     slot.signs.count = signCount;
     slot.signs.instanceMatrix.needsUpdate = true;
@@ -1664,6 +1846,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       23,
       290,
       slot.trees.instanceMatrix.count,
+      slot.propColliders,
     );
     slot.trees.count = treeCount;
 
@@ -1680,6 +1863,22 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
     slot.chunk = chunk;
     slot.group.visible = true;
+    this.updateSlotBounds(slot);
+  }
+
+  /** Recompute a strip slot's collider AABB for query early-out. */
+  private updateSlotBounds(slot: StripSlot): void {
+    const b: Bounds2D = this.boundsScratch;
+    for (let pass = 0; pass < 2; pass++) {
+      const list = pass === 0 ? slot.railColliders : slot.propColliders;
+      for (let i = 0; i < list.length; i++) {
+        colliderBounds(list[i], b);
+        if (b.minX < slot.minX) slot.minX = b.minX;
+        if (b.maxX > slot.maxX) slot.maxX = b.maxX;
+        if (b.minZ < slot.minZ) slot.minZ = b.minZ;
+        if (b.maxZ > slot.maxZ) slot.maxZ = b.maxZ;
+      }
+    }
   }
 
   private stripHeight(smp: SampleOut, lat: number, x: number, z: number): number {
@@ -1735,6 +1934,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     minLat: number,
     maxLat: number,
     capacity: number,
+    treeColliders?: Collider[],
   ): number {
     const smp = this.sampleOut;
     const limit = Math.min(count, capacity);
@@ -1760,6 +1960,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         this.scaleScratch.set(scale, scale, scale),
       );
       mesh.setMatrixAt(placed++, this.matrixScratch);
+      if (treeColliders) {
+        /* Trunk-only collider: 0.28 m base radius + 5 cm skin, full height. */
+        pushCircleCollider(
+          treeColliders,
+          x,
+          y,
+          z,
+          TREE_TRUNK_BASE_RADIUS * scale + 0.05,
+          TREE_SCENERY_TOP * scale,
+          'tree',
+          'tree',
+          `endless-tree-${chunk}-${placed}`,
+        );
+      }
     }
     mesh.instanceMatrix.needsUpdate = true;
     return placed;
@@ -2226,6 +2440,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         recoveries: 0,
         respawns: 0,
         collider: {
+          id: `endless-${i}`,
           x: 0,
           y: 0,
           z: 0,
@@ -2235,6 +2450,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           halfLength: NPC_HALF_LENGTH,
           halfWidth: NPC_HALF_WIDTH,
           yaw: 0,
+          vx: 0,
+          vz: 0,
+          prevX: 0,
+          prevZ: 0,
+          prevYaw: 0,
         },
       });
     }
@@ -2377,6 +2597,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       const st = car.laneState;
+
+      /* Moving-collider bookkeeping: previous-frame pose for schema v2
+         interpolation/diagnostics (the player solver also uses vx/vz). */
+      const pcol = car.collider;
+      pcol.prevX = pcol.x;
+      pcol.prevZ = pcol.z;
+      pcol.prevYaw = pcol.yaw;
 
       /* Advance along the highway, then recycle outside the window through
          an occupancy-safe slot (deferring when every lane is occupied). */
@@ -2895,35 +3122,99 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
     out.length = 0;
     if (!this.active) return out;
-    const reach = Math.max(0, radius);
-    for (const car of this.cars) {
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
       if (!car.group.visible) continue;
       const c = car.collider;
       const dx = c.x - x;
       const dz = c.z - z;
       const lim = reach + c.radius;
       if (dx * dx + dz * dz > lim * lim) continue;
-      out.push(c);
+      if (colliderPointDistance(x, z, c) <= reach) out.push(c);
     }
-    for (const slot of this.stripSlots) {
+    for (let s = 0; s < this.stripSlots.length; s++) {
+      const slot = this.stripSlots[s];
       if (!slot.railActive || !slot.group.visible) continue;
+      if (slot.minX === Number.POSITIVE_INFINITY) continue;
       if (
-        x < slot.minX - reach - COLLIDER_RADIUS ||
-        x > slot.maxX + reach + COLLIDER_RADIUS ||
-        z < slot.minZ - reach - COLLIDER_RADIUS ||
-        z > slot.maxZ + reach + COLLIDER_RADIUS
+        x < slot.minX - reach ||
+        x > slot.maxX + reach ||
+        z < slot.minZ - reach ||
+        z > slot.maxZ + reach
       ) {
         continue;
       }
-      const colliders = slot.railColliders;
-      for (let i = 0; i < colliders.length; i++) {
-        const c = colliders[i];
-        const dx = c.x - x;
-        const dz = c.z - z;
-        const lim = reach + c.radius;
-        if (dx * dx + dz * dz > lim * lim) continue;
-        out.push(c);
+      for (let pass = 0; pass < 2; pass++) {
+        const colliders = pass === 0 ? slot.railColliders : slot.propColliders;
+        for (let i = 0; i < colliders.length; i++) {
+          const c = colliders[i];
+          if (colliderPointDistance(x, z, c) <= reach) out.push(c);
+        }
       }
+    }
+    return out;
+  }
+
+  /** Swept broadphase for the player's continuous solver: every NPC, rail
+   * capsule and chunk prop whose footprint comes within `radius` of the path. */
+  querySwept(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[] {
+    out.length = 0;
+    if (!this.active) return out;
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (!car.group.visible) continue;
+      const c = car.collider;
+      if (segmentColliderDistance(x0, z0, x1, z1, c) <= reach) out.push(c);
+    }
+    const minX = (x0 < x1 ? x0 : x1) - reach;
+    const maxX = (x0 > x1 ? x0 : x1) + reach;
+    const minZ = (z0 < z1 ? z0 : z1) - reach;
+    const maxZ = (z0 > z1 ? z0 : z1) + reach;
+    for (let s = 0; s < this.stripSlots.length; s++) {
+      const slot = this.stripSlots[s];
+      if (!slot.railActive || !slot.group.visible) continue;
+      if (slot.minX === Number.POSITIVE_INFINITY) continue;
+      if (
+        maxX < slot.minX ||
+        minX > slot.maxX ||
+        maxZ < slot.minZ ||
+        minZ > slot.maxZ
+      ) {
+        continue;
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const colliders = pass === 0 ? slot.railColliders : slot.propColliders;
+        for (let i = 0; i < colliders.length; i++) {
+          const c = colliders[i];
+          if (segmentColliderDistance(x0, z0, x1, z1, c) <= reach) out.push(c);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** QA readback: every collider currently live on the endless strip. */
+  colliderList(out: Collider[]): Collider[] {
+    out.length = 0;
+    if (!this.active) return out;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.group.visible) out.push(car.collider);
+    }
+    for (let s = 0; s < this.stripSlots.length; s++) {
+      const slot = this.stripSlots[s];
+      if (!slot.railActive || !slot.group.visible) continue;
+      for (let i = 0; i < slot.railColliders.length; i++) out.push(slot.railColliders[i]);
+      for (let i = 0; i < slot.propColliders.length; i++) out.push(slot.propColliders[i]);
     }
     return out;
   }
@@ -3245,6 +3536,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         index: car.index,
         x: car.collider.x,
         z: car.collider.z,
+        y: car.group.position.y,
         yaw: car.group.rotation.y,
         speed: car.speed,
         stun: car.stun,

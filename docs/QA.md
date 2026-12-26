@@ -8,8 +8,8 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 (`npm run qa:crash`), `scripts/qa-handling.mjs`
 (`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`),
 `scripts/qa-damage.mjs` (`npm run qa:damage`), `scripts/qa-pov.mjs`
-(`npm run qa:pov`) and `scripts/qa-visual.mjs` (`npm run qa:visual`) against
-`npm run preview`.
+(`npm run qa:pov`), `scripts/qa-solid.mjs` (`npm run qa:solid`) and
+`scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
 
@@ -641,14 +641,35 @@ fleets.
 | Local suite | `check` + `build` pass (JS 1,034.86 kB / 292.51 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-DO_CZBg2.js` + `assets/index-DzFokzJr.css`); `qa:lanes` 27/27, `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:pov` 106/106, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21; 0 console issues |
 | Live (production) | Bundle `assets/index-DO_CZBg2.js` + `assets/index-DzFokzJr.css`, Worker version `e21f5b8f-46fe-4d69-b9ad-19d54d6f083e`. Live (0 console issues): `qa:lanes` 27/27 (38.77 s combined soak, 0 overlaps; static max cruise 0.232 m, seam wrap 2.02 m step / 0.008 rad, recycle respawn 166 ms, endless soak 131 samples / `npcLaneChanges` 3→8), `qa:aaa` 20/20, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov` 106/106 |
 
+### v0.6.0 W17 — solidity, borders, anti-phasing & camera clearance
+
+User request: make every solid object physically solid (no phasing or
+invisible blockers), replace the invisible world clamp with a visible
+barrier ring, align colliders to mesh geometry, make traffic/wildlife solid
+for the player and each other, and keep the camera out of geometry.
+
+| Area | Result |
+|---|---|
+| Collider schema v2 (`src/shared/collision.ts`) | Shape-aware numeric helpers on structural `ShapeSource`: `SHAPE_CIRCLE/CAPSULE/OBB`, `shapeKindOf`, `colliderBounds`, `colliderPointDistance`, `colliderCircleContact`, `segmentColliderDistance`, `sweepCircleCollider` → `SweepHit{t,nx,nz,cx,cz}`, `satObbContactNumbers`, `satObbOverlapNumbers`, shared `RAIL_CONTACT_SKIN 0.04`; additive `Collider` fields (`shape`, capsule endpoints, OBB half extents, `yMin/yMax`, `prevX/prevZ/prevYaw`) and `WorldSampler.playableHalf?` |
+| Player solver (`src/vehicle/car.ts`) | Two-circle spec body for static + traffic, vertical span `[y−0.95, y+0.85]` (±0.02 skin); fixed `1/120 s`, dt clamp `0.05 s`, `MAX_SUBSTEPS 12`; adaptive ≤0.25 m swept substeps (`COLLISION_SUBSTEP_CAP 48`, `SWEEP_SLIDE_ITERS 8`), analytic circle-vs-shape TOI with relative velocity; deepest-first `resolveCollisions` 12 passes (re-query each pass, `CONTACT_SKIN 0.002`, rail skin 0.04); `hullEscape` shortest-exit for opposing normals/pinch zones; `applySolidContact` skips crashes at rel. normal vel ≥ −0.05; 0.25 s crash cooldown keyed by collider id; rail response 0.42 loss / ref 26; events carry collider `tag`/`kind`/`id`; reset/teleport clamps `playableHalf` then depenetrates to clear; runs depenetration on zero-fixed-step frames; `statFixedSteps`/`sweeps`/`sweepHits` stats |
+| Static world (`src/world/props.ts`) | Geometry-matched colliders: 88 OBBs (buildings, town hall/church/lookout/gas station/plaza benches/water tower), rocks from transformed bounds, trees `tree-N` trunk radius, hay bales `bale-N` r 0.62·s, delineators r 0.11, billboard posts r 0.26 at ±4.6 m (panel non-solid), turbine plinth r 3.4 + tower r 2.25 h 52, mast plinth r 4.2, 4,480 thin capsule guardrails (r 0.05, 6 m step) at `halfW + 2.3`; visible boundary barrier ring at ±1908 (`playableHalf 1906.8`, 4 full-height capsules tag `boundary`, inner face exactly ±1908, cliff backdrop) + `getBoundaryInfo()` |
+| Endless (`src/game/endless.ts`) | 1,280 live 3 m capsule rails (r 0.05 at 12.06 m, body 0.4–0.9 m), `RAIL_STOP_LATERAL = 12.06 − 0.05 − 1.08 − 0.04`; per-chunk bridge pier cap + twin columns (kind `building` tag `pier`), lamp/sign/tree colliders, bushes non-solid; shape-aware `queryNear/querySwept`; `roadwayBlockers()` continuous ribbon clearance 0 |
+| Traffic / wildlife / camera | Static + endless NPCs: prev-pose capture, shape-aware queries, post-SAT `resolveCollisions()` re-check with lane-state revert; colliders `traffic-i`; 96 static / 40 endless fleets preserved. Deer: persistent `deer-slot` collider (kind `traffic`, tag `animal`, r 0.78·scale, h 1.35·scale) updated in place, `DEER_BOUND 1900`. Camera: swept boom (`querySwept`/`queryNear`, `sweepCircleCollider`, vertical clipping, `CAM_BOOM_MIN 0.9`, `CAM_RADIUS 0.32`, `boomBlocked`) + `cameraClearance()` |
+| Wiring (`src/main.ts`) | `carColliders` routes to endless when active; world + `qa-mover` advance before `car.update`; new hooks `simPause/simStep/debugSetMotion/carPhysics/bodyFootprint/cameraClearance/impactLog/clearImpactLog/stageMover/moverState/boundaryInfo/collidersBy/collidersNear/teleport/setInvuln/endlessJump` |
+| `qa:solid` probes | 79 checks, 0 console issues (~12 s): roadway blockers 0; boundary ring 4 capsules ±1908 / playableHalf 1906.8; 4480 static rails min clear 2.17 m; shape census 9,949 colliders; nose+tail tree/rock/delineator/building facade/building corner minGap 0.0012–0.0027 m with real normals/ids; static guardrail guardrail-17/54/91 body gap 0.0355–0.0411 m at 50/90 km/h; bale 0.0024 m, bench end gap 0.1556 m (2 hits), billboard post 0.0018 m / panel drive 15.42 m 0 impacts, turbine plinth 0.002 m + concentric tower, mast plinth 0.002 m; boundary ±x/±z minGap 0.002 worstCross −0.002 inward normals; 24-run boundary sweep 300/400 km/h worst 0.002; teleports beyond ring/tree centre/building OBB depenetrate (moved 1.4 / 8.7 m, 0 impacts, hp 100) |
+| `qa:solid` dynamics | Delineator/guardrail sweeps 300/400 km/h across dt 1/240…0.05 (pen ≤ 0.0024 m, spread 0–0.002 m); mover crossing stationary player 30 m/s → hitT 0.896–0.9, maxPen 0, ghost 0; moving player hitT 1.142–1.167; late 0; deer double-hit → 1 contact / 1 animal impact; substep budget 400 km/h dt 0.05 → 3.50 sweeps/step, 0 exhausted, sim 0.5/0.5 s; 300 km/h → 3.00/step; 120 km/h → 2.00/step; dt 0.2 clamp → 0.05 s, 6 fixed steps; oncoming mover 300/400 km/h dt 1/240…0.05 hitT 0.533–0.6 / 0.433–0.5, spread 0.067 s, hp 100, ghost 0; endless rail replay 17 hits, min gap 0.0004 m, end 0.0447 m at s 455.6; bridge drive-over piers 326 seen, min vertical gap 0.61 m, deck lift 13 m |
+| `qa:solid` soak + camera | Static 120 s (480 samples): 0 static hits, 0 overlaps, player-vs-NPC pen 0, lane offset max 1.04 m; endless 120 s (480 samples): 40-car fleet, 0 overlaps, 0 off-corridor, 0 player pen; camera boom pull-in clear 0.099 m against wall/tree; 9 scripted drives (town/town2/mountain/valley/highway + endless bridge/shoulder/rail-hit/bridge-mid) maxPen 0, min terrain 2.465–3.377 m; bridge climb lift 13 m |
+| Local suite | `check` + `build` pass (JS 1,062.15 kB / 302.63 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-Coyi5P8T.js` + `assets/index-DzFokzJr.css`); `qa:lanes` 27/27, `qa:aaa` 22/22, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov` 106/106, `qa:solid` 79/79; 0 console issues |
+| Live (production) | PENDING |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
    `npm run qa:lanes`, `npm run qa:mobile`, `npm run qa:crash`,
    `npm run qa:handling`, `npm run qa:garage`, `npm run qa:damage`,
-   `npm run qa:pov`, `npm run qa:visual` (need `playwright-core`; set
-   `CHROME_PATH` if no Chromium is found).
-3. Screenshots land in `qa-shots/`, `qa-sprint-shots/` and `qa-visual/`
-   (all gitignored); the curated set lives in `docs/screenshots/`.
+   `npm run qa:pov`, `npm run qa:solid`, `npm run qa:visual` (need
+   `playwright-core`; set `CHROME_PATH` if no Chromium is found).
+3. Screenshots land in `qa-shots/`, `qa-sprint-shots/`, `qa-pov/` and
+   `qa-visual/` (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.

@@ -3,11 +3,23 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type {
   Collider,
   ColliderKind,
+  ColliderShapeKind,
+  ColliderTag,
   ColliderWorld,
   RoadQuery,
   RoadSpline,
   WorldSampler,
 } from '../core/types';
+import {
+  colliderBounds,
+  colliderCircleContact,
+  colliderPointDistance,
+  segmentColliderDistance,
+  sweepCircleCollider,
+  type Bounds2D,
+  type CircleContact,
+  type SweepHit,
+} from '../shared/collision';
 import { environmentState, registerWorldTick, type EnvironmentState } from './sky';
 
 /**
@@ -68,6 +80,21 @@ const SEED_POSTS = 0x3c6ef372;
 const SEED_TOWN = 0x7f4a7c15;
 const SEED_LIGHTS = 0x2545f491;
 const SEED_FACADE = 0x6a09e667;
+const SEED_BOUNDARY = 0x9e3779b1;
+
+/* Visible world boundary barrier ring (schema v2). The concrete barrier's
+ * inner face sits exactly at ±BOUNDARY_LIMIT; boulder cliffs stack behind it.
+ * Matching thin capsule colliders run along the inner face so boundary
+ * contacts carry real inward normals instead of the old invisible center
+ * clamp. PLAYABLE_HALF keeps resets/teleports just inside the visible wall. */
+const BOUNDARY_LIMIT = 1908;
+const BOUNDARY_TUBE = 0.05;
+const BOUNDARY_PLAYABLE_HALF = BOUNDARY_LIMIT - 1.2;
+
+/* Guardrail (static road furniture) tuning. */
+const GUARDRAIL_STEP = 6;
+const GUARDRAIL_LATERAL = 2.3;
+const GUARDRAIL_TUBE = 0.05;
 
 // ---------------------------------------------------------------------------
 // Deterministic RNG / noise
@@ -1323,10 +1350,46 @@ export class PropSystem implements ColliderWorld {
     colliders: 0,
   };
 
+  /** Outer edge of the playable area (just inside the barrier ring). */
+  readonly playableHalf = BOUNDARY_PLAYABLE_HALF;
+  /** Inner face coordinate of the visible boundary barrier ring. */
+  readonly boundaryLimit = BOUNDARY_LIMIT;
+
   private readonly world: WorldSampler;
   private readonly roads: RoadQuery;
   private readonly cells = new Map<number, ColliderRec[]>();
+  /** Every registered collider once, in construction order (QA readback). */
+  private readonly records: ColliderRec[] = [];
   private queryStamp = 0;
+  /* Query-path scratch (single-threaded, never escapes the query calls). */
+  private readonly boundsScratch: Bounds2D = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
+  private readonly contactScratch: CircleContact = { nx: 0, nz: 0, penetration: 0, cx: 0, cz: 0 };
+  private readonly sweepScratch: SweepHit = { t: 0, nx: 0, nz: 0, cx: 0, cz: 0 };
+  private readonly boundaryMeshInner = { px: 0, nx: 0, pz: 0, nz: 0 };
+
+  /** QA readback: every registered static collider (no allocation per call). */
+  colliderList(): readonly Collider[] {
+    return this.records;
+  }
+
+  /** QA readback: measured inner faces of the visible boundary barrier mesh. */
+  getBoundaryInfo(): {
+    limit: number;
+    playableHalf: number;
+    innerPosX: number;
+    innerNegX: number;
+    innerPosZ: number;
+    innerNegZ: number;
+  } {
+    return {
+      limit: this.boundaryLimit,
+      playableHalf: this.playableHalf,
+      innerPosX: this.boundaryMeshInner.px,
+      innerNegX: this.boundaryMeshInner.nx,
+      innerPosZ: this.boundaryMeshInner.pz,
+      innerNegZ: this.boundaryMeshInner.nz,
+    };
+  }
 
   private readonly townSpline: RoadSpline | null;
   private readonly roadQueryRadius: number;
@@ -1382,6 +1445,7 @@ export class PropSystem implements ColliderWorld {
 
     // Town and fixed infrastructure first so nature can keep clear of every
     // footprint, then forests/rocks, then the light pool.
+    this.buildBoundaryRing();
     this.buildTown();
     this.buildValleyLookout();
     this.buildGuardrails();
@@ -1411,10 +1475,11 @@ export class PropSystem implements ColliderWorld {
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
     out.length = 0;
     const stamp = ++this.queryStamp;
-    const minIx = Math.floor((x - radius) / CELL_SIZE);
-    const maxIx = Math.floor((x + radius) / CELL_SIZE);
-    const minIz = Math.floor((z - radius) / CELL_SIZE);
-    const maxIz = Math.floor((z + radius) / CELL_SIZE);
+    const r = radius > 0 ? radius : 0;
+    const minIx = Math.floor((x - r) / CELL_SIZE);
+    const maxIx = Math.floor((x + r) / CELL_SIZE);
+    const minIz = Math.floor((z - r) / CELL_SIZE);
+    const maxIz = Math.floor((z + r) / CELL_SIZE);
 
     for (let ix = minIx; ix <= maxIx; ix++) {
       for (let iz = minIz; iz <= maxIz; iz++) {
@@ -1424,10 +1489,9 @@ export class PropSystem implements ColliderWorld {
           const c = bucket[i];
           if (c.queryStamp === stamp) continue;
           c.queryStamp = stamp;
-          const dx = c.x - x;
-          const dz = c.z - z;
-          const rr = c.radius + radius;
-          if (dx * dx + dz * dz <= rr * rr) out.push(c);
+          /* Exact footprint distance: works for circles, capsules and OBBs
+             inserted by their world AABB. */
+          if (colliderPointDistance(x, z, c) <= r) out.push(c);
         }
       }
     }
@@ -1435,43 +1499,82 @@ export class PropSystem implements ColliderWorld {
   }
 
   /**
-   * QA diagnostic: number of static colliders whose centre sits inside a
-   * drivable roadway. Must stay 0 — roadside furniture belongs on the
-   * shoulder, and junction mouths must be left open.
+   * Swept broadphase: colliders whose footprint lies within `radius` of the
+   * swept segment (x0,z0)-(x1,z1). Capsule/OBB aware so thin rails and long
+   * walls are found along the whole move, not only near its midpoint.
    */
-  countRoadwayBlockers(): number {
-    const out: Collider[] = [];
-    let count = 0;
-    for (const spline of this.roads.splines) {
-      const half = spline.width * 0.5;
-      const limit = half - 0.5;
-      const limitSq = limit * limit;
-      for (let i = 0; i < spline.samples.length; i += 2) {
-        const p = spline.samples[i].point;
-        this.queryNear(p.x, p.z, half + 1, out);
-        for (const c of out) {
-          const dx = c.x - p.x;
-          const dz = c.z - p.z;
-          if (dx * dx + dz * dz < limitSq) count++;
+  querySwept(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[] {
+    out.length = 0;
+    const stamp = ++this.queryStamp;
+    const r = radius > 0 ? radius : 0;
+    const minX = (x0 < x1 ? x0 : x1) - r;
+    const maxX = (x0 > x1 ? x0 : x1) + r;
+    const minZ = (z0 < z1 ? z0 : z1) - r;
+    const maxZ = (z0 > z1 ? z0 : z1) + r;
+    const minIx = Math.floor(minX / CELL_SIZE);
+    const maxIx = Math.floor(maxX / CELL_SIZE);
+    const minIz = Math.floor(minZ / CELL_SIZE);
+    const maxIz = Math.floor(maxZ / CELL_SIZE);
+    for (let ix = minIx; ix <= maxIx; ix++) {
+      for (let iz = minIz; iz <= maxIz; iz++) {
+        const bucket = this.cells.get(cellKey(ix, iz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          if (c.queryStamp === stamp) continue;
+          c.queryStamp = stamp;
+          if (segmentColliderDistance(x0, z0, x1, z1, c) <= r + 1e-6) out.push(c);
         }
       }
     }
-    return count;
+    return out;
   }
 
-  private addCollider(
-    x: number,
-    y: number,
-    z: number,
-    radius: number,
-    height: number,
-    kind: ColliderKind,
-  ): void {
-    const rec: ColliderRec = { x, y, z, radius, height, kind, queryStamp: 0 };
-    const minIx = Math.floor((x - radius) / CELL_SIZE);
-    const maxIx = Math.floor((x + radius) / CELL_SIZE);
-    const minIz = Math.floor((z - radius) / CELL_SIZE);
-    const maxIz = Math.floor((z + radius) / CELL_SIZE);
+  /**
+   * QA diagnostic: number of static colliders overlapping a drivable roadway.
+   * Continuous shape-vs-ribbon scan across every spline (step 0.75 m) using
+   * the exact footprint distance, with a 5 cm clearance margin. Must stay 0.
+   */
+  countRoadwayBlockers(): number {
+    const seen = new Set<Collider>();
+    const out: Collider[] = [];
+    const p = new THREE.Vector3();
+    const t = new THREE.Vector3();
+    const step = 0.75;
+    for (const spline of this.roads.splines) {
+      if (!spline.samples || spline.samples.length === 0 || spline.length <= 0) continue;
+      const half = spline.width * 0.5;
+      const probe = Math.max(0.05, half - 0.05);
+      const last = spline.closed ? spline.length - 1e-3 : spline.length;
+      for (let d = 0; d <= last + 1e-6; d += step) {
+        const dd = d > last ? last : d;
+        this.sampleSpline(spline, dd, p, t);
+        this.queryNear(p.x, p.z, probe, out);
+        for (let i = 0; i < out.length; i++) seen.add(out[i]);
+      }
+      if (!spline.closed) {
+        this.sampleSpline(spline, spline.length, p, t);
+        this.queryNear(p.x, p.z, probe, out);
+        for (let i = 0; i < out.length; i++) seen.add(out[i]);
+      }
+    }
+    return seen.size;
+  }
+
+  /** Insert one collider into every grid cell its world AABB touches. */
+  private registerCollider(rec: ColliderRec): ColliderRec {
+    const b = colliderBounds(rec, this.boundsScratch);
+    const minIx = Math.floor(b.minX / CELL_SIZE);
+    const maxIx = Math.floor(b.maxX / CELL_SIZE);
+    const minIz = Math.floor(b.minZ / CELL_SIZE);
+    const maxIz = Math.floor(b.maxZ / CELL_SIZE);
     for (let ix = minIx; ix <= maxIx; ix++) {
       for (let iz = minIz; iz <= maxIz; iz++) {
         const key = cellKey(ix, iz);
@@ -1483,7 +1586,98 @@ export class PropSystem implements ColliderWorld {
         bucket.push(rec);
       }
     }
+    this.records.push(rec);
     this.stats.colliders++;
+    return rec;
+  }
+
+  /** Circular collider (legacy-compatible; optional semantic tag + id). */
+  private addCollider(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    height: number,
+    kind: ColliderKind,
+    tag?: ColliderTag,
+    id?: string,
+  ): ColliderRec {
+    const rec: ColliderRec = { x, y, z, radius, height, kind, queryStamp: 0 };
+    if (tag !== undefined) rec.tag = tag;
+    if (id !== undefined) rec.id = id;
+    return this.registerCollider(rec);
+  }
+
+  /**
+   * Oriented-box collider matching a mesh footprint: `halfLength` runs along
+   * local +Z rotated by `yaw` (same convention as the rendered mesh, where
+   * forward is +Z), `halfWidth` across. `y` is the base and `height` the span.
+   */
+  private addBox(
+    x: number,
+    y: number,
+    z: number,
+    halfLength: number,
+    halfWidth: number,
+    yaw: number,
+    height: number,
+    kind: ColliderKind,
+    tag?: ColliderTag,
+    id?: string,
+  ): ColliderRec {
+    const rec: ColliderRec = {
+      x,
+      y,
+      z,
+      radius: Math.hypot(halfLength, halfWidth),
+      height,
+      kind,
+      shape: 'obb',
+      halfLength,
+      halfWidth,
+      yaw,
+      queryStamp: 0,
+    };
+    if (tag !== undefined) rec.tag = tag;
+    if (id !== undefined) rec.id = id;
+    return this.registerCollider(rec);
+  }
+
+  /**
+   * Horizontal capsule collider (rails, barriers, low walls). Endpoints are
+   * world XZ; the vertical span is explicit as [yMin, yMax].
+   */
+  private addCapsule(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    radius: number,
+    yMin: number,
+    yMax: number,
+    kind: ColliderKind,
+    tag?: ColliderTag,
+    id?: string,
+  ): ColliderRec {
+    const rec: ColliderRec = {
+      x: (ax + bx) * 0.5,
+      y: yMin,
+      z: (az + bz) * 0.5,
+      radius,
+      height: yMax - yMin,
+      kind,
+      shape: 'capsule',
+      ax,
+      az,
+      bx,
+      bz,
+      yMin,
+      yMax,
+      queryStamp: 0,
+    };
+    if (tag !== undefined) rec.tag = tag;
+    if (id !== undefined) rec.id = id;
+    return this.registerCollider(rec);
   }
 
   dispose(): void {
@@ -1665,6 +1859,124 @@ export class PropSystem implements ColliderWorld {
     return { x, y, z, yaw };
   }
 
+  /**
+   * Visible boundary barrier ring: a continuous concrete barrier plus a rock
+   * cliff backdrop following the terrain at ±BOUNDARY_LIMIT. Thin capsule
+   * colliders run along the inner face so boundary contacts have real inward
+   * normals and contact points (the invisible centre clamp is only a
+   * last-resort safety net).
+   */
+  private buildBoundaryRing(): void {
+    const limit = BOUNDARY_LIMIT;
+    const thick = 0.8;
+    const cliffThick = 2.4;
+    const cliffLateral = limit + thick + cliffThick * 0.5 + 0.1;
+    const ext = limit + thick + cliffThick + 0.2;
+    const sideLen = ext * 2;
+    const segLen = 16;
+    const segCount = Math.ceil(sideLen / segLen);
+    const parts: ColoredPart[] = [];
+    const hAt = (x: number, z: number): number => this.world.heightAt(x, z);
+
+    for (let side = 0; side < 4; side++) {
+      const alongZ = side < 2;
+      const sign = side % 2 === 0 ? 1 : -1;
+      for (let i = 0; i < segCount; i++) {
+        const s0 = -ext + (i / segCount) * sideLen;
+        const s1 = -ext + ((i + 1) / segCount) * sideLen;
+        const sm = (s0 + s1) * 0.5;
+        const len = s1 - s0 + 0.04;
+        /* Barrier at the playable edge, terrain-following per segment. */
+        let minH: number;
+        let maxH: number;
+        if (alongZ) {
+          minH = Math.min(hAt(sign * (limit + thick * 0.5), s0), hAt(sign * (limit + thick * 0.5), s1), hAt(sign * (limit + thick * 0.5), sm));
+          maxH = Math.max(hAt(sign * (limit + thick * 0.5), s0), hAt(sign * (limit + thick * 0.5), s1), hAt(sign * (limit + thick * 0.5), sm));
+        } else {
+          minH = Math.min(hAt(s0, sign * (limit + thick * 0.5)), hAt(s1, sign * (limit + thick * 0.5)), hAt(sm, sign * (limit + thick * 0.5)));
+          maxH = Math.max(hAt(s0, sign * (limit + thick * 0.5)), hAt(s1, sign * (limit + thick * 0.5)), hAt(sm, sign * (limit + thick * 0.5)));
+        }
+        const base = minH - 0.8;
+        const top = maxH + 2.1;
+        const h = top - base;
+        const cy = (base + top) * 0.5;
+        const cxB = alongZ ? sign * (limit + thick * 0.5) : sm;
+        const czB = alongZ ? sm : sign * (limit + thick * 0.5);
+        const shade = i % 2 === 0 ? 0x9a958a : 0x928d82;
+        if (alongZ) parts.push(makeBoxPart(thick, h, len, cxB, cy, czB, shade));
+        else parts.push(makeBoxPart(len, h, thick, cxB, cy, czB, shade));
+        /* Reflective hazard blocks along the top, every fourth segment. */
+        if (i % 4 === 1) {
+          const amber = side % 2 === 0 ? 0xf2a63a : 0xe8e2d2;
+          parts.push(
+            alongZ
+              ? makeBoxPart(0.16, 0.16, 1.4, sign * (limit + 0.1), top + 0.14, sm, amber)
+              : makeBoxPart(1.4, 0.16, 0.16, sm, top + 0.14, sign * (limit + 0.1), amber),
+          );
+        }
+        /* Rock cliff backdrop rising behind the concrete barrier. */
+        const cxs = alongZ ? sign * cliffLateral : sm;
+        const czs = alongZ ? sm : sign * cliffLateral;
+        const cx = alongZ ? sign * cliffLateral : s0;
+        const cz = alongZ ? s0 : sign * cliffLateral;
+        const ch0 = hAt(alongZ ? sign * cliffLateral : s0, alongZ ? s0 : sign * cliffLateral);
+        const ch1 = hAt(alongZ ? sign * cliffLateral : s1, alongZ ? s1 : sign * cliffLateral);
+        const cliffBase = Math.min(ch0, ch1, hAt(cxs, czs)) - 1.2;
+        const cliffTop = Math.max(maxH, ch0, ch1) + 4.6 + (i % 3) * 0.9;
+        const cliffH = cliffTop - cliffBase;
+        const cliffY = (cliffBase + cliffTop) * 0.5;
+        const cliffShade = i % 2 === 0 ? 0x6f6a61 : 0x66615a;
+        if (alongZ) parts.push(makeBoxPart(cliffThick, cliffH, len + 0.3, cx, cliffY, cz, cliffShade));
+        else parts.push(makeBoxPart(len + 0.3, cliffH, cliffThick, cx, cliffY, cz, cliffShade));
+      }
+    }
+
+    const geo = mergeColored(parts);
+    /* Measure the barrier mesh inner faces directly from vertices (QA:
+       barrier geometry must sit within 0.25 m of the physical stop surface). */
+    let px = Number.POSITIVE_INFINITY;
+    let nx = Number.NEGATIVE_INFINITY;
+    let pz = Number.POSITIVE_INFINITY;
+    let nz = Number.NEGATIVE_INFINITY;
+    const vpos = geo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < vpos.count; i++) {
+      const vx = vpos.getX(i);
+      const vz = vpos.getZ(i);
+      if (Math.abs(vz) < limit - 20) {
+        if (vx > limit - 0.5 && vx < limit + 0.85 && vx < px) px = vx;
+        if (vx < -limit + 0.5 && vx > -limit - 0.85 && vx > nx) nx = vx;
+      }
+      if (Math.abs(vx) < limit - 20) {
+        if (vz > limit - 0.5 && vz < limit + 0.85 && vz < pz) pz = vz;
+        if (vz < -limit + 0.5 && vz > -limit - 0.85 && vz > nz) nz = vz;
+      }
+    }
+    this.boundaryMeshInner.px = px;
+    this.boundaryMeshInner.nx = nx;
+    this.boundaryMeshInner.pz = pz;
+    this.boundaryMeshInner.nz = nz;
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    const ring = new THREE.Mesh(geo, mat);
+    ring.name = 'boundary-barrier';
+    ring.castShadow = false;
+    ring.receiveShadow = true;
+    this.group.add(ring);
+
+    /* Matching capsule colliders: inner face sits exactly at ±BOUNDARY_LIMIT
+       (centreline half a barrier thickness outside it). Vertical span covers
+       the whole terrain range because the barrier follows hills. */
+    const line = limit + thick * 0.5;
+    const end = limit + thick * 0.5;
+    this.addCapsule(end, line, -end, line, thick * 0.5, -200, 400, 'rock', 'boundary', 'boundary-+z');
+    this.addCapsule(-end, -line, end, -line, thick * 0.5, -200, 400, 'rock', 'boundary', 'boundary--z');
+    this.addCapsule(line, -end, line, end, thick * 0.5, -200, 400, 'rock', 'boundary', 'boundary-+x');
+    this.addCapsule(-line, -end, -line, end, thick * 0.5, -200, 400, 'rock', 'boundary', 'boundary--x');
+  }
+
   private buildTown(): void {
     const spline = this.townSpline;
     if (!spline || spline.samples.length < 4 || spline.length <= 0) return;
@@ -1794,9 +2106,21 @@ export class PropSystem implements ColliderWorld {
       z: pose.z - lx * sin + lz * cos,
     });
     const cabin = toWorld(0, 0);
-    this.addCollider(cabin.x, pose.y, cabin.z, 4.3, 4.6, 'building');
-    const tower = toWorld(0, tz);
-    this.addCollider(tower.x, pose.y, tower.z, 2.6, legTop + 2, 'building');
+    /* Cabin OBB matches the 7.4 x 6.4 timber walls on the 8.2 x 7.2 stone
+       base (local +Z = depth). The roof overhang is above car height. */
+    this.addBox(cabin.x, pose.y, cabin.z, 3.65, 4.15, pose.yaw, 6.0, 'building');
+    /* Fire lookout tower: four splayed legs at ground level + platform/deck. */
+    for (const [sx, sz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ] as const) {
+      const leg = toWorld(sx * 1.86, tz + sz * 1.86);
+      this.addCollider(leg.x, pose.y, leg.z, 0.24, legTop, 'pole');
+    }
+    const deck = toWorld(0, tz);
+    this.addBox(deck.x, pose.y + legTop, deck.z, 2.25, 2.25, pose.yaw, 4.4, 'building');
   }
 
   private buildBuildings(spline: RoadSpline): void {
@@ -1915,19 +2239,9 @@ export class PropSystem implements ColliderWorld {
       this.buildings.push({ x, z, baseY, yaw, w, d: depth, h });
       this.buildingSpots.push({ x, z, r: radius });
 
-      // Chain 1..4 circles along the long axis so wide facades cannot be
-      // driven through at their ends, while keeping the overhang small.
-      const long = Math.max(w, depth);
-      const short = Math.min(w, depth);
-      const circleR = Math.max(1.5, short * 0.62);
-      const n = long > short * 1.25 ? Math.min(4, Math.ceil(long / (short * 1.1))) : 1;
-      const span = Math.max(0, long * 0.5 - circleR);
-      for (let k = 0; k < n; k++) {
-        const off = n === 1 ? 0 : -span + (2 * span * k) / (n - 1);
-        const cx = w >= depth ? x + off * cos : x + off * sin;
-        const cz = w >= depth ? z - off * sin : z + off * cos;
-        this.addCollider(cx, baseY, cz, circleR, h + 0.5, 'building');
-      }
+      /* One OBB matching the facade shell footprint (w across local X, depth
+         along local +Z) instead of a chain of overshooting circles. */
+      this.addBox(x, baseY, z, depth * 0.5 + 0.05, w * 0.5 + 0.05, yaw, h + 0.5, 'building');
     }
 
     for (let i = 0; i < shellGeos.length; i++) {
@@ -2131,6 +2445,26 @@ export class PropSystem implements ColliderWorld {
     this.group.add(water);
 
     this.addCollider(pose.x, basinY, pose.z, 4.7, 1.2, 'rock');
+    /* Low torus border ring: capsule chain matching the visible rim. */
+    const rimSegments = 32;
+    for (let i = 0; i < rimSegments; i++) {
+      const a0 = (i / rimSegments) * Math.PI * 2;
+      const a1 = ((i + 1) / rimSegments) * Math.PI * 2;
+      const ax = pose.x + Math.cos(a0) * 13;
+      const az = pose.z + Math.sin(a0) * 13;
+      const bx = pose.x + Math.cos(a1) * 13;
+      const bz = pose.z + Math.sin(a1) * 13;
+      const base = this.world.heightAt((ax + bx) * 0.5, (az + bz) * 0.5);
+      this.addCapsule(ax, az, bx, bz, 0.32, base - 0.15, base + 0.5, 'rock', 'wall', `plaza-rim-${i}`);
+    }
+    /* Plaza benches: OBBs matching each 2.4 x 0.7 seat and legs. */
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const bx = pose.x + Math.cos(a) * 9.5;
+      const bz = pose.z + Math.sin(a) * 9.5;
+      const benchBase = this.world.heightAt(bx, bz);
+      this.addBox(bx, benchBase, bz, 0.38, 1.22, -a, 0.62, 'rock', 'bench', `bench-${i}`);
+    }
   }
 
   private buildTownHall(pose: LandmarkPose): void {
@@ -2232,7 +2566,23 @@ export class PropSystem implements ColliderWorld {
     flag.castShadow = false;
     this.group.add(flag);
 
-    this.addCollider(pose.x, pose.y, pose.z, 11, 10, 'building');
+    /* OBBs matching the mesh local layout (local +Z faces the road): main
+       hall, steps, portico columns, canopy slab and clock tower. */
+    const hallLocal = (lx: number, lz: number): { x: number; z: number } => ({
+      x: pose.x + lx * cos + lz * sin,
+      z: pose.z - lx * sin + lz * cos,
+    });
+    this.addBox(pose.x, pose.y, pose.z, 6.55, 9.55, pose.yaw, 9.5, 'building');
+    const hallSteps = hallLocal(0, 7.2);
+    this.addBox(hallSteps.x, pose.y, hallSteps.z, 0.85, 6.05, pose.yaw, 0.56, 'building');
+    for (const cx of [-6, -2, 2, 6]) {
+      const col = hallLocal(cx, 6.7);
+      this.addCollider(col.x, pose.y, col.z, 0.42, 8.8, 'building');
+    }
+    const canopy = hallLocal(0, 6.8);
+    this.addBox(canopy.x, pose.y + 8.5, canopy.z, 1.4, 6.0, pose.yaw, 0.6, 'building');
+    const tower = hallLocal(0, -1);
+    this.addBox(tower.x, pose.y + 9.4, tower.z, 3.1, 3.1, pose.yaw, 14, 'building');
   }
 
   private buildChurch(pose: LandmarkPose): void {
@@ -2303,7 +2653,24 @@ export class PropSystem implements ColliderWorld {
       this.group.add(windows);
     }
 
-    this.addCollider(pose.x, pose.y, pose.z, 10, 12, 'building');
+    const cosC = Math.cos(pose.yaw);
+    const sinC = Math.sin(pose.yaw);
+    const local = (lx: number, lz: number): { x: number; z: number } => ({
+      x: pose.x + lx * cosC + lz * sinC,
+      z: pose.z - lx * sinC + lz * cosC,
+    });
+    /* Base plinth, nave, front tower and buttresses are solid OBBs matching
+       the mesh (the gable roof and spire are above car height). */
+    this.addBox(pose.x, pose.y, pose.z, 9.55, 5.05, pose.yaw, 0.5, 'building');
+    this.addBox(pose.x, pose.y, pose.z, 9.1, 4.6, pose.yaw, 8.5, 'building');
+    const steeple = local(0, 6.5);
+    this.addBox(steeple.x, pose.y, steeple.z, 2.6, 2.6, pose.yaw, 14.2, 'building');
+    for (const bz of [-6, 0, 6]) {
+      for (const bx of [-4.78, 4.78]) {
+        const b = local(bx, bz);
+        this.addBox(b.x, pose.y, b.z, 0.45, 0.3, pose.yaw, 4.2, 'building');
+      }
+    }
   }
 
   private buildGasStation(pose: LandmarkPose): void {
@@ -2388,18 +2755,22 @@ export class PropSystem implements ColliderWorld {
       x: pose.x + lx * cos + lz * sin,
       z: pose.z - lx * sin + lz * cos,
     });
+    /* Geometry-matched colliders: shop block, canopy columns, pump islands
+       and the price-board post. The canopy slab itself is overhead. */
     const shop = toWorld(0, -8);
-    this.addCollider(shop.x, pose.y, shop.z, 6, 4, 'building');
+    this.addBox(shop.x, pose.y, shop.z, 3.35, 5.35, pose.yaw, 3.95, 'building');
     for (const cx of [-6, 6]) {
       for (const cz of [-3.5, 3.5]) {
         const p = toWorld(cx, cz);
-        this.addCollider(p.x, pose.y, p.z, 0.5, 5.6, 'pole');
+        this.addCollider(p.x, pose.y, p.z, 0.34, 5.6, 'pole');
       }
     }
     for (const px of [-3, 3]) {
       const p = toWorld(px, 0);
-      this.addCollider(p.x, pose.y, p.z, 0.8, 1.8, 'pole');
+      this.addBox(p.x, pose.y, p.z, 0.3, 0.5, pose.yaw, 1.9, 'pole');
     }
+    const price = toWorld(-10, 7);
+    this.addCollider(price.x, pose.y, price.z, 0.2, 4.9, 'pole');
   }
 
   private buildWaterTower(pose: LandmarkPose): void {
@@ -2487,7 +2858,23 @@ export class PropSystem implements ColliderWorld {
     cap.name = 'water-tower-cap';
     this.group.add(cap);
 
-    this.addCollider(pose.x, pose.y, pose.z, 5.2, 22, 'building');
+    /* Water tower: the tank (y 12..21) is overhead and non-solid for the car;
+       the four splayed legs and the ladder meet the ground and are solid. */
+    const wcos = Math.cos(pose.yaw);
+    const wsin = Math.sin(pose.yaw);
+    const wLocal = (lx: number, lz: number): { x: number; z: number } => ({
+      x: pose.x + lx * wcos + lz * wsin,
+      z: pose.z - lx * wsin + lz * wcos,
+    });
+    for (const lx of [-4, 4]) {
+      for (const lz of [-4, 4]) {
+        const leg = wLocal(lx, lz);
+        this.addCollider(leg.x, pose.y, leg.z, 0.32, 12, 'pole');
+      }
+    }
+    const ladderPos = wLocal(4.6, 0);
+    this.addBox(ladderPos.x, pose.y + 0.5, ladderPos.z, 0.09, 0.28, pose.yaw, 11.6, 'pole');
+    this.addCollider(pose.x, pose.y + 12, pose.z, 5.2, 9, 'building');
   }
 
   private buildStreetlights(spline: RoadSpline): void {
@@ -2603,7 +2990,8 @@ export class PropSystem implements ColliderWorld {
       this.streetLightX.push(light.headX);
       this.streetLightY.push(light.headY);
       this.streetLightZ.push(light.headZ);
-      this.addCollider(light.x, light.y, light.z, 0.3, 6.4, 'pole');
+      /* Shaft r 0.15 + base flange r 0.28 -> 0.27 circle covers the base. */
+      this.addCollider(light.x, light.y, light.z, 0.27, 6.4, 'pole');
     }
 
     poles.instanceMatrix.needsUpdate = true;
@@ -2707,7 +3095,22 @@ export class PropSystem implements ColliderWorld {
       filled[idx]++;
       placed++;
 
-      this.addCollider(x, y, z, rand(rng, 0.7, 1.2), 9.6 * scale, 'tree');
+      /* Trunk-only collider: base radius + 5 cm skin x uniform XZ scale;
+         canopy tiers and branches are above car height (non-solid). */
+      const trunkBase = idx === 2 ? 0.42 : 0.34;
+      const speciesTop = idx === 0 ? 9.5 : idx === 1 ? 6.35 : 6.65;
+      const trunkR = trunkBase * scale * squash + 0.05;
+      const treeBase = y - 0.15 * scale;
+      this.addCollider(
+        x,
+        treeBase,
+        z,
+        trunkR,
+        (speciesTop + 0.15) * scale,
+        'tree',
+        'tree',
+        `tree-${placed}`,
+      );
     }
 
     let built = 0;
@@ -2814,8 +3217,20 @@ export class PropSystem implements ColliderWorld {
       filled[idx]++;
       placed++;
 
-      const radius = Math.max(sx, sz) * 0.85;
-      this.addCollider(x, y, z, radius, sy * 1.5, 'rock');
+      /* Conservative radius from the transformed mesh extent (icosahedron
+         radius 1 with radial noise up to 1.26 x scale, plus tilt). Vertical
+         span accounts for the ground sink (centre sits at y - 0.28*sy). */
+      const radius = Math.max(sx, sz) * 1.26 + 0.04;
+      this.addCollider(
+        x,
+        y - sy * 1.54,
+        z,
+        radius,
+        sy * 2.52,
+        'rock',
+        'rock',
+        `rock-${placed}`,
+      );
     }
 
     let built = 0;
@@ -3023,6 +3438,8 @@ export class PropSystem implements ColliderWorld {
           this.scaleScratch,
         );
         mesh.setMatrixAt(filled, this.matrixScratch);
+        /* Round bale: radius 0.62*s, length 1.2*s lying on its side. */
+        this.addCollider(x, y, z, 0.62 * s, 1.24 * s, 'rock', 'bale', `bale-${filled}`);
         filled++;
       }
     }
@@ -3104,7 +3521,8 @@ export class PropSystem implements ColliderWorld {
           this.matrixScratch.compose(this.posScratch, this.quatScratch, this.scaleScratch);
           reflectors.setMatrixAt(filled, this.matrixScratch);
 
-          this.addCollider(x, y, z, 0.3, 1.15, 'pole');
+          /* Slender post: 0.14 x 0.14 x 1.15 box -> 0.11 m circle. */
+          this.addCollider(x, y, z, 0.11, 1.15, 'pole', 'pole', `delineator-${filled}`);
           filled++;
         }
       }
@@ -3136,6 +3554,7 @@ export class PropSystem implements ColliderWorld {
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3();
     const quat = new THREE.Quaternion();
+    let guardrailIndex = 0;
 
     for (const spline of this.roads.splines) {
       if (spline.id !== 'highway' && spline.id !== 'mountain' && spline.id !== 'valley') {
@@ -3143,8 +3562,8 @@ export class PropSystem implements ColliderWorld {
       }
       if (!spline.samples || spline.samples.length < 2 || spline.length < 20) continue;
       const halfW = spline.width * 0.5;
-      const lateral = halfW + 2.3;
-      const step = 6;
+      const lateral = halfW + GUARDRAIL_LATERAL;
+      const step = GUARDRAIL_STEP;
       const count = Math.floor(spline.length / step);
       for (let side = -1; side <= 1; side += 2) {
         for (let i = 0; i < count; i++) {
@@ -3188,18 +3607,21 @@ export class PropSystem implements ColliderWorld {
             pos.set((ax + bx) * 0.5, (yA + yB) * 0.5 + 0.62, (az + bz) * 0.5);
             scl.set(1, 1, len);
             railMatrices.push(new THREE.Matrix4().compose(pos, quat, scl));
-            // Dense overlapping circles keep the rail barrier continuous.
-            for (let k = 1; k <= 3; k++) {
-              const t = k / 4;
-              this.addCollider(
-                ax + (bx - ax) * t,
-                yA + (yB - yA) * t,
-                az + (bz - az) * t,
-                1.6,
-                1.1,
-                'pole',
-              );
-            }
+            /* Thin capsule along the visible rail (half-thickness 0.05 m,
+               vertical span matching the 0.3 m beam) so the body stops with a
+               0.02–0.12 m gap instead of metres short of the metal. */
+            this.addCapsule(
+              ax,
+              az,
+              bx,
+              bz,
+              GUARDRAIL_TUBE,
+              Math.min(yA, yB) + 0.42,
+              Math.max(yA, yB) + 0.82,
+              'pole',
+              'guardrail',
+              `guardrail-${guardrailIndex++}`,
+            );
           }
         }
       }
@@ -3317,7 +3739,9 @@ export class PropSystem implements ColliderWorld {
           ),
         );
       }
-      this.addCollider(px[i], py[i], pz[i], 0.4, 11, 'pole');
+      /* Pole shaft r 0.18..0.28 -> 0.3 m circle; crossarm at y+10.3 is
+         overhead and non-solid. */
+      this.addCollider(px[i], py[i], pz[i], 0.3, 11, 'pole');
     }
 
     for (let i = 0; i < px.length - 1; i++) {
@@ -3406,8 +3830,10 @@ export class PropSystem implements ColliderWorld {
         signGeos.push(q);
       }
 
-      this.addCollider(ax, yA, az, 0.5, 7.6, 'pole');
-      this.addCollider(bx, yB, bz, 0.5, 7.6, 'pole');
+      /* Gantry legs are 0.38 m square -> 0.27 m circle; the beam and sign
+         panels at y+7.2 are overhead and non-solid. */
+      this.addCollider(ax, yA, az, 0.27, 7.6, 'pole', 'pole', `gantry-leg-${g}-a`);
+      this.addCollider(bx, yB, bz, 0.27, 7.6, 'pole', 'pole', `gantry-leg-${g}-b`);
     }
 
     const frameGeo = mergeColored(parts);
@@ -3474,6 +3900,18 @@ export class PropSystem implements ColliderWorld {
         const wx = x + lx * cos;
         const wz = z - lx * sin;
         frameParts.push(makeBoxPart(0.36, 8.6, 0.36, wx, y + 4.3, wz, 0x3a3f46));
+        /* Two 0.36 m square posts only (shared with the world collision
+           props so vehicle and camera treat them identically). */
+        this.addCollider(
+          wx,
+          y,
+          wz,
+          0.26,
+          8.6,
+          'pole',
+          'pole',
+          `billboard-post-${placed}-${lx < 0 ? 'a' : 'b'}`,
+        );
       }
       frameParts.push(makeBoxPart(9.8, 0.25, 0.3, x, y + 6.2, z, 0x3a3f46, yaw));
 
@@ -3495,7 +3933,9 @@ export class PropSystem implements ColliderWorld {
       panel.receiveShadow = false;
       panel.name = 'billboard';
       this.group.add(panel);
-      this.addCollider(x, y, z, 6, 8.6, 'pole');
+      /* Overhead panel is non-solid for the car (bottom edge 3.95 m up) but
+         still blocks the chase camera; contacts happen at the two posts. */
+      this.addBox(x, y + 3.95, z, 0.08, 6.0, yaw, 5.0, 'pole', 'pole', `billboard-panel-${placed}`);
       this.buildingSpots.push({ x, z, r: 7 });
       placed++;
     }
@@ -3577,7 +4017,9 @@ export class PropSystem implements ColliderWorld {
       this.group.add(rotor);
 
       this.turbines.push({ rotor, speed: rand(rng, 0.38, 0.58) });
-      this.addCollider(x, y, z, 2.8, towerHeight, 'pole');
+      /* Plinth r 3.4 x 0.5 m slab, plus the 2.2 m tower base behind it. */
+      this.addCollider(x, y, z, 3.4, 0.6, 'pole', 'pole', `turbine-plinth-${placed}`);
+      this.addCollider(x, y, z, 2.25, towerHeight, 'pole', 'pole', `turbine-tower-${placed}`);
       this.buildingSpots.push({ x, z, r: 16 });
       placed++;
     }
@@ -3675,7 +4117,9 @@ export class PropSystem implements ColliderWorld {
     midBeacon.name = 'radio-mast-beacon-mid';
     this.group.add(midBeacon);
 
-    this.addCollider(x, y, z, 3.6, height, 'pole');
+    /* Plinth slab r 4.2 x 0.6 m (legs sit inside it; the mast itself is above
+       car height beyond the plinth). */
+    this.addCollider(x, y, z, 4.2, 0.6, 'pole', 'pole', 'mast-plinth');
     this.buildingSpots.push({ x, z, r: 6 });
     this.stats.radioMasts = 1;
   }

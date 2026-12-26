@@ -284,9 +284,9 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
 - [x] W16 Lane discipline: static opposing-lane fix, shared lane state
       machine, blind-spot lane changes, recovery, recycle occupancy, SAT —
       done, `docs/handoffs/W16.md`
-- [ ] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
+- [x] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
       matched colliders, capsule rails, visible boundary, swept solver,
-      NPC/deer solidity, camera clearance
+      NPC/deer solidity, camera clearance — done, `docs/handoffs/W17.md`
 - [ ] W18 Roads, junctions, highway, streaming: profile/topology, trims/
       aprons/surface resolver, median/paint, budgeted streaming, seam
       normals, skirt, plane-crossing sprint gates, minimap
@@ -367,3 +367,33 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       contact/open-route recycle + route end/endless spawn + staged lane,
       recover, recycle, contact, blind + natural soak; 38.8 s combined soak,
       0 overlaps/console issues), full local QA matrix, docs, deploy
+
+## Wave 17 — solidity, borders and anti-phasing (v0.6.0)
+
+- [x] W17-01 Collider schema v2 + shape helpers in `src/shared/collision.ts`
+      (`ShapeSource`, `SHAPE_*`, `colliderBounds`,
+      `colliderPointDistance`, `colliderCircleContact`,
+      `segmentColliderDistance`, `sweepCircleCollider` → `SweepHit`,
+      `RAIL_CONTACT_SKIN 0.04`), additive `Collider` fields + `WorldSampler.
+      playableHalf`
+- [x] W17-02 Player solver (`car.ts`): two-circle body for static + traffic,
+      vertical span, `1/120 s` fixed step, dt clamp 0.05, adaptive ≤0.25 m
+      swept substeps with relative velocity, slide, deepest-first 12-pass
+      `resolveCollisions`, `hullEscape`, rail skin/gap, 0.25 s per-collider
+      crash cooldown, reset/teleport clamp + depenetration, solver stats
+- [x] W17-03 Geometry-matched static colliders (`props.ts`): OBB buildings/
+      landmarks/benches, trunk/rock/plinth/delineator/bale radii, billboard
+      posts (panel non-solid), 4,480 capsule guardrails, visible boundary
+      barrier ring ±1908 m (`playableHalf 1906.8`) + `getBoundaryInfo()`
+- [x] W17-04 Endless colliders (`endless.ts`): 1,280 capsule rails at
+      12.06 m + `RAIL_STOP_LATERAL`, pier cap/column OBBs, lamp/sign/tree
+      colliders, shape-aware `queryNear/querySwept`, deterministic QA
+      scenario hooks
+- [x] W17-05 Traffic, wildlife, camera: prev-pose + shape-aware queries +
+      post-SAT static re-check for static/endless NPCs; persistent deer
+      colliders; swept camera boom in static + endless + `cameraClearance()`
+- [x] W17-06 `main.ts` wiring + QA hooks (`simPause/simStep/debugSetMotion/
+      carPhysics/bodyFootprint/cameraClearance/impactLog/stageMover/
+      moverState/boundaryInfo/collidersBy/collidersNear/teleport/setInvuln`)
+- [x] W17-07 `qa:solid` 79 checks + `qa:endless` deterministic update +
+      `qa:aaa` 22 checks + `qa:pov` update; full local matrix, docs, deploy

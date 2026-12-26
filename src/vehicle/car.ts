@@ -32,13 +32,40 @@ import {
   type DamageColliderKind,
   type ImpactDirection,
 } from '../shared/damage-rules';
+import {
+  colliderBounds,
+  colliderCircleContact,
+  colliderPointDistance,
+  RAIL_CONTACT_SKIN,
+  sweepCircleCollider,
+  type Bounds2D,
+  type CircleContact,
+  type SweepHit,
+} from '../shared/collision';
 
 /* ------------------------------------------------------------------ */
 /* Tuning                                                              */
 /* ------------------------------------------------------------------ */
 
 const FIXED_STEP = 1 / 120;
-const MAX_SUBSTEPS = 8;
+/** Fixed physics steps processed per rendered frame (dt is clamped to 0.05 s,
+ *  so 12 leaves headroom; leftover time is carried, never zeroed). */
+const MAX_SUBSTEPS = 12;
+
+/* Collision motion (schema v2 solver).
+ * Within a fixed step the body advances in adaptive collision substeps of at
+ * most COLLISION_SUBSTEP metres, each swept analytically against collider
+ * footprints. COLLISION_SUBSTEP_CAP is only a runaway guard for absurd
+ * speeds; any leftover time is covered so simulation time is never dropped. */
+const COLLISION_SUBSTEP = 0.25;
+const COLLISION_SUBSTEP_CAP = 48;
+const SWEEP_SLIDE_ITERS = 8;
+const COLLISION_PASSES = 12;
+const CONTACT_SKIN = 0.002;
+/** Vertical body span relative to the chassis origin (m). */
+const CAR_BOTTOM_EXTENT = 0.95;
+const CAR_TOP_EXTENT = 0.85;
+const VERTICAL_SKIN = 0.02;
 
 const GRAVITY = 9.81;
 const MIN_CLEARANCE = 0.32;
@@ -76,6 +103,8 @@ const CRASH_RESPONSE: Record<ImpactKind, CrashResponse> = {
 };
 const WRECK_BRAKE = 10.5;
 const CRASH_TANGENT_KEEP = 0.72;
+/** Thin rails keep more tangential speed and a gentler normal loss. */
+const RAIL_RESPONSE: CrashResponse = { loss: 0.42, refSpeed: 26 };
 const CRASH_COOLDOWN = 0.25;
 const CRASH_MAX_YAW_KICK = 0.14;
 const CRASH_MAX_DAMAGE_LOSS = 0.25;
@@ -365,7 +394,28 @@ export class Car {
   ];
   private readonly colliderScratch: Collider[] = [];
   private crashCooldowns = new WeakMap<Collider, number>();
+  private crashIdCooldowns = new Map<string, number>();
   private lastBoundaryCrash = -10;
+  /** Swept broadphase scratch + analytic sweep / contact scratch. */
+  private readonly sweepScratch: Collider[] = [];
+  private readonly sweepHit: SweepHit = { t: 0, nx: 0, nz: 0, cx: 0, cz: 0 };
+  private readonly contactScratch: CircleContact = { nx: 0, nz: 0, penetration: 0, cx: 0, cz: 0 };
+  private readonly boundsScratch: Bounds2D = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
+  /* Deepest-contact scratch shared by resolveCollisions / sweepStep. */
+  private deepestPen = 0;
+  private deepestNx = 0;
+  private deepestNz = 0;
+  private deepestCx = 0;
+  private deepestCz = 0;
+  /* QA-readable solver stats (last fixed step / frame). */
+  private statSubsteps = 0;
+  private statFixedSteps = 0;
+  private statPasses = 0;
+  private statResidual = 0;
+  private statExhausted = false;
+  private statSweeps = 0;
+  private statSweepHits = 0;
+  private accumulatorExhausted = false;
   /** Seconds left in the post-impact hold (controls locked, momentum kept). */
   private crashHold = 0;
   /** Extra yaw rate from an off-centre impact, decayed independently of grip. */
@@ -1341,6 +1391,7 @@ export class Car {
     this.lastDamageVisual = -1;
     this.applyDamageVisual(true);
     this.crashCooldowns = new WeakMap<Collider, number>();
+    this.crashIdCooldowns.clear();
     this.probeActive = true;
     this.probeHpLoss = 0;
     this.probeDirection = 'front';
@@ -1389,19 +1440,39 @@ export class Car {
     this.accumulator += step;
 
     let iterations = 0;
+    this.statSubsteps = 0;
+    this.statFixedSteps = 0;
+    this.statSweeps = 0;
+    this.statSweepHits = 0;
+    this.statPasses = 0;
     while (this.accumulator >= FIXED_STEP && iterations < MAX_SUBSTEPS) {
       this.prevPos.copy(this.pos);
       this.prevYaw = this.yaw;
       this.physicsStep(FIXED_STEP, controls);
       this.accumulator -= FIXED_STEP;
       iterations++;
+      this.statFixedSteps++;
     }
-    const exhausted = iterations === MAX_SUBSTEPS;
-    if (exhausted) this.accumulator = 0;
+    /* Never silently drop simulation time: if the step budget is exhausted
+     * the leftover accumulator is carried into the next frame. */
+    const exhausted = iterations >= MAX_SUBSTEPS && this.accumulator >= FIXED_STEP;
+    this.accumulatorExhausted = exhausted;
+    this.statExhausted = exhausted;
+    if (exhausted) {
+      // Carry at most one step so the backlog can never grow unbounded.
+      this.accumulator = FIXED_STEP;
+    }
+    if (iterations === 0) {
+      /* Sub-fixed-step frame (dt < 1/120, e.g. 240 Hz displays): fixed
+       * world colliders did not move since the last step, but moving ones
+       * did. Keep the body depenetrated now so a mover cannot sink into
+       * the car for a frame before the next 120 Hz step resolves it. */
+      this.resolveCollisions();
+    }
 
     /* Render at the interpolated point between the last two physics states.
      * The leftover accumulator is exactly how far the next step has "aged". */
-    const alpha = exhausted ? 1 : clamp(this.accumulator / FIXED_STEP, 0, 1);
+    const alpha = clamp(this.accumulator / FIXED_STEP, 0, 1);
     this.lastAlpha = alpha;
     this.lastLerpX = this.prevPos.x + (this.pos.x - this.prevPos.x) * alpha;
     this.renderPos.lerpVectors(this.prevPos, this.pos, alpha);
@@ -1424,7 +1495,10 @@ export class Car {
   }
 
   reset(position: THREE.Vector3, yaw: number): void {
-    const limit = Math.max(50, this.world.size / 2 - 25);
+    /* Clamp inside the physical playable bounds first (static boundary
+       barrier ring supplies `playableHalf`; endless clamps to its corridor),
+       then depenetrate whatever remains below. */
+    const limit = Math.max(50, this.world.playableHalf ?? this.world.size / 2 - 25);
     this.pos.set(
       clamp(finite(position.x, 0), -limit, limit),
       0,
@@ -1471,9 +1545,23 @@ export class Car {
     this.skidLastValid[0] = false;
     this.skidLastValid[1] = false;
     this.crashCooldowns = new WeakMap<Collider, number>();
+    this.crashIdCooldowns.clear();
     this.lastBoundaryCrash = -10;
     this.crashHold = 0;
     this.impactYawRate = 0;
+    this.statSubsteps = 0;
+    this.statFixedSteps = 0;
+    this.statPasses = 0;
+    this.statResidual = 0;
+    this.statExhausted = false;
+    this.statSweeps = 0;
+    this.statSweepHits = 0;
+    this.accumulatorExhausted = false;
+
+    /* Teleports/resets can land inside a static collider (or the boundary
+     * ring): push straight out before anything renders. Velocities are zero,
+     * so this never fires crash damage. */
+    this.resolveCollisions();
 
     // HP, wrecked state and invulnerability are intentionally preserved:
     // R/reset must never repair the car (use restoreForNewRun for a new run).
@@ -1822,12 +1910,9 @@ export class Car {
     this.vel.z = fz2 * vF + rz2 * vL;
     this.accelLat = this.yawRate * vF;
 
-    /* ---------------- Integrate ---------------- */
-    this.pos.x += this.vel.x * h;
-    this.pos.z += this.vel.z * h;
-
+    /* ---------------- Integrate (swept, adaptive substeps) ---------------- */
+    this.integrateCollision(h);
     this.clampToWorld();
-    this.resolveCollisions();
 
     this.speed = Math.hypot(this.vel.x, this.vel.z);
     const centerGround = this.world.heightAt(this.pos.x, this.pos.z);
@@ -1892,191 +1977,550 @@ export class Car {
     if (this.pos.z > soft) this.vel.z -= (this.pos.z - soft) * 0.25 * FIXED_STEP;
     else if (this.pos.z < -soft) this.vel.z += (-soft - this.pos.z) * 0.25 * FIXED_STEP;
 
-    let impact = 0;
+    /* Last-resort safety net only: the visible barrier ring and its colliders
+       stop the body first, so this never fires in normal play. It still
+       reports a real inward normal and contact point (never nx = nz = 0). */
     if (this.pos.x > limit) {
       this.pos.x = limit;
       if (this.vel.x > 0) {
-        impact = Math.max(impact, this.vel.x);
+        const impact = this.vel.x;
         this.vel.x = 0;
+        this.boundaryCrash(impact, -1, 0, limit, this.pos.z);
       }
     } else if (this.pos.x < -limit) {
       this.pos.x = -limit;
       if (this.vel.x < 0) {
-        impact = Math.max(impact, -this.vel.x);
+        const impact = -this.vel.x;
         this.vel.x = 0;
+        this.boundaryCrash(impact, 1, 0, -limit, this.pos.z);
       }
     }
     if (this.pos.z > limit) {
       this.pos.z = limit;
       if (this.vel.z > 0) {
-        impact = Math.max(impact, this.vel.z);
+        const impact = this.vel.z;
         this.vel.z = 0;
+        this.boundaryCrash(impact, 0, -1, this.pos.x, limit);
       }
     } else if (this.pos.z < -limit) {
       this.pos.z = -limit;
       if (this.vel.z < 0) {
-        impact = Math.max(impact, -this.vel.z);
+        const impact = -this.vel.z;
         this.vel.z = 0;
+        this.boundaryCrash(impact, 0, 1, this.pos.x, -limit);
       }
-    }
-    if (impact > 0.8) {
-      this.handleCrash(
-        null,
-        impact,
-        'boundary',
-        this.pos.x,
-        this.pos.y - 0.1,
-        this.pos.z,
-        0,
-        0,
-      );
     }
   }
 
-  private resolveCollisions(): void {
-    /* Resolve up to three passes: pushing out of one car can nudge the player
-       into another in a pile-up, and a single pass would leave that residual
-       overlap visible. Most frames exit after the first pass with no contact. */
-    for (let pass = 0; pass < 5; pass++) {
-      const list = this.colliders.queryNear(
-        this.pos.x,
-        this.pos.z,
-        this.spec.bodyOffset + this.spec.bodyRadius + 2.8,
-        this.colliderScratch,
-      );
-      let pushed = false;
-      for (let i = 0; i < list.length; i++) {
-        const c = list[i];
-        if (this.pos.y > c.y + c.height + 0.85) continue;
+  private boundaryCrash(impact: number, nx: number, nz: number, cx: number, cz: number): void {
+    if (impact <= 0.8) return;
+    this.handleCrash(null, impact, 'boundary', cx, this.pos.y - 0.1, cz, nx, nz);
+  }
 
-        const halfLength = c.halfLength;
-        const halfWidth = c.halfWidth;
-        const boxYaw = c.yaw;
-        if (
-          typeof halfLength === 'number' &&
-          typeof halfWidth === 'number' &&
-          typeof boxYaw === 'number' &&
-          halfLength > 0 &&
-          halfWidth > 0 &&
-          Number.isFinite(boxYaw)
-        ) {
-          if (this.resolveBoxContact(c, halfLength, halfWidth, boxYaw)) pushed = true;
-          continue;
-        }
+  /* ---------------------------------------------------------------- */
+  /* Collision solver (schema v2)                                      */
+  /* ---------------------------------------------------------------- */
 
-        const dx = this.pos.x - c.x;
-        const dz = this.pos.z - c.z;
-        const carRadius = this.spec.bodyRadius + 0.3;
-        const minDist = carRadius + c.radius;
-        const distSq = dx * dx + dz * dz;
-        if (distSq >= minDist * minDist) continue;
-
-        let nx: number;
-        let nz: number;
-        let dist: number;
-        if (distSq < 1e-8) {
-          nx = 1;
-          nz = 0;
-          dist = 0;
-        } else {
-          dist = Math.sqrt(distSq);
-          nx = dx / dist;
-          nz = dz / dist;
-        }
-        const push = minDist - dist;
-        const cx = this.pos.x - nx * carRadius;
-        const cz = this.pos.z - nz * carRadius;
-        if (this.applySolidContact(c, nx, nz, push, cx, cz)) pushed = true;
-      }
-      if (!pushed) break;
-    }
+  /**
+   * True when the vertical body span [pos.y - 0.95, pos.y + 0.85] overlaps
+   * the collider's vertical span [yMin, yMax] (defaults to y..y+height).
+   * Overhead arms, signs, billboard panels and bridge cap beams are ignored.
+   */
+  private overlapsVertical(c: Collider): boolean {
+    const cMin = typeof c.yMin === 'number' && Number.isFinite(c.yMin) ? c.yMin : c.y;
+    const cMax =
+      typeof c.yMax === 'number' && Number.isFinite(c.yMax) ? c.yMax : c.y + c.height;
+    return (
+      this.pos.y - CAR_BOTTOM_EXTENT < cMax - VERTICAL_SKIN &&
+      this.pos.y + CAR_TOP_EXTENT > cMin + VERTICAL_SKIN
+    );
   }
 
   /**
-   * Player body vs an oriented traffic car. Two circles along the player's
-   * centreline approximate the ~4.2 m x ~2.0 m body, so bumpers and doors make
-   * contact where the car actually is instead of at an oversized radius.
+   * Deepest contact between the two body circles at the current pose and one
+   * collider. Writes into deepestPen/Nx/Nz/Cx/Cz and returns true on contact.
    */
-  private resolveBoxContact(
-    c: Collider,
-    halfLength: number,
-    halfWidth: number,
-    boxYaw: number,
-  ): boolean {
-    const sinYaw = Math.sin(boxYaw);
-    const cosYaw = Math.cos(boxYaw);
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
+  private deepestBodyContact(c: Collider, fx: number, fz: number): boolean {
+    const off = this.spec.bodyOffset;
+    const br = this.spec.bodyRadius;
+    const contact = this.contactScratch;
+    let found = false;
     let bestPen = 0;
     let bestNx = 0;
     let bestNz = 0;
     let bestCx = 0;
     let bestCz = 0;
-
-    const circleRadius = this.spec.bodyRadius;
-    const circleOffset = this.spec.bodyOffset;
     for (let end = -1; end <= 1; end += 2) {
-      const px = this.pos.x + fx * circleOffset * end;
-      const pz = this.pos.z + fz * circleOffset * end;
-      const dx = px - c.x;
-      const dz = pz - c.z;
-      const localF = dx * sinYaw + dz * cosYaw;
-      const localR = dx * cosYaw - dz * sinYaw;
-      const nearF = clamp(localF, -halfLength, halfLength);
-      const nearR = clamp(localR, -halfWidth, halfWidth);
-      const dF = localF - nearF;
-      const dR = localR - nearR;
-      const d2 = dF * dF + dR * dR;
-
-      let pen: number;
-      let nF: number;
-      let nR: number;
-      let pointF: number;
-      let pointR: number;
-      if (d2 > 1e-8) {
-        const dist = Math.sqrt(d2);
-        if (dist >= circleRadius) continue;
-        pen = circleRadius - dist;
-        nF = dF / dist;
-        nR = dR / dist;
-        pointF = nearF;
-        pointR = nearR;
-      } else {
-        /* Centre is inside the box: escape through the closest face. */
-        const faceF = halfLength - Math.abs(localF);
-        const faceR = halfWidth - Math.abs(localR);
-        if (faceF < faceR) {
-          const sign = localF >= 0 ? 1 : -1;
-          pen = faceF + circleRadius;
-          nF = sign;
-          nR = 0;
-          pointF = sign * halfLength;
-          pointR = nearR;
-        } else {
-          const sign = localR >= 0 ? 1 : -1;
-          pen = faceR + circleRadius;
-          nF = 0;
-          nR = sign;
-          pointF = nearF;
-          pointR = sign * halfWidth;
+      const px = this.pos.x + fx * off * end;
+      const pz = this.pos.z + fz * off * end;
+      if (colliderCircleContact(px, pz, br, c, contact)) {
+        if (!found || contact.penetration > bestPen) {
+          found = true;
+          bestPen = contact.penetration;
+          bestNx = contact.nx;
+          bestNz = contact.nz;
+          bestCx = contact.cx;
+          bestCz = contact.cz;
         }
       }
+    }
+    if (!found) return false;
+    this.deepestPen = bestPen;
+    this.deepestNx = bestNx;
+    this.deepestNz = bestNz;
+    this.deepestCx = bestCx;
+    this.deepestCz = bestCz;
+    return true;
+  }
 
-      if (pen > bestPen) {
-        bestPen = pen;
-        bestNx = nF * sinYaw + nR * cosYaw;
-        bestNz = nF * cosYaw - nR * sinYaw;
-        bestCx = c.x + pointF * sinYaw + pointR * cosYaw;
-        bestCz = c.z + pointF * cosYaw - pointR * sinYaw;
+  /** Collider query around the current body pose (reach covers both circles). */
+  private bodyReach(): number {
+    return this.spec.bodyOffset + this.spec.bodyRadius + 0.6;
+  }
+
+  /** Contact standoff for a collider: rails hold the body a little further
+   *  off their thin capsules so the car rests visibly beside the metal. */
+  private contactSkin(c: Collider): number {
+    const tag = c.tag;
+    return tag === 'guardrail' || tag === 'rail' ? RAIL_CONTACT_SKIN : CONTACT_SKIN;
+  }
+
+  /**
+   * Minimum distance from the capsule hull of the two body circles (the
+   * segment between the circle centres, radius `bodyRadius`) to one collider
+   * footprint, offset by (ox, oz). Distance to a convex shape is convex along
+   * a segment, so a ternary search on the body axis finds the exact minimum.
+   */
+  private bodyHullDistance(c: Collider, fx: number, fz: number, ox: number, oz: number): number {
+    const off = this.spec.bodyOffset;
+    const bx = this.pos.x + ox;
+    const bz = this.pos.z + oz;
+    let lo = -off;
+    let hi = off;
+    for (let i = 0; i < 18; i++) {
+      const third = (hi - lo) / 3;
+      const m1 = lo + third;
+      const m2 = hi - third;
+      const d1 = colliderPointDistance(bx + fx * m1, bz + fz * m1, c);
+      const d2 = colliderPointDistance(bx + fx * m2, bz + fz * m2, c);
+      if (d1 < d2) hi = m2;
+      else lo = m1;
+    }
+    const mid = (lo + hi) * 0.5;
+    return colliderPointDistance(bx + fx * mid, bz + fz * mid, c);
+  }
+
+  /**
+   * Degenerate depenetration: a collider sitting between the nose and tail
+   * circles (or in the pinch zone between them) makes single-circle pushes
+   * seesaw. Separate the whole body hull instead, along whichever of the
+   * body axes (±lateral, ±longitudinal) needs the shortest translation.
+   * Writes into the deepest* scratch and returns true when an escape exists.
+   */
+  private hullEscape(c: Collider, fx: number, fz: number): boolean {
+    const rx = fz;
+    const rz = -fx;
+    const br = this.spec.bodyRadius;
+    const dirsX = [rx, -rx, fx, -fx];
+    const dirsZ = [rz, -rz, fz, -fz];
+    let bestS = Infinity;
+    let bestI = -1;
+    for (let i = 0; i < 4; i++) {
+      const ux = dirsX[i];
+      const uz = dirsZ[i];
+      const STEP = 0.1;
+      const MAX = 24;
+      let prev = 0;
+      let clear = -1;
+      for (let s = STEP; s <= MAX + 1e-6; s += STEP) {
+        if (this.bodyHullDistance(c, fx, fz, ux * s, uz * s) >= br - 1e-4) {
+          clear = s;
+          break;
+        }
+        prev = s;
+      }
+      if (clear < 0) continue;
+      let lo = prev;
+      let hi = clear;
+      for (let it = 0; it < 14; it++) {
+        const mid = (lo + hi) * 0.5;
+        if (this.bodyHullDistance(c, fx, fz, ux * mid, uz * mid) >= br - 1e-4) hi = mid;
+        else lo = mid;
+      }
+      if (hi < bestS) {
+        bestS = hi;
+        bestI = i;
       }
     }
+    if (bestI < 0) return false;
+    this.deepestPen = bestS;
+    this.deepestNx = dirsX[bestI];
+    this.deepestNz = dirsZ[bestI];
+    this.deepestCx = c.x;
+    this.deepestCz = c.z;
+    return true;
+  }
 
-    if (bestPen <= 0) return false;
-    const len = Math.hypot(bestNx, bestNz);
-    if (len < 1e-6) return false;
-    bestNx /= len;
-    bestNz /= len;
-    return this.applySolidContact(c, bestNx, bestNz, bestPen, bestCx, bestCz);
+  /**
+   * Transport the player over one fixed step with continuous collision
+   * detection: adaptive substeps capped at 0.25 m of travel, analytic sweeps
+   * against collider shapes with relative velocity for moving colliders,
+   * contact response at the time of impact, and sliding with the remaining
+   * time. Ends with a deepest-first depenetration pass as a safety net.
+   */
+  private integrateCollision(h: number): void {
+    this.statSubsteps = 0;
+    this.statPasses = 0;
+    this.statResidual = 0;
+    let remaining = h;
+    let guard = 0;
+    while (remaining > 1e-9 && guard < COLLISION_SUBSTEP_CAP) {
+      guard++;
+      const speed = Math.hypot(this.vel.x, this.vel.z);
+      let dt = remaining;
+      if (speed * remaining > COLLISION_SUBSTEP) {
+        dt = COLLISION_SUBSTEP / speed;
+        const left = COLLISION_SUBSTEP_CAP - guard + 1;
+        const minDt = remaining / left;
+        if (dt < minDt) dt = minDt;
+        if (dt > remaining) dt = remaining;
+      }
+      this.sweepStep(dt);
+      this.statSubsteps++;
+      remaining -= dt;
+    }
+    if (remaining > 1e-9) {
+      // Runaway guard fallback: still cover the leftover time (never dropped).
+      this.pos.x += this.vel.x * remaining;
+      this.pos.z += this.vel.z * remaining;
+      this.statSubsteps++;
+    }
+    this.resolveCollisions();
+  }
+
+  /**
+   * Sweep-and-slide for `dt` seconds using the current velocity. Finds the
+   * earliest TOI among body circles vs collider footprints (relative velocity
+   * for moving colliders), advances there, applies the contact response and
+   * slides with whatever time remains.
+   */
+  private sweepStep(dt: number): void {
+    let remaining = dt;
+    for (let iter = 0; iter < SWEEP_SLIDE_ITERS && remaining > 1e-9; iter++) {
+      const vx = this.vel.x;
+      const vz = this.vel.z;
+      if (Math.abs(vx) + Math.abs(vz) < 1e-7) break;
+      const fx = Math.sin(this.yaw);
+      const fz = Math.cos(this.yaw);
+      const off = this.spec.bodyOffset;
+      const br = this.spec.bodyRadius;
+      const x0 = this.pos.x;
+      const z0 = this.pos.z;
+      const pad = off + br + 0.6;
+      const ex = x0 + vx * remaining;
+      const ez = z0 + vz * remaining;
+      const list = this.sweepQuery(x0, z0, ex, ez, pad);
+      let bestT = Infinity;
+      let bestCol: Collider | null = null;
+      let bestNx = 0;
+      let bestNz = 0;
+      let bestCx = 0;
+      let bestCz = 0;
+      const hit = this.sweepHit;
+      this.statSweeps++;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!this.overlapsVertical(c)) continue;
+        const cvx = typeof c.vx === 'number' && Number.isFinite(c.vx) ? c.vx : 0;
+        const cvz = typeof c.vz === 'number' && Number.isFinite(c.vz) ? c.vz : 0;
+        /* Relative displacement: sweeping the player by (v - cv) * remaining
+           against the collider held at its current pose is exact for both
+           bodies moving linearly over the substep. */
+        const rdx = (vx - cvx) * remaining;
+        const rdz = (vz - cvz) * remaining;
+        for (let end = -1; end <= 1; end += 2) {
+          const cx0 = x0 + fx * off * end;
+          const cz0 = z0 + fz * off * end;
+          if (sweepCircleCollider(cx0, cz0, rdx, rdz, br, c, hit)) {
+            if (hit.t < bestT) {
+              bestT = hit.t;
+              bestCol = c;
+              bestNx = hit.nx;
+              bestNz = hit.nz;
+              bestCx = hit.cx;
+              bestCz = hit.cz;
+            }
+          }
+        }
+      }
+      if (bestCol === null || bestT > 1) {
+        this.pos.x = ex;
+        this.pos.z = ez;
+        return;
+      }
+      this.statSweepHits++;
+      const tAdv = (bestT > 0 ? bestT : 0) * remaining;
+      this.pos.x += vx * tAdv;
+      this.pos.z += vz * tAdv;
+      remaining -= tAdv;
+      /* Exact contact at the impact pose (or the swept normal on a numerical
+         graze): push out by penetration + skin, exchange momentum, crash. */
+      let nx = bestNx;
+      let nz = bestNz;
+      const skin = this.contactSkin(bestCol);
+      let push = skin;
+      if (this.deepestBodyContact(bestCol, fx, fz)) {
+        if (this.deepestPen > 0) {
+          nx = this.deepestNx;
+          nz = this.deepestNz;
+          push = this.deepestPen + skin;
+          bestCx = this.deepestCx;
+          bestCz = this.deepestCz;
+        }
+      }
+      this.applySolidContact(bestCol, nx, nz, push, bestCx, bestCz);
+      if (remaining <= 1e-8) return;
+    }
+    if (remaining > 1e-9) {
+      this.pos.x += this.vel.x * remaining;
+      this.pos.z += this.vel.z * remaining;
+    }
+  }
+
+  /** Broadphase for a swept body move; falls back to queryNear when needed. */
+  private sweepQuery(x0: number, z0: number, x1: number, z1: number, radius: number): Collider[] {
+    const worlds = this.colliders;
+    if (worlds.querySwept) {
+      return worlds.querySwept(x0, z0, x1, z1, radius, this.sweepScratch);
+    }
+    const mx = (x0 + x1) * 0.5;
+    const mz = (z0 + z1) * 0.5;
+    const half = Math.hypot(x1 - x0, z1 - z0) * 0.5;
+    return worlds.queryNear(mx, mz, radius + half, this.sweepScratch);
+  }
+
+  /**
+   * Deepest-first depenetration safety net: up to COLLISION_PASSES passes,
+   * one contact per pass, re-querying after each push so pile-ups converge.
+   * Each collider is tested against both body circles; a collider that
+   * touches both circles with opposing normals (or slips into the pinch zone
+   * between them) is separated along the body hull so singles cannot seesaw.
+   */
+  private resolveCollisions(): void {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const off = this.spec.bodyOffset;
+    const br = this.spec.bodyRadius;
+    let residual = 0;
+    let passes = 0;
+    for (let pass = 0; pass < COLLISION_PASSES; pass++) {
+      passes = pass + 1;
+      const list = this.colliders.queryNear(
+        this.pos.x,
+        this.pos.z,
+        this.bodyReach(),
+        this.colliderScratch,
+      );
+      /* Circle centres only move when a push is applied (one per pass). */
+      const fpx = this.pos.x + fx * off;
+      const fpz = this.pos.z + fz * off;
+      const rpx = this.pos.x - fx * off;
+      const rpz = this.pos.z - fz * off;
+      let best: Collider | null = null;
+      let bestPen = 0;
+      let bestNx = 0;
+      let bestNz = 0;
+      let bestCx = 0;
+      let bestCz = 0;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!this.overlapsVertical(c)) continue;
+        let pen = 0;
+        let nx = 0;
+        let nz = 0;
+        let cx = 0;
+        let cz = 0;
+        let hits = 0;
+        if (colliderCircleContact(fpx, fpz, br, c, this.contactScratch)) {
+          pen = this.contactScratch.penetration;
+          nx = this.contactScratch.nx;
+          nz = this.contactScratch.nz;
+          cx = this.contactScratch.cx;
+          cz = this.contactScratch.cz;
+          hits |= 1;
+        }
+        let rPen = 0;
+        let rNx = 0;
+        let rNz = 0;
+        let rCx = 0;
+        let rCz = 0;
+        if (colliderCircleContact(rpx, rpz, br, c, this.contactScratch)) {
+          rPen = this.contactScratch.penetration;
+          rNx = this.contactScratch.nx;
+          rNz = this.contactScratch.nz;
+          rCx = this.contactScratch.cx;
+          rCz = this.contactScratch.cz;
+          hits |= 2;
+        }
+        let degenerate = false;
+        if (hits === 3) {
+          if (nx * rNx + nz * rNz < -0.1) degenerate = true;
+          else if (rPen > pen) {
+            pen = rPen;
+            nx = rNx;
+            nz = rNz;
+            cx = rCx;
+            cz = rCz;
+          }
+        } else if (hits === 2) {
+          pen = rPen;
+          nx = rNx;
+          nz = rNz;
+          cx = rCx;
+          cz = rCz;
+        } else if (hits === 0) {
+          /* Pinch zone: a small collider sitting between the circles can miss
+             both of them while still overlapping the body hull. */
+          if (colliderPointDistance(this.pos.x, this.pos.z, c) < br) degenerate = true;
+          else continue;
+        }
+        if (degenerate) {
+          if (!this.hullEscape(c, fx, fz)) continue;
+          pen = this.deepestPen;
+          nx = this.deepestNx;
+          nz = this.deepestNz;
+          cx = this.deepestCx;
+          cz = this.deepestCz;
+        }
+        if (pen > bestPen) {
+          best = c;
+          bestPen = pen;
+          bestNx = nx;
+          bestNz = nz;
+          bestCx = cx;
+          bestCz = cz;
+        }
+      }
+      if (best === null || bestPen <= 1e-6) {
+        residual = 0;
+        break;
+      }
+      residual = bestPen;
+      this.applySolidContact(
+        best,
+        bestNx,
+        bestNz,
+        bestPen + this.contactSkin(best),
+        bestCx,
+        bestCz,
+      );
+    }
+    this.statResidual = residual;
+    if (passes > this.statPasses) this.statPasses = passes;
+  }
+
+  /** QA/debug: physics-solver counters for the last frame. */
+  getPhysicsStats(): {
+    accumulator: number;
+    accumulatorExhausted: boolean;
+    maxSubsteps: number;
+    substeps: number;
+    fixedSteps: number;
+    sweeps: number;
+    sweepHits: number;
+    passes: number;
+    residual: number;
+    velocity: [number, number];
+  } {
+    return {
+      accumulator: this.accumulator,
+      accumulatorExhausted: this.accumulatorExhausted,
+      maxSubsteps: MAX_SUBSTEPS,
+      substeps: this.statSubsteps,
+      fixedSteps: this.statFixedSteps,
+      sweeps: this.statSweeps,
+      sweepHits: this.statSweepHits,
+      passes: this.statPasses,
+      residual: this.statResidual,
+      velocity: [this.vel.x, this.vel.z],
+    };
+  }
+
+  /**
+   * QA/debug: body footprint in world space — nose/tail circle centres, the
+   * two circle radius, and the axis-aligned bounding box of the body.
+   */
+  getBodyFootprint(): {
+    x: number;
+    z: number;
+    yaw: number;
+    frontX: number;
+    frontZ: number;
+    rearX: number;
+    rearZ: number;
+    bodyOffset: number;
+    bodyRadius: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  } {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const off = this.spec.bodyOffset;
+    const br = this.spec.bodyRadius;
+    const frontX = this.pos.x + fx * off;
+    const frontZ = this.pos.z + fz * off;
+    const rearX = this.pos.x - fx * off;
+    const rearZ = this.pos.z - fz * off;
+    const b = this.boundsScratch;
+    const front: Collider = {
+      x: frontX,
+      z: frontZ,
+      y: 0,
+      radius: br,
+      height: 1,
+      kind: 'pole',
+    };
+    colliderBounds(front, b);
+    let minX = b.minX;
+    let maxX = b.maxX;
+    let minZ = b.minZ;
+    let maxZ = b.maxZ;
+    front.x = rearX;
+    front.z = rearZ;
+    colliderBounds(front, b);
+    if (b.minX < minX) minX = b.minX;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.minZ < minZ) minZ = b.minZ;
+    if (b.maxZ > maxZ) maxZ = b.maxZ;
+    return {
+      x: this.pos.x,
+      z: this.pos.z,
+      yaw: this.yaw,
+      frontX,
+      frontZ,
+      rearX,
+      rearZ,
+      bodyOffset: off,
+      bodyRadius: br,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    };
+  }
+
+  /**
+   * QA/debug: pose + velocity injection for deterministic sweep stress tests
+   * (does not touch HP or damage state). Intended for `__HD__` hooks only.
+   */
+  debugSetMotion(vx: number, vz: number): void {
+    this.vel.set(finite(vx, 0), 0, finite(vz, 0));
+    this.prevPos.copy(this.pos);
+    this.prevYaw = this.yaw;
+    this.renderPos.copy(this.pos);
+    this.renderYaw = this.yaw;
   }
 
   /** Push out, exchange momentum, apply crash response and feedback. */
@@ -2198,7 +2642,13 @@ export class Car {
     this.vel.x -= nx * vn;
     this.vel.z -= nz * vn;
 
-    const response = CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
+    const tag = c.tag ?? kind;
+    const response =
+      tag === 'guardrail' || tag === 'rail'
+        ? RAIL_RESPONSE
+        : tag === 'boundary'
+          ? CRASH_RESPONSE.boundary
+          : CRASH_RESPONSE[kind] ?? CRASH_RESPONSE.tree;
     const loss = clamp(impact / response.refSpeed, 0, 1) * response.loss;
     const keep = 1 - loss * CRASH_TANGENT_KEEP;
     this.vel.x *= keep;
@@ -2231,6 +2681,12 @@ export class Car {
     this.onWreck?.(cause);
   }
 
+  private pruneCrashIds(now: number): void {
+    for (const [id, t] of this.crashIdCooldowns) {
+      if (now - t > CRASH_COOLDOWN * 8) this.crashIdCooldowns.delete(id);
+    }
+  }
+
   private handleCrash(
     collider: Collider | null,
     impact: number,
@@ -2244,9 +2700,21 @@ export class Car {
   ): void {
     const now = this.time;
     if (collider) {
-      const last = this.crashCooldowns.get(collider) ?? -100;
-      if (now - last < CRASH_COOLDOWN) return;
-      this.crashCooldowns.set(collider, now);
+      /* Moving colliders carry a stable `id`; keying the cooldown on it makes
+         a double hit across two substeps/frames count once even when a world
+         hands out fresh wrapper objects. Static objects fall back to weak
+         identity. */
+      const id = collider.id;
+      if (id !== undefined) {
+        const last = this.crashIdCooldowns.get(id) ?? -100;
+        if (now - last < CRASH_COOLDOWN) return;
+        this.crashIdCooldowns.set(id, now);
+        if (this.crashIdCooldowns.size > 128) this.pruneCrashIds(now);
+      } else {
+        const last = this.crashCooldowns.get(collider) ?? -100;
+        if (now - last < CRASH_COOLDOWN) return;
+        this.crashCooldowns.set(collider, now);
+      }
     } else {
       if (now - this.lastBoundaryCrash < CRASH_COOLDOWN) return;
       this.lastBoundaryCrash = now;

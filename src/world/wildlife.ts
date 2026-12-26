@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Collider, ColliderWorld, RoadQuery, WorldSampler } from '../core/types';
+import { colliderPointDistance, segmentColliderDistance } from '../shared/collision';
 
 /**
  * Ambient wildlife: small deer herds grazing the meadows beside the roads and
@@ -29,6 +30,8 @@ const ANTLER = 0xd9c8a2;
 
 const DEER_COLLIDER_RADIUS = 0.78;
 const DEER_COLLIDER_HEIGHT = 1.35;
+/** Keep deer comfortably inside the visible boundary barrier at ±1908. */
+const DEER_BOUND = 1900;
 
 /** Candidate meadow regions (x, z); anchors are nudged beside nearby roads. */
 const REGIONS: ReadonlyArray<readonly [number, number]> = [
@@ -223,6 +226,8 @@ interface Deer {
   wanderX: number;
   wanderZ: number;
   wanderTimer: number;
+  /** Persistent schema-v2 collider (stable identity, updated in place). */
+  collider: Collider;
 }
 
 interface Bird {
@@ -411,8 +416,26 @@ export class WildlifeSystem implements ColliderWorld {
         const y = this.terrain.heightAt(px, pz);
         const antlers = this.rng() < 0.42;
         const yaw = this.rng() * Math.PI * 2;
+        const scale = antlers ? 0.98 + this.rng() * 0.1 : 0.82 + this.rng() * 0.12;
+        const slot = this.deer.length;
+        const collider: Collider = {
+          id: `deer-${slot}`,
+          x: px,
+          y,
+          z: pz,
+          radius: DEER_COLLIDER_RADIUS * scale,
+          height: DEER_COLLIDER_HEIGHT * scale,
+          kind: 'traffic',
+          tag: 'animal',
+          yaw,
+          vx: 0,
+          vz: 0,
+          prevX: px,
+          prevZ: pz,
+          prevYaw: yaw,
+        };
         const d: Deer = {
-          slot: this.deer.length,
+          slot,
           pos: new THREE.Vector3(px, y, pz),
           home: new THREE.Vector3(px, y, pz),
           yaw,
@@ -423,11 +446,12 @@ export class WildlifeSystem implements ColliderWorld {
           walkPhase: this.rng() * Math.PI * 2,
           grazePhase: this.rng() * Math.PI * 2,
           headPitch: 0.45,
-          scale: antlers ? 0.98 + this.rng() * 0.1 : 0.82 + this.rng() * 0.12,
+          scale,
           antlers,
           wanderX: px,
           wanderZ: pz,
           wanderTimer: 1 + this.rng() * 5,
+          collider,
         };
         this.deer.push(d);
       }
@@ -525,6 +549,10 @@ export class WildlifeSystem implements ColliderWorld {
 
     for (let i = 0; i < this.deer.length; i++) {
       const d = this.deer[i];
+      const col = d.collider;
+      const ox = d.pos.x;
+      const oz = d.pos.z;
+      const oyaw = d.yaw;
       const dxc = d.pos.x - carX;
       const dzc = d.pos.z - carZ;
       const distCar = Math.hypot(dxc, dzc);
@@ -597,10 +625,22 @@ export class WildlifeSystem implements ColliderWorld {
         d.pos.z += Math.cos(d.yaw) * d.speed * step;
         d.walkPhase += d.speed * step * (d.speed > 3 ? 1.65 : 5.2);
       }
-      d.pos.x = clamp(d.pos.x, -1900, 1900);
-      d.pos.z = clamp(d.pos.z, -1900, 1900);
+      d.pos.x = clamp(d.pos.x, -DEER_BOUND, DEER_BOUND);
+      d.pos.z = clamp(d.pos.z, -DEER_BOUND, DEER_BOUND);
       const ground = this.terrain.heightAt(d.pos.x, d.pos.z);
       d.pos.y += (ground - d.pos.y) * Math.min(1, 12 * step);
+
+      /* Moving-collider bookkeeping: stable object, previous pose for swept
+         interpolation and world velocity for momentum exchange. */
+      col.prevX = ox;
+      col.prevZ = oz;
+      col.prevYaw = oyaw;
+      col.vx = (d.pos.x - ox) / step;
+      col.vz = (d.pos.z - oz) / step;
+      col.x = d.pos.x;
+      col.y = d.pos.y;
+      col.z = d.pos.z;
+      col.yaw = d.yaw;
     }
 
     for (const flock of this.flocks) {
@@ -705,20 +745,26 @@ export class WildlifeSystem implements ColliderWorld {
   /* --------------------------------------------------------------- collision */
 
   queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
+    const reach = radius > 0 ? radius : 0;
     for (let i = 0; i < this.deer.length; i++) {
-      const d = this.deer[i];
-      const dx = d.pos.x - x;
-      const dz = d.pos.z - z;
-      const reach = radius + DEER_COLLIDER_RADIUS * d.scale;
-      if (dx * dx + dz * dz > reach * reach) continue;
-      out.push({
-        x: d.pos.x,
-        y: d.pos.y,
-        z: d.pos.z,
-        radius: DEER_COLLIDER_RADIUS * d.scale,
-        height: DEER_COLLIDER_HEIGHT * d.scale,
-        kind: 'traffic',
-      });
+      const c = this.deer[i].collider;
+      if (colliderPointDistance(x, z, c) <= reach) out.push(c);
+    }
+    return out;
+  }
+
+  querySwept(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[] {
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.deer.length; i++) {
+      const c = this.deer[i].collider;
+      if (segmentColliderDistance(x0, z0, x1, z1, c) <= reach) out.push(c);
     }
     return out;
   }

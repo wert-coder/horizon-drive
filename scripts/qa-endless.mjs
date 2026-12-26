@@ -241,14 +241,21 @@ check(
   }),
 );
 
-// Long stream: keep moving so the chunk/tile pools recycle across a boundary.
+// Long stream: deterministic full-throttle run across a chunk boundary so the
+// chunk/tile pools recycle while the body-accurate collision solver is live.
+// Traffic is paused for the scripted run so NPCs cannot perturb the line.
+await page.evaluate(() => {
+  const hd = window.__HD__;
+  hd.setTrafficEnabled(false);
+  hd.simPause(true);
+});
 await page.evaluate(() => window.__HD__.endlessJump(6180));
-await sleep(700);
 const sBefore = (await snap()).endless.s;
-await page.keyboard.down('KeyW');
-await sleep(8000);
-await page.keyboard.up('KeyW');
-const long = await snap();
+const long = await page.evaluate(() => {
+  const hd = window.__HD__;
+  for (let i = 0; i < 360; i++) hd.simStep(1 / 60, { throttle: 1 });
+  return hd.snapshot();
+});
 const longOk =
   long.world === 'endless' &&
   long.endless.s > sBefore + 90 &&
@@ -267,7 +274,6 @@ check(
     tiles: long.endless.tiles,
     queuedTiles: long.endless.queuedTiles,
     rails: long.endless.railColliders,
-    fps: Math.round(long.fps),
   }),
 );
 
@@ -287,44 +293,107 @@ check(
   JSON.stringify(drive.wind),
 );
 
-// Guardrail crash: drive up to speed, then steer hard into an active rail
-// section; the car must lose speed and never tunnel through the rail line.
-await page.evaluate(() => window.__HD__.endlessJump(360));
-await sleep(500);
-const crashBefore = await snap();
-await page.keyboard.down('KeyW');
-await sleep(3000);
-await page.keyboard.down('KeyA');
-let maxLat = 0;
-let maxSpeed = 0;
-for (let k = 0; k < 8; k++) {
-  await sleep(150);
-  const cur = await snap();
-  maxSpeed = Math.max(maxSpeed, cur.speedKph);
-  maxLat = Math.max(maxLat, Math.abs(cur.endless.lateral));
-}
-await page.keyboard.up('KeyA');
-await page.keyboard.up('KeyW');
-await sleep(1300);
+// Guardrail crash: deterministic throttle + hard steer into the right rail.
+// The body-accurate solver must report a rail impact with a real inward
+// normal, keep body penetration under 5 cm and settle just clear of the rail.
+const crashRun = await page.evaluate(() => {
+  const hd = window.__HD__;
+  const segDist = (px, pz, ax, az, bx, bz) => {
+    const abx = bx - ax;
+    const abz = bz - az;
+    const len2 = abx * abx + abz * abz;
+    let t = len2 > 1e-9 ? ((px - ax) * abx + (pz - az) * abz) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+  };
+  const bodyGap = () => {
+    const f = hd.bodyFootprint();
+    const near = hd.collidersNear(f.x, f.z, 5).filter((c) => c.tag === 'rail');
+    let best = 99;
+    for (const c of near) {
+      for (const [px, pz] of [
+        [f.frontX, f.frontZ],
+        [f.rearX, f.rearZ],
+      ]) {
+        const g = segDist(px, pz, c.ax, c.az, c.bx, c.bz) - c.radius - f.bodyRadius;
+        if (g < best) best = g;
+      }
+    }
+    return best;
+  };
+  hd.endlessJump(360);
+  hd.clearImpactLog();
+  const before = hd.snapshot();
+  let maxSpeed = 0;
+  let minGap = 99;
+  let maxLat = 0;
+  for (let i = 0; i < 600; i++) {
+    const steer = i >= 150 && i < 162 ? 1 : 0;
+    const controls = i < 420 ? { throttle: 1, steer } : { steer: 0 };
+    hd.simStep(1 / 60, controls);
+    const cur = hd.snapshot();
+    if (i < 260) {
+      maxSpeed = Math.max(maxSpeed, cur.speedKph);
+      maxLat = Math.max(maxLat, Math.abs(cur.endless.lateral));
+    }
+    if (i >= 150) minGap = Math.min(minGap, bodyGap());
+  }
+  const end = hd.snapshot();
+  const log = hd.impactLog();
+  const railHits = log.filter((e) => e.kind === 'rail');
+  const firstRail = railHits[0] ?? null;
+  return {
+    beforeDamage: before.damage,
+    maxSpeed,
+    maxLat,
+    minGap: Number.isFinite(minGap) ? minGap : null,
+    settledGap: bodyGap(),
+    endSpeed: end.speedKph,
+    damage: end.damage,
+    surface: end.surface,
+    lateral: end.endless.lateral,
+    logLen: log.length,
+    railHits: railHits.length,
+    firstRail,
+  };
+});
+// Resume real time so wind streaks (not stepped by simStep) settle, then read.
+await page.evaluate(() => window.__HD__.simPause(false));
+await sleep(350);
 const crash = await snap();
-maxLat = Math.max(maxLat, Math.abs(crash.endless.lateral));
-maxSpeed = Math.max(maxSpeed, crash.speedKph);
 const crashOk =
-  maxSpeed > 40 &&
+  crashRun.maxSpeed > 40 &&
+  crashRun.endSpeed < 12 &&
+  crashRun.lateral < 12 &&
+  crashRun.damage > crashRun.beforeDamage + 0.004 &&
   crash.speedKph < 12 &&
-  maxLat < 12 &&
-  crash.damage > crashBefore.damage + 0.004 &&
   crash.wind.active === false &&
-  crash.wind.opacity < 0.03;
+  crash.wind.opacity < 0.03 &&
+  crashRun.railHits >= 1 &&
+  !!crashRun.firstRail &&
+  crashRun.firstRail.colliderId.startsWith('rail-') &&
+  crashRun.firstRail.hpLoss > 0 &&
+  Math.abs(Math.hypot(crashRun.firstRail.nx, crashRun.firstRail.nz) - 1) < 0.02 &&
+  crashRun.minGap !== null &&
+  crashRun.minGap >= -0.05 &&
+  crashRun.settledGap >= 0 &&
+  crashRun.settledGap <= 0.12;
 check(
   'guardrail crash stops the car without tunneling',
   crashOk,
   JSON.stringify({
-    maxSpeed: maxSpeed.toFixed(0),
-    endSpeed: crash.speedKph.toFixed(1),
-    maxLat: maxLat.toFixed(2),
-    damage: `${(crashBefore.damage * 100).toFixed(0)}% → ${(crash.damage * 100).toFixed(0)}%`,
+    maxSpeed: crashRun.maxSpeed.toFixed(0),
+    endSpeed: crashRun.endSpeed.toFixed(1),
+    maxLat: crashRun.maxLat.toFixed(2),
+    damage: `${(crashRun.beforeDamage * 100).toFixed(0)}% → ${(crashRun.damage * 100).toFixed(0)}%`,
     wind: crash.wind.opacity,
+    railHits: crashRun.railHits,
+    colliderId: crashRun.firstRail?.colliderId ?? null,
+    normal: crashRun.firstRail
+      ? [crashRun.firstRail.nx.toFixed(3), crashRun.firstRail.nz.toFixed(3)]
+      : null,
+    maxPen: crashRun.minGap === null ? null : (-crashRun.minGap).toFixed(4),
+    settledGap: crashRun.settledGap.toFixed(4),
   }),
 );
 
@@ -343,6 +412,9 @@ check(
   resetOk,
   JSON.stringify({ s: reset.endless.s.toFixed(1), lateral: reset.endless.lateral, surface: reset.surface }),
 );
+// Restore the endless NPC fleet for the remaining save/restart checks.
+await page.evaluate(() => window.__HD__.setTrafficEnabled(true));
+await sleep(250);
 
 // Pause menu while in endless: the redundant Endless entry is hidden.
 await page.keyboard.press('Escape');

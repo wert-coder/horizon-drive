@@ -6,6 +6,7 @@ dist
 qa-shots
 qa-sprint-shots
 qa-visual
+qa-pov
 .wrangler
 .dev.vars
 __pycache__

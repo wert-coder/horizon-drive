@@ -582,6 +582,827 @@ export function shapeBounds(shape: Shape2D): { minX: number; minZ: number; maxX:
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Allocation-free numeric helpers (schema v2 solver / QA)             */
+/* ------------------------------------------------------------------ */
+
+/** Structural subset of a collider consumed by the numeric helpers. */
+export interface ShapeSource {
+  x: number;
+  z: number;
+  radius: number;
+  shape?: 'circle' | 'capsule' | 'obb';
+  halfLength?: number;
+  halfWidth?: number;
+  yaw?: number;
+  ax?: number;
+  az?: number;
+  bx?: number;
+  bz?: number;
+}
+
+export const SHAPE_CIRCLE = 0;
+export const SHAPE_CAPSULE = 1;
+export const SHAPE_OBB = 2;
+
+/**
+ * Standoff (m) the player's body keeps from thin rail capsules (`guardrail` /
+ * `rail`) once a contact is resolved. The rail beam is a ~0.08-0.10 m section
+ * centred on the capsule, so resting 0.04 m off the capsule leaves the body
+ * 0.02-0.12 m clear of the visible rail without touching the collision skin.
+ */
+export const RAIL_CONTACT_SKIN = 0.04;
+
+/**
+ * Resolve the effective footprint shape of a collider-like source: explicit
+ * `capsule`/`obb` shapes win, and legacy sources without `shape` that carry a
+ * valid oriented box (halfLength/halfWidth/yaw) resolve as OBB. Anything else
+ * (including invalid dimensions) falls back to a circle.
+ */
+export function shapeKindOf(c: ShapeSource): 0 | 1 | 2 {
+  const shape = c.shape;
+  if (shape === 'capsule') {
+    if (
+      typeof c.ax === 'number' &&
+      typeof c.az === 'number' &&
+      typeof c.bx === 'number' &&
+      typeof c.bz === 'number' &&
+      Number.isFinite(c.ax + c.az + c.bx + c.bz)
+    ) {
+      return SHAPE_CAPSULE;
+    }
+    return SHAPE_CIRCLE;
+  }
+  if (shape === 'obb' || shape === undefined) {
+    if (
+      typeof c.halfLength === 'number' &&
+      typeof c.halfWidth === 'number' &&
+      typeof c.yaw === 'number' &&
+      c.halfLength > 0 &&
+      c.halfWidth > 0 &&
+      Number.isFinite(c.halfLength + c.halfWidth + c.yaw)
+    ) {
+      return SHAPE_OBB;
+    }
+  }
+  return SHAPE_CIRCLE;
+}
+
+export interface Bounds2D {
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+}
+
+/** Allocation-free world AABB for a collider footprint (written to `out`). */
+export function colliderBounds(c: ShapeSource, out: Bounds2D): Bounds2D {
+  const kind = shapeKindOf(c);
+  if (kind === SHAPE_CIRCLE) {
+    const r = c.radius;
+    out.minX = c.x - r;
+    out.maxX = c.x + r;
+    out.minZ = c.z - r;
+    out.maxZ = c.z + r;
+    return out;
+  }
+  if (kind === SHAPE_CAPSULE) {
+    const ax = c.ax as number;
+    const az = c.az as number;
+    const bx = c.bx as number;
+    const bz = c.bz as number;
+    const r = c.radius;
+    out.minX = (ax < bx ? ax : bx) - r;
+    out.maxX = (ax > bx ? ax : bx) + r;
+    out.minZ = (az < bz ? az : bz) - r;
+    out.maxZ = (az > bz ? az : bz) + r;
+    return out;
+  }
+  const sinY = Math.sin(c.yaw as number);
+  const cosY = Math.cos(c.yaw as number);
+  const hl = c.halfLength as number;
+  const hw = c.halfWidth as number;
+  const extX = Math.abs(sinY) * hl + Math.abs(cosY) * hw;
+  const extZ = Math.abs(cosY) * hl + Math.abs(sinY) * hw;
+  out.minX = c.x - extX;
+  out.maxX = c.x + extX;
+  out.minZ = c.z - extZ;
+  out.maxZ = c.z + extZ;
+  return out;
+}
+
+/** Distance from a point to a collider footprint outline (0 when inside). */
+export function colliderPointDistance(px: number, pz: number, c: ShapeSource): number {
+  const kind = shapeKindOf(c);
+  if (kind === SHAPE_CIRCLE) {
+    const d = Math.hypot(px - c.x, pz - c.z) - c.radius;
+    return d > 0 ? d : 0;
+  }
+  if (kind === SHAPE_CAPSULE) {
+    const ax = c.ax as number;
+    const az = c.az as number;
+    const bx = c.bx as number;
+    const bz = c.bz as number;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const lenSq = abx * abx + abz * abz;
+    let t = lenSq > 1e-12 ? ((px - ax) * abx + (pz - az) * abz) / lenSq : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const qx = ax + abx * t;
+    const qz = az + abz * t;
+    const d = Math.hypot(px - qx, pz - qz) - c.radius;
+    return d > 0 ? d : 0;
+  }
+  const sinY = Math.sin(c.yaw as number);
+  const cosY = Math.cos(c.yaw as number);
+  const dx = px - c.x;
+  const dz = pz - c.z;
+  const lf = dx * sinY + dz * cosY;
+  const lr = dx * cosY - dz * sinY;
+  const hl = c.halfLength as number;
+  const hw = c.halfWidth as number;
+  const df = Math.max(0, Math.abs(lf) - hl);
+  const dr = Math.max(0, Math.abs(lr) - hw);
+  return Math.hypot(df, dr);
+}
+
+/**
+ * Allocation-free circle vs collider contact. Returns true on overlap and
+ * writes the contact (normal pointing from the obstacle toward the circle
+ * centre, overlap depth, contact point on the obstacle side) into `out`.
+ */
+export function colliderCircleContact(
+  px: number,
+  pz: number,
+  radius: number,
+  c: ShapeSource,
+  out: CircleContact,
+): boolean {
+  const kind = shapeKindOf(c);
+  if (kind === SHAPE_CIRCLE) {
+    const dx = px - c.x;
+    const dz = pz - c.z;
+    const minDist = radius + c.radius;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) return false;
+    const dist = Math.sqrt(distSq);
+    let nx: number;
+    let nz: number;
+    if (dist < 1e-8) {
+      nx = 1;
+      nz = 0;
+    } else {
+      nx = dx / dist;
+      nz = dz / dist;
+    }
+    out.nx = nx;
+    out.nz = nz;
+    out.penetration = minDist - dist;
+    out.cx = px - nx * radius;
+    out.cz = pz - nz * radius;
+    return true;
+  }
+  if (kind === SHAPE_CAPSULE) {
+    const ax = c.ax as number;
+    const az = c.az as number;
+    const bx = c.bx as number;
+    const bz = c.bz as number;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const lenSq = abx * abx + abz * abz;
+    let t = lenSq > 1e-12 ? ((px - ax) * abx + (pz - az) * abz) / lenSq : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const qx = ax + abx * t;
+    const qz = az + abz * t;
+    const dx = px - qx;
+    const dz = pz - qz;
+    const minDist = radius + c.radius;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) return false;
+    const dist = Math.sqrt(distSq);
+    let nx: number;
+    let nz: number;
+    if (dist < 1e-8) {
+      nx = 1;
+      nz = 0;
+    } else {
+      nx = dx / dist;
+      nz = dz / dist;
+    }
+    out.nx = nx;
+    out.nz = nz;
+    out.penetration = minDist - dist;
+    out.cx = px - nx * radius;
+    out.cz = pz - nz * radius;
+    return true;
+  }
+  const sinY = Math.sin(c.yaw as number);
+  const cosY = Math.cos(c.yaw as number);
+  const dx = px - c.x;
+  const dz = pz - c.z;
+  const localF = dx * sinY + dz * cosY;
+  const localR = dx * cosY - dz * sinY;
+  const hl = c.halfLength as number;
+  const hw = c.halfWidth as number;
+  const nearF = localF < -hl ? -hl : localF > hl ? hl : localF;
+  const nearR = localR < -hw ? -hw : localR > hw ? hw : localR;
+  const dF = localF - nearF;
+  const dR = localR - nearR;
+  const d2 = dF * dF + dR * dR;
+  let pen: number;
+  let nF: number;
+  let nR: number;
+  if (d2 > 1e-8) {
+    const dist = Math.sqrt(d2);
+    if (dist >= radius) return false;
+    pen = radius - dist;
+    nF = dF / dist;
+    nR = dR / dist;
+  } else {
+    const faceF = hl - Math.abs(localF);
+    const faceR = hw - Math.abs(localR);
+    if (faceF < faceR) {
+      const sign = localF >= 0 ? 1 : -1;
+      pen = faceF + radius;
+      nF = sign;
+      nR = 0;
+    } else {
+      const sign = localR >= 0 ? 1 : -1;
+      pen = faceR + radius;
+      nF = 0;
+      nR = sign;
+    }
+  }
+  out.nx = nF * sinY + nR * cosY;
+  out.nz = nF * cosY - nR * sinY;
+  out.penetration = pen;
+  out.cx = px - out.nx * radius;
+  out.cz = pz - out.nz * radius;
+  return true;
+}
+
+export interface SweepHit {
+  /** Earliest hit fraction in [0, 1] along the swept displacement. */
+  t: number;
+  /** Unit contact normal pointing from the obstacle toward the circle. */
+  nx: number;
+  nz: number;
+  /** Contact point on the obstacle side at the moment of impact. */
+  cx: number;
+  cz: number;
+}
+
+function writeSweepHit(
+  out: SweepHit,
+  t: number,
+  nx: number,
+  nz: number,
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  radius: number,
+): void {
+  out.t = t;
+  out.nx = nx;
+  out.nz = nz;
+  out.cx = x0 + dx * t - nx * radius;
+  out.cz = z0 + dz * t - nz * radius;
+}
+
+function sweepCircleCircleNum(
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  radius: number,
+  cx: number,
+  cz: number,
+  cr: number,
+  out: SweepHit,
+): boolean {
+  const R = radius + cr;
+  const ox = x0 - cx;
+  const oz = z0 - cz;
+  const distSq = ox * ox + oz * oz;
+  if (distSq <= R * R) {
+    let nx = 1;
+    let nz = 0;
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-9) {
+      nx = ox / dist;
+      nz = oz / dist;
+    } else {
+      const sp = Math.hypot(dx, dz);
+      if (sp > 1e-9) {
+        nx = -dx / sp;
+        nz = -dz / sp;
+      }
+    }
+    writeSweepHit(out, 0, nx, nz, x0, z0, dx, dz, radius);
+    return true;
+  }
+  const a = dx * dx + dz * dz;
+  if (a < 1e-14) return false;
+  const b = ox * dx + oz * dz;
+  if (b >= 0) return false;
+  const c = distSq - R * R;
+  const disc = b * b - a * c;
+  if (disc < 0) return false;
+  const t = (-b - Math.sqrt(disc)) / a;
+  if (t < 0 || t > 1) return false;
+  let nx = (ox + dx * t) / R;
+  let nz = (oz + dz * t) / R;
+  const nl = Math.hypot(nx, nz);
+  if (nl > 1e-9) {
+    nx /= nl;
+    nz /= nl;
+  } else {
+    nx = 1;
+    nz = 0;
+  }
+  writeSweepHit(out, t, nx, nz, x0, z0, dx, dz, radius);
+  return true;
+}
+
+function sweepCircleCapsuleNum(
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  radius: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cr: number,
+  out: SweepHit,
+): boolean {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 1e-12) {
+    return sweepCircleCircleNum(x0, z0, dx, dz, radius, ax, az, cr, out);
+  }
+  const R = radius + cr;
+  // Start already inside the stadium?
+  let u0 = ((x0 - ax) * abx + (z0 - az) * abz) / lenSq;
+  u0 = u0 < 0 ? 0 : u0 > 1 ? 1 : u0;
+  const qx0 = ax + abx * u0;
+  const qz0 = az + abz * u0;
+  const ox0 = x0 - qx0;
+  const oz0 = z0 - qz0;
+  const d0sq = ox0 * ox0 + oz0 * oz0;
+  if (d0sq <= R * R) {
+    let nx = 1;
+    let nz = 0;
+    const d0 = Math.sqrt(d0sq);
+    if (d0 > 1e-9) {
+      nx = ox0 / d0;
+      nz = oz0 / d0;
+    } else {
+      const sp = Math.hypot(dx, dz);
+      if (sp > 1e-9) {
+        nx = -dx / sp;
+        nz = -dz / sp;
+      } else {
+        const len0 = Math.sqrt(lenSq);
+        nx = -abz / len0;
+        nz = abx / len0;
+      }
+    }
+    writeSweepHit(out, 0, nx, nz, x0, z0, dx, dz, radius);
+    return true;
+  }
+
+  let bestT = 2;
+  let bestNx = 0;
+  let bestNz = 0;
+  const a = dx * dx + dz * dz;
+  if (a > 1e-14) {
+    // Endpoint A cap.
+    let ox = x0 - ax;
+    let oz = z0 - az;
+    let b = ox * dx + oz * dz;
+    let c = ox * ox + oz * oz - R * R;
+    let disc = b * b - a * c;
+    if (disc >= 0 && b < 0) {
+      const t = (-b - Math.sqrt(disc)) / a;
+      if (t > 0 && t <= 1 && t < bestT) {
+        const u = ((x0 + dx * t - ax) * abx + (z0 + dz * t - az) * abz) / lenSq;
+        if (u <= 1e-5) {
+          bestT = t;
+          bestNx = (ox + dx * t) / R;
+          bestNz = (oz + dz * t) / R;
+        }
+      }
+    }
+    // Endpoint B cap.
+    ox = x0 - bx;
+    oz = z0 - bz;
+    b = ox * dx + oz * dz;
+    c = ox * ox + oz * oz - R * R;
+    disc = b * b - a * c;
+    if (disc >= 0 && b < 0) {
+      const t = (-b - Math.sqrt(disc)) / a;
+      if (t > 0 && t <= 1 && t < bestT) {
+        const u = ((x0 + dx * t - ax) * abx + (z0 + dz * t - az) * abz) / lenSq;
+        if (u >= 1 - 1e-5) {
+          bestT = t;
+          bestNx = (ox + dx * t) / R;
+          bestNz = (oz + dz * t) / R;
+        }
+      }
+    }
+  }
+  // Side walls parallel to AB.
+  const len = Math.sqrt(lenSq);
+  const nx0 = -abz / len;
+  const nz0 = abx / len;
+  const sd = dx * nx0 + dz * nz0;
+  if (Math.abs(sd) > 1e-12) {
+    const s0 = (x0 - ax) * nx0 + (z0 - az) * nz0;
+    const tPos = (R - s0) / sd;
+    if (tPos > 0 && tPos <= 1 && tPos < bestT) {
+      const u = ((x0 + dx * tPos - ax) * abx + (z0 + dz * tPos - az) * abz) / lenSq;
+      if (u >= 0 && u <= 1) {
+        bestT = tPos;
+        bestNx = nx0;
+        bestNz = nz0;
+      }
+    }
+    const tNeg = (-R - s0) / sd;
+    if (tNeg > 0 && tNeg <= 1 && tNeg < bestT) {
+      const u = ((x0 + dx * tNeg - ax) * abx + (z0 + dz * tNeg - az) * abz) / lenSq;
+      if (u >= 0 && u <= 1) {
+        bestT = tNeg;
+        bestNx = -nx0;
+        bestNz = -nz0;
+      }
+    }
+  }
+  if (bestT > 1) return false;
+  writeSweepHit(out, bestT, bestNx, bestNz, x0, z0, dx, dz, radius);
+  return true;
+}
+
+function sweepCircleObbNum(
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  radius: number,
+  ox: number,
+  oz: number,
+  hl: number,
+  hw: number,
+  yaw: number,
+  out: SweepHit,
+): boolean {
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  const wx0 = x0 - ox;
+  const wz0 = z0 - oz;
+  const f0 = wx0 * sinY + wz0 * cosY;
+  const r0 = wx0 * cosY - wz0 * sinY;
+  const df = dx * sinY + dz * cosY;
+  const dr = dx * cosY - dz * sinY;
+
+  // Start already touching / overlapping the rounded box?
+  const cf = f0 < -hl ? -hl : f0 > hl ? hl : f0;
+  const cr = r0 < -hw ? -hw : r0 > hw ? hw : r0;
+  const of0 = f0 - cf;
+  const or0 = r0 - cr;
+  const d0sq = of0 * of0 + or0 * or0;
+  if (d0sq <= radius * radius) {
+    let nF: number;
+    let nR: number;
+    if (d0sq > 1e-12) {
+      const d0 = Math.sqrt(d0sq);
+      nF = of0 / d0;
+      nR = or0 / d0;
+    } else {
+      const faceF = hl - Math.abs(f0);
+      const faceR = hw - Math.abs(r0);
+      if (faceF < faceR) {
+        nF = f0 >= 0 ? 1 : -1;
+        nR = 0;
+      } else {
+        nF = 0;
+        nR = r0 >= 0 ? 1 : -1;
+      }
+    }
+    const nx = nF * sinY + nR * cosY;
+    const nz = nF * cosY - nR * sinY;
+    writeSweepHit(out, 0, nx, nz, x0, z0, dx, dz, radius);
+    return true;
+  }
+
+  const a = df * df + dr * dr;
+  if (a < 1e-14) return false;
+  let bestT = 2;
+  let bestNF = 0;
+  let bestNR = 0;
+
+  // Flat faces (expanded by the circle radius).
+  if (Math.abs(df) > 1e-12) {
+    let t = (hl + radius - f0) / df;
+    if (t > 0 && t <= 1 && t < bestT) {
+      const rr = r0 + dr * t;
+      if (rr >= -hw && rr <= hw) {
+        bestT = t;
+        bestNF = 1;
+        bestNR = 0;
+      }
+    }
+    t = (-hl - radius - f0) / df;
+    if (t > 0 && t <= 1 && t < bestT) {
+      const rr = r0 + dr * t;
+      if (rr >= -hw && rr <= hw) {
+        bestT = t;
+        bestNF = -1;
+        bestNR = 0;
+      }
+    }
+  }
+  if (Math.abs(dr) > 1e-12) {
+    let t = (hw + radius - r0) / dr;
+    if (t > 0 && t <= 1 && t < bestT) {
+      const ff = f0 + df * t;
+      if (ff >= -hl && ff <= hl) {
+        bestT = t;
+        bestNF = 0;
+        bestNR = 1;
+      }
+    }
+    t = (-hw - radius - r0) / dr;
+    if (t > 0 && t <= 1 && t < bestT) {
+      const ff = f0 + df * t;
+      if (ff >= -hl && ff <= hl) {
+        bestT = t;
+        bestNF = 0;
+        bestNR = -1;
+      }
+    }
+  }
+
+  // Rounded corners.
+  const rSq = radius * radius;
+  for (let ci = 0; ci < 4; ci++) {
+    const sF = (ci & 1) === 0 ? 1 : -1;
+    const sR = (ci & 2) === 0 ? 1 : -1;
+    const kf = sF * hl;
+    const kr = sR * hw;
+    const qf = f0 - kf;
+    const qr = r0 - kr;
+    const b = qf * df + qr * dr;
+    if (b >= 0) continue;
+    const c = qf * qf + qr * qr - rSq;
+    if (c <= 0) continue;
+    const disc = b * b - a * c;
+    if (disc < 0) continue;
+    const t = (-b - Math.sqrt(disc)) / a;
+    if (t <= 0 || t > 1 || t >= bestT) continue;
+    const pf = f0 + df * t - kf;
+    const pr = r0 + dr * t - kr;
+    if (pf * sF >= -1e-6 && pr * sR >= -1e-6) {
+      const pl = Math.hypot(pf, pr);
+      if (pl > 1e-9) {
+        bestT = t;
+        bestNF = pf / pl;
+        bestNR = pr / pl;
+      }
+    }
+  }
+
+  if (bestT > 1) return false;
+  const nx = bestNF * sinY + bestNR * cosY;
+  const nz = bestNF * cosY - bestNR * sinY;
+  writeSweepHit(out, bestT, nx, nz, x0, z0, dx, dz, radius);
+  return true;
+}
+
+/**
+ * Analytic swept test of a circle moving from (x0,z0) by (dx,dz) against a
+ * collider footprint. Finds the earliest time of impact t in [0,1] against the
+ * Minkowski sum of the collider shape and the circle. Returns false on a miss.
+ * Moving colliders should be evaluated in their own frame: subtract their
+ * displacement from (dx,dz) before calling.
+ */
+export function sweepCircleCollider(
+  x0: number,
+  z0: number,
+  dx: number,
+  dz: number,
+  radius: number,
+  c: ShapeSource,
+  out: SweepHit,
+): boolean {
+  const kind = shapeKindOf(c);
+  if (kind === SHAPE_CIRCLE) {
+    return sweepCircleCircleNum(x0, z0, dx, dz, radius, c.x, c.z, c.radius, out);
+  }
+  if (kind === SHAPE_CAPSULE) {
+    return sweepCircleCapsuleNum(
+      x0,
+      z0,
+      dx,
+      dz,
+      radius,
+      c.ax as number,
+      c.az as number,
+      c.bx as number,
+      c.bz as number,
+      c.radius,
+      out,
+    );
+  }
+  return sweepCircleObbNum(
+    x0,
+    z0,
+    dx,
+    dz,
+    radius,
+    c.x,
+    c.z,
+    c.halfLength as number,
+    c.halfWidth as number,
+    c.yaw as number,
+    out,
+  );
+}
+
+function pointSegmentDistance(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  let t = lenSq > 1e-12 ? ((px - ax) * abx + (pz - az) * abz) / lenSq : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+}
+
+function segmentsProperlyIntersect(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): boolean {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const cdx = dx - cx;
+  const cdz = dz - cz;
+  const o1 = abx * (cz - az) - abz * (cx - ax);
+  const o2 = abx * (dz - az) - abz * (dx - ax);
+  const o3 = cdx * (az - cz) - cdz * (ax - cx);
+  const o4 = cdx * (bz - cz) - cdz * (bx - cx);
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+    ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
+
+function segmentSegmentDistance(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): number {
+  if (segmentsProperlyIntersect(ax, az, bx, bz, cx, cz, dx, dz)) return 0;
+  let best = pointSegmentDistance(ax, az, cx, cz, dx, dz);
+  const d2 = pointSegmentDistance(bx, bz, cx, cz, dx, dz);
+  if (d2 < best) best = d2;
+  const d3 = pointSegmentDistance(cx, cz, ax, az, bx, bz);
+  if (d3 < best) best = d3;
+  const d4 = pointSegmentDistance(dx, dz, ax, az, bx, bz);
+  if (d4 < best) best = d4;
+  return best;
+}
+
+/** True when segment (x0,z0)-(x1,z1) touches the axis-aligned box (slab test). */
+function segmentTouchesAabb(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  minX: number,
+  minZ: number,
+  maxX: number,
+  maxZ: number,
+): boolean {
+  let tMin = 0;
+  let tMax = 1;
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  /* X slab */
+  if (Math.abs(dx) < 1e-12) {
+    if (x0 < minX || x0 > maxX) return false;
+  } else {
+    let t1 = (minX - x0) / dx;
+    let t2 = (maxX - x0) / dx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+  /* Z slab */
+  if (Math.abs(dz) < 1e-12) {
+    if (z0 < minZ || z0 > maxZ) return false;
+  } else {
+    let t1 = (minZ - z0) / dz;
+    let t2 = (maxZ - z0) / dz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+  return true;
+}
+
+function pointBoxDistance(px: number, pz: number, halfX: number, halfZ: number): number {
+  const dx = Math.abs(px) - halfX;
+  const dz = Math.abs(pz) - halfZ;
+  return dx > 0 || dz > 0 ? Math.hypot(dx > 0 ? dx : 0, dz > 0 ? dz : 0) : 0;
+}
+
+/**
+ * Distance from the swept segment (x0,z0)-(x1,z1) to a collider footprint
+ * (0 when the segment crosses or touches the shape). Allocation-free; used by
+ * swept broadphase queries so only plausible TOI candidates reach narrowphase.
+ */
+export function segmentColliderDistance(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  c: ShapeSource,
+): number {
+  const kind = shapeKindOf(c);
+  if (kind === SHAPE_CIRCLE) {
+    const d = pointSegmentDistance(c.x, c.z, x0, z0, x1, z1) - c.radius;
+    return d > 0 ? d : 0;
+  }
+  if (kind === SHAPE_CAPSULE) {
+    const d =
+      segmentSegmentDistance(
+        x0,
+        z0,
+        x1,
+        z1,
+        c.ax as number,
+        c.az as number,
+        c.bx as number,
+        c.bz as number,
+      ) - c.radius;
+    return d > 0 ? d : 0;
+  }
+  const sinY = Math.sin(c.yaw as number);
+  const cosY = Math.cos(c.yaw as number);
+  const dx0 = x0 - c.x;
+  const dz0 = z0 - c.z;
+  const lf0 = dx0 * sinY + dz0 * cosY;
+  const lr0 = dx0 * cosY - dz0 * sinY;
+  const dx1 = x1 - c.x;
+  const dz1 = z1 - c.z;
+  const lf1 = dx1 * sinY + dz1 * cosY;
+  const lr1 = dx1 * cosY - dz1 * sinY;
+  const hl = c.halfLength as number;
+  const hw = c.halfWidth as number;
+  if (segmentTouchesAabb(lf0, lr0, lf1, lr1, -hl, -hw, hl, hw)) return 0;
+  let best = pointBoxDistance(lf0, lr0, hl, hw);
+  const d1 = pointBoxDistance(lf1, lr1, hl, hw);
+  if (d1 < best) best = d1;
+  const c0 = pointSegmentDistance(-hl, -hw, lf0, lr0, lf1, lr1);
+  if (c0 < best) best = c0;
+  const c1 = pointSegmentDistance(hl, -hw, lf0, lr0, lf1, lr1);
+  if (c1 < best) best = c1;
+  const c2 = pointSegmentDistance(hl, hw, lf0, lr0, lf1, lr1);
+  if (c2 < best) best = c2;
+  const c3 = pointSegmentDistance(-hl, hw, lf0, lr0, lf1, lr1);
+  if (c3 < best) best = c3;
+  return best;
+}
+
 /** Closest point on a closed/unclosed polyline within maxDistance (for QA/road queries). */
 export function closestPointOnPolyline(
   px: number,

@@ -63,6 +63,30 @@ function check(name, ok, detail = '') {
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const f2 = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : String(v));
+/** Shape-aware 2D gap from (x,z) to a collider footprint (page-side helper source). */
+const GAP_SRC = `function shapeGap(col, x, z) {
+  if (col.shape === 'obb' && col.halfLength > 0 && col.halfWidth > 0) {
+    const yaw = col.yaw ?? 0;
+    const dx = x - col.x;
+    const dz = z - col.z;
+    const lf = dx * Math.sin(yaw) + dz * Math.cos(yaw);
+    const lr = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+    const df = Math.abs(lf) - col.halfLength;
+    const dr = Math.abs(lr) - col.halfWidth;
+    if (df > 0 || dr > 0) return Math.hypot(Math.max(df, 0), Math.max(dr, 0));
+    return Math.max(df, dr);
+  }
+  if (col.shape === 'capsule') {
+    const ax = col.ax ?? col.x, az = col.az ?? col.z;
+    const bx = col.bx ?? col.x, bz = col.bz ?? col.z;
+    const abx = bx - ax, abz = bz - az;
+    const len2 = abx * abx + abz * abz;
+    let t = len2 > 1e-9 ? ((x - ax) * abx + (z - az) * abz) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(x - (ax + abx * t), z - (az + abz * t)) - col.radius;
+  }
+  return Math.hypot(x - col.x, z - col.z) - col.radius;
+}`;
 
 function watch(page, issues, ignore = null) {
   page.on('console', (m) => {
@@ -556,17 +580,19 @@ for (const v of VEHICLES) {
 /* ---- 6. Exterior boom clearance: wall (building) + tree ---- */
 {
   const clearance = () =>
-    page.evaluate(() => {
+    page.evaluate(`(() => {
+      ${GAP_SRC}
       const hd = window.__HD__;
       const s = hd.snapshot();
       const c = s.camera.position;
-      const cols = hd.collidersNear(c[0], c[2], 4);
+      const cols = hd.collidersNear(c[0], c[2], 6);
       let minGap = Infinity;
       let blocker = null;
       for (const col of cols) {
-        const top = col.y + col.height;
-        if (c[1] + 0.25 <= col.y || c[1] - 0.25 >= top) continue;
-        const gap = Math.hypot(c[0] - col.x, c[2] - col.z) - col.radius;
+        const top = col.yMax !== undefined ? col.yMax : col.y + col.height;
+        const bottom = col.yMin !== undefined ? col.yMin : col.y;
+        if (c[1] + 0.25 <= bottom || c[1] - 0.25 >= top) continue;
+        const gap = shapeGap(col, c[0], c[2]);
         if (gap < minGap) {
           minGap = gap;
           blocker = col;
@@ -579,8 +605,9 @@ for (const v of VEHICLES) {
         ground: hd.heightAt(c[0], c[2]),
         minGap: Number.isFinite(minGap) ? +minGap.toFixed(3) : null,
         blocker,
+        camera: hd.cameraClearance(),
       };
-    });
+    })()`);
   const candidates = await page.evaluate(() => {
     const hd = window.__HD__;
     const roads = hd.roadPoints();
@@ -647,21 +674,32 @@ for (const v of VEHICLES) {
     await sleep(900);
     const nearFar = await clearance();
     await shot(`desktop-clip-${label}-far`);
-    const gapTo = (cl) => Math.hypot(cl.cam[0] - cand.c.x, cl.cam[2] - cand.c.z) - cand.c.radius;
+    const gapTo = (cl) =>
+      page.evaluate(
+        ([col, x, z, src]) => {
+          const fn = new Function('col', 'x', 'z', `${src}; return shapeGap(col, x, z);`);
+          return fn(col, x, z);
+        },
+        [cand.c, cl.cam[0], cl.cam[2], GAP_SRC],
+      );
+    const chaseGap = await gapTo(nearChase);
     check(
       `${label}: chase boom pulls in from ${f2(baseChase.distXZ)} m to ${f2(nearChase.distXZ)} m and clears the collider`,
       nearChase.distXZ < baseChase.distXZ - 1.5 &&
-        gapTo(nearChase) >= 0.05 &&
+        chaseGap >= 0.05 &&
         (nearChase.minGap === null || nearChase.minGap >= 0.05) &&
-        nearChase.cam[1] >= nearChase.ground + 0.2,
-      `dist=${f2(nearChase.distXZ)} gap=${f2(gapTo(nearChase))} minGap=${nearChase.minGap} camY=${f2(nearChase.cam[1])} ground=${f2(nearChase.ground)}`,
+        nearChase.cam[1] >= nearChase.ground + 0.2 &&
+        nearChase.camera.penetration <= 0.15,
+      `dist=${f2(nearChase.distXZ)} gap=${f2(chaseGap)} minGap=${nearChase.minGap} camY=${f2(nearChase.cam[1])} ground=${f2(nearChase.ground)} clear=${nearChase.camera.clearance}/${nearChase.camera.penetration}`,
     );
+    const farGap = await gapTo(nearFar);
     check(
       `${label}: far boom pulls in from ${f2(baseFar.distXZ)} m to ${f2(nearFar.distXZ)} m and clears the collider`,
       nearFar.distXZ < baseFar.distXZ - 2.0 &&
-        gapTo(nearFar) >= 0.05 &&
-        (nearFar.minGap === null || nearFar.minGap >= 0.05),
-      `dist=${f2(nearFar.distXZ)} gap=${f2(gapTo(nearFar))} minGap=${nearFar.minGap}`,
+        farGap >= 0.05 &&
+        (nearFar.minGap === null || nearFar.minGap >= 0.05) &&
+        nearFar.camera.penetration <= 0.15,
+      `dist=${f2(nearFar.distXZ)} gap=${f2(farGap)} minGap=${nearFar.minGap} clear=${nearFar.camera.clearance}/${nearFar.camera.penetration}`,
     );
     // Nose-to-obstacle hood view: hood camera stays outside the prop.
     await page.evaluate(([x, z, yaw]) => window.__HD__.teleport(x, z, yaw), [cand.cx, cand.cz, cand.yaw + Math.PI]);
@@ -680,16 +718,17 @@ for (const v of VEHICLES) {
         up: c[1] - s.pos[1],
       };
     });
+    const hoodGap = await gapTo(hood);
     check(
       `${label}: hood camera stays clear and framed at the nose`,
-      gapTo(hood) >= 0.25 &&
+      hoodGap >= 0.25 &&
         (hood.minGap === null || hood.minGap >= 0.2) &&
         hoodLocal.fwd > 0.5 &&
         hoodLocal.fwd < 1.5 &&
         hoodLocal.up > 0.3 &&
         hoodLocal.up < 1.6 &&
         Math.abs(hoodLocal.lat) < 0.8,
-      `gap=${f2(gapTo(hood))} minGap=${hood.minGap} fwd=${f2(hoodLocal.fwd)} up=${f2(hoodLocal.up)}`,
+      `gap=${f2(hoodGap)} minGap=${hood.minGap} fwd=${f2(hoodLocal.fwd)} up=${f2(hoodLocal.up)}`,
     );
   }
   await page.evaluate(() => window.__HD__.setCameraMode('chase'));

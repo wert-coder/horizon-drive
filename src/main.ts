@@ -37,6 +37,10 @@ import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import type { EndlessNpcStageResult } from './game/endless';
 import { SpeedWind } from './fx/speed-wind';
 import {
+  colliderPointDistance,
+  segmentColliderDistance,
+} from './shared/collision';
+import {
   DEFAULT_VEHICLE_ID,
   clampVehicleId,
   specOf,
@@ -101,6 +105,10 @@ const world: WorldSampler = {
   get size() {
     return endless.active ? endless.size : terrain.size;
   },
+  get playableHalf() {
+    /* Endless clamps lateral positions to the rail corridor in `start()`. */
+    return endless.active ? undefined : props.playableHalf;
+  },
   heightAt(x, z) {
     return endless.active ? endless.heightAt(x, z) : terrain.heightAt(x, z);
   },
@@ -120,12 +128,69 @@ const world: WorldSampler = {
 // `trafficEnabled` is a QA-only switch used by `qa:handling` so grip probes
 // run on an empty road instead of colliding with random AI cars.
 let trafficEnabled = true;
+
+/* QA-only kinematic collider (`stageMover`) for moving-collider solver
+ * tests. It is not part of normal gameplay and must be cleared explicitly. */
+let qaMover: Collider | null = null;
+let qaMoverYawRate = 0;
+let simPaused = false;
+const qaControls: CarControls = {
+  steer: 0,
+  throttle: 0,
+  brake: 0,
+  handbrake: false,
+  boost: false,
+  horn: false,
+};
+const qaColliderScratch: Collider[] = [];
+const impactLog: Array<{
+  kind: string;
+  colliderId: string | null;
+  closingSpeed: number;
+  intensity: number;
+  hpLoss: number;
+  direction: string;
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+}> = [];
+const IMPACT_LOG_LIMIT = 96;
+
+function advanceQaMover(dt: number): void {
+  const m = qaMover;
+  if (!m) return;
+  m.prevX = m.x;
+  m.prevZ = m.z;
+  m.prevYaw = m.yaw ?? 0;
+  m.x += (m.vx ?? 0) * dt;
+  m.z += (m.vz ?? 0) * dt;
+  if (qaMoverYawRate !== 0) m.yaw = (m.yaw ?? 0) + qaMoverYawRate * dt;
+}
+
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
     if (endless.active) return endless.queryNear(x, z, radius, out);
     props.queryNear(x, z, radius, out);
     if (trafficEnabled) traffic.queryNear(x, z, radius, out);
     wildlife.queryNear(x, z, radius, out);
+    if (qaMover && colliderPointDistance(x, z, qaMover) <= radius && !out.includes(qaMover)) {
+      out.push(qaMover);
+    }
+    return out;
+  },
+  querySwept(x0, z0, x1, z1, radius, out) {
+    if (endless.active) return endless.querySwept(x0, z0, x1, z1, radius, out);
+    props.querySwept(x0, z0, x1, z1, radius, out);
+    if (trafficEnabled) traffic.querySwept(x0, z0, x1, z1, radius, out);
+    wildlife.querySwept(x0, z0, x1, z1, radius, out);
+    if (
+      qaMover &&
+      segmentColliderDistance(x0, z0, x1, z1, qaMover) <= radius &&
+      !out.includes(qaMover)
+    ) {
+      out.push(qaMover);
+    }
     return out;
   },
 };
@@ -148,6 +213,19 @@ car.onCrash = (intensity) => {
   chase.shake(intensity);
 };
 car.onImpact = (event) => {
+  impactLog.push({
+    kind: String(event.kind),
+    colliderId: event.colliderId ?? null,
+    closingSpeed: +event.closingSpeed.toFixed(3),
+    intensity: +event.intensity.toFixed(3),
+    hpLoss: +event.hpLoss.toFixed(3),
+    direction: String(event.direction),
+    x: +event.x.toFixed(2),
+    z: +event.z.toFixed(2),
+    nx: +event.nx.toFixed(3),
+    nz: +event.nz.toFixed(3),
+  });
+  if (impactLog.length > IMPACT_LOG_LIMIT) impactLog.shift();
   const pos = car.telemetry.position;
   const forward = car.telemetry.forward;
   const rightX = forward.z;
@@ -594,7 +672,40 @@ menus.showTitle(save.hasSave());
 engine.setQuality(settings.quality);
 sky.setDayLength(settings.dayCycleMinutes * 60);
 
+/**
+ * World, fleet and player simulation step shared by the live loop and the
+ * deterministic QA fixed-step hook. World and fleet move first, then the
+ * player resolves against the colliders for this frame; this keeps solid
+ * traffic truly solid (a car can never advance into the player after the
+ * player has already been pushed out for the frame).
+ */
+function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): void {
+  if (endless.active) {
+    endless.update(
+      dt,
+      car.telemetry.position,
+      car.telemetry.forward,
+      car.telemetry.velocity,
+    );
+  } else {
+    if (playing) sprint.update(dt, car.telemetry);
+    if (trafficEnabled) {
+      traffic.update(
+        dt,
+        car.telemetry.position,
+        car.telemetry.forward,
+        car.telemetry.velocity,
+      );
+    }
+    wildlife.update(dt, car.telemetry.position, playing && controls.horn);
+  }
+  advanceQaMover(dt);
+  car.update(dt, controls);
+  chase.update(dt);
+}
+
 engine.onFrame((dt) => {
+  if (simPaused) return;
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
   const night = nightAmount(sky.timeOfDay);
@@ -621,28 +732,8 @@ engine.onFrame((dt) => {
        burning/smoking while the overlay is up. */
     const playing = mode === 'playing';
     const controls = playing ? input.controls : neutralControls;
-    if (endless.active) {
-      endless.update(
-        dt,
-        car.telemetry.position,
-        car.telemetry.forward,
-        car.telemetry.velocity,
-      );
-    } else {
-      if (playing) sprint.update(dt, car.telemetry);
-      if (trafficEnabled) {
-        traffic.update(
-          dt,
-          car.telemetry.position,
-          car.telemetry.forward,
-          car.telemetry.velocity,
-        );
-      }
-      wildlife.update(dt, car.telemetry.position, playing && input.controls.horn);
-    }
-    car.update(dt, controls);
+    stepWorldAndCar(dt, controls, playing);
     sky.update(dt, car.telemetry.position);
-    chase.update(dt);
 
     /* onWreck may have flipped mode to 'gameover' inside car.update. */
     if (mode === 'playing') {
@@ -722,7 +813,7 @@ declare global {
       snapshot(): unknown;
       setTime(hours: number): void;
       teleport(x: number, z: number, yaw?: number): void;
-      roadPoints(): Array<{ id: string; width: number; points: number[][] }>;
+      roadPoints(stride?: number): Array<{ id: string; width: number; points: number[][] }>;
       roadwayBlockers(): number;
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
@@ -763,6 +854,7 @@ declare global {
         impactYawRate: number;
       };
       setHp(hp: number): number;
+      setInvuln(seconds: number): number;
       saveNow(): boolean;
       mapDebug(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
@@ -774,13 +866,185 @@ declare global {
       cameraMode(): string;
       cameraShake(strength: number): void;
       heightAt(x: number, z: number): number;
-      collidersNear(
-        x: number,
-        z: number,
+      collidersNear(x: number, z: number, radius: number): ColliderSummary[];
+      collidersSwept(
+        x0: number,
+        z0: number,
+        x1: number,
+        z1: number,
         radius: number,
-      ): Array<{ x: number; y: number; z: number; radius: number; height: number; kind: string }>;
+      ): ColliderSummary[];
+      collidersBy(filter: ColliderFilter): ColliderSummary[];
+      simPause(paused: boolean): boolean;
+      simStep(dt: number, controls?: Partial<CarControls>): void;
+      debugSetMotion(vx: number, vz: number): void;
+      carPhysics(): CarPhysicsSummary;
+      bodyFootprint(): BodyFootprintSummary;
+      cameraClearance(): {
+        mode: string;
+        clearance: number;
+        penetration: number;
+        terrainGap: number;
+        boomBlocked: boolean;
+      };
+      impactLog(): ImpactLogEntry[];
+      clearImpactLog(): void;
+      stageMover(spec: QaMoverSpec | null): QaMoverState | null;
+      moverState(): QaMoverState | null;
+      boundaryInfo(): {
+        limit: number;
+        playableHalf: number;
+        innerPosX: number;
+        innerNegX: number;
+        innerPosZ: number;
+        innerNegZ: number;
+      };
     };
   }
+}
+
+interface ColliderSummary {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  kind: string;
+  tag: string;
+  id: string | null;
+  shape: string;
+  yMin: number;
+  yMax: number;
+  halfLength: number;
+  halfWidth: number;
+  yaw: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  vx: number;
+  vz: number;
+  prevX: number;
+  prevZ: number;
+  prevYaw: number;
+}
+
+interface BodyFootprintSummary {
+  x: number;
+  z: number;
+  yaw: number;
+  frontX: number;
+  frontZ: number;
+  rearX: number;
+  rearZ: number;
+  bodyOffset: number;
+  bodyRadius: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface CarPhysicsSummary {
+  accumulator: number;
+  accumulatorExhausted: boolean;
+  maxSubsteps: number;
+  substeps: number;
+  fixedSteps: number;
+  sweeps: number;
+  sweepHits: number;
+  passes: number;
+  residual: number;
+  velocity: [number, number];
+  footprint: BodyFootprintSummary;
+}
+
+interface ImpactLogEntry {
+  kind: string;
+  colliderId: string | null;
+  closingSpeed: number;
+  intensity: number;
+  hpLoss: number;
+  direction: string;
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+}
+
+interface QaMoverSpec {
+  x: number;
+  z: number;
+  yaw?: number;
+  halfLength?: number;
+  halfWidth?: number;
+  radius?: number;
+  height?: number;
+  y?: number;
+  vx?: number;
+  vz?: number;
+  yawRate?: number;
+  kind?: ColliderKind;
+}
+
+interface QaMoverState {
+  x: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  prevX: number;
+  prevZ: number;
+  prevYaw: number;
+  halfLength: number;
+  halfWidth: number;
+  radius: number;
+  height: number;
+}
+
+interface ColliderFilter {
+  world?: 'static' | 'endless';
+  kind?: string;
+  tag?: string;
+  shape?: string;
+  idPrefix?: string;
+  near?: [number, number, number];
+  limit?: number;
+}
+
+function summarizeCollider(c: Collider): ColliderSummary {
+  const num = (v: number, fallback = 0): number =>
+    Number.isFinite(v) ? v : fallback;
+  const r3 = (v: number): number => +num(v).toFixed(3);
+  const x = r3(c.x);
+  const y = r3(c.y);
+  const z = r3(c.z);
+  const height = r3(c.height);
+  return {
+    x,
+    y,
+    z,
+    radius: r3(c.radius),
+    height,
+    kind: c.kind,
+    tag: c.tag ?? c.kind,
+    id: c.id ?? null,
+    shape: c.shape ?? 'circle',
+    yMin: r3(c.yMin ?? c.y),
+    yMax: r3(c.yMax ?? c.y + c.height),
+    halfLength: r3(c.halfLength ?? 0),
+    halfWidth: r3(c.halfWidth ?? 0),
+    yaw: r3(c.yaw ?? 0),
+    ax: r3(c.ax ?? c.x),
+    az: r3(c.az ?? c.z),
+    bx: r3(c.bx ?? c.x),
+    bz: r3(c.bz ?? c.z),
+    vx: r3(c.vx ?? 0),
+    vz: r3(c.vz ?? 0),
+    prevX: r3(c.prevX ?? c.x),
+    prevZ: r3(c.prevZ ?? c.z),
+    prevYaw: r3(c.prevYaw ?? c.yaw ?? 0),
+  };
 }
 
 // Debug/QA handle (read-only snapshot of live game state + QA helpers).
@@ -866,6 +1130,10 @@ window.__HD__ = {
   setHp: (hp) => {
     car.setHp(hp);
     return car.getHp();
+  },
+  setInvuln: (seconds) => {
+    car.setInvulnerable(seconds);
+    return car.getInvulnSeconds();
   },
   saveNow: () => saveGame(true),
   setTime: (hours) => sky.setTime(hours),
@@ -975,23 +1243,133 @@ window.__HD__ = {
   collidersNear: (x, z, radius) => {
     const out: Collider[] = [];
     carColliders.queryNear(x, z, radius, out);
-    return out.map((c) => ({
-      x: +c.x.toFixed(2),
-      y: +c.y.toFixed(2),
-      z: +c.z.toFixed(2),
-      radius: +c.radius.toFixed(2),
-      height: +c.height.toFixed(2),
-      kind: c.kind,
-    }));
+    return out.map(summarizeCollider);
   },
-  roadPoints: () =>
-    roads.splines.map((s) => ({
+  collidersSwept: (x0, z0, x1, z1, radius) => {
+    const out: Collider[] = [];
+    carColliders.querySwept!(x0, z0, x1, z1, radius, out);
+    return out.map(summarizeCollider);
+  },
+  collidersBy: (filter) => {
+    const out: ColliderSummary[] = [];
+    const limit = Number.isFinite(filter.limit) ? Math.max(1, filter.limit as number) : 64;
+    const near = filter.near;
+    const match = (c: Collider): boolean => {
+      if (filter.kind !== undefined && c.kind !== filter.kind) return false;
+      if (filter.tag !== undefined && (c.tag ?? c.kind) !== filter.tag) return false;
+      if (filter.shape !== undefined && (c.shape ?? 'circle') !== filter.shape) return false;
+      if (filter.idPrefix !== undefined && !(c.id ?? '').startsWith(filter.idPrefix)) {
+        return false;
+      }
+      if (near) {
+        if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) return false;
+        const dx = c.x - near[0];
+        const dz = c.z - near[1];
+        if (dx * dx + dz * dz > near[2] * near[2]) return false;
+      }
+      return true;
+    };
+    if (filter.world === 'endless') {
+      const list = endless.colliderList(qaColliderScratch);
+      for (let i = 0; i < list.length && out.length < limit; i++) {
+        if (match(list[i])) out.push(summarizeCollider(list[i]));
+      }
+      return out;
+    }
+    const list = props.colliderList();
+    for (let i = 0; i < list.length && out.length < limit; i++) {
+      if (match(list[i])) out.push(summarizeCollider(list[i]));
+    }
+    return out;
+  },
+  simPause: (paused) => {
+    simPaused = !!paused;
+    return simPaused;
+  },
+  simStep: (dt, controls) => {
+    if (mode !== 'playing') return;
+    qaControls.steer = controls?.steer ?? 0;
+    qaControls.throttle = controls?.throttle ?? 0;
+    qaControls.brake = controls?.brake ?? 0;
+    qaControls.handbrake = controls?.handbrake ?? false;
+    qaControls.boost = controls?.boost ?? false;
+    qaControls.horn = controls?.horn ?? false;
+    stepWorldAndCar(dt, qaControls, true);
+  },
+  debugSetMotion: (vx, vz) => {
+    car.debugSetMotion(vx, vz);
+  },
+  carPhysics: () => ({
+    ...car.getPhysicsStats(),
+    footprint: car.getBodyFootprint(),
+  }),
+  bodyFootprint: () => car.getBodyFootprint(),
+  cameraClearance: () => chase.cameraClearance(),
+  impactLog: () => impactLog.map((e) => ({ ...e })),
+  clearImpactLog: () => {
+    impactLog.length = 0;
+  },
+  stageMover: (spec) => {
+    if (!spec) {
+      qaMover = null;
+      qaMoverYawRate = 0;
+      return null;
+    }
+    const halfLength = spec.halfLength ?? 2.2;
+    const halfWidth = spec.halfWidth ?? 1.0;
+    const baseY = Number.isFinite(spec.y)
+      ? (spec.y as number)
+      : world.heightAt(spec.x, spec.z);
+    qaMover = {
+      id: 'qa-mover',
+      x: spec.x,
+      y: baseY,
+      z: spec.z,
+      radius: spec.radius ?? Math.hypot(halfLength, halfWidth),
+      height: spec.height ?? 1.45,
+      kind: spec.kind ?? 'traffic',
+      halfLength,
+      halfWidth,
+      yaw: spec.yaw ?? 0,
+      vx: spec.vx ?? 0,
+      vz: spec.vz ?? 0,
+      prevX: spec.x,
+      prevZ: spec.z,
+      prevYaw: spec.yaw ?? 0,
+      mass: 1280,
+    };
+    qaMoverYawRate = spec.yawRate ?? 0;
+    return window.__HD__?.moverState() ?? null;
+  },
+  moverState: () => {
+    const m = qaMover;
+    if (!m) return null;
+    return {
+      x: m.x,
+      z: m.z,
+      yaw: m.yaw ?? 0,
+      vx: m.vx ?? 0,
+      vz: m.vz ?? 0,
+      prevX: m.prevX ?? m.x,
+      prevZ: m.prevZ ?? m.z,
+      prevYaw: m.prevYaw ?? m.yaw ?? 0,
+      halfLength: m.halfLength ?? 2.2,
+      halfWidth: m.halfWidth ?? 1.0,
+      radius: m.radius,
+      height: m.height,
+    };
+  },
+  boundaryInfo: () => props.getBoundaryInfo(),
+  roadPoints: (stride = 40) => {
+    const step = Math.max(1, Math.floor(stride));
+    return roads.splines.map((s) => ({
       id: s.id,
       width: s.width,
       points: s.samples
-        .filter((_, i) => i % 40 === 0)
+        .filter((_, i) => i % step === 0)
         .map((p) => [+p.point.x.toFixed(1), +p.point.z.toFixed(1)]),
-    })),
+    }));
+  },
   roadwayBlockers: () => props.countRoadwayBlockers(),
 };
 

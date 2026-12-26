@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { CameraMode, Collider, ColliderWorld, WorldSampler } from '../core/types';
+import { sweepCircleCollider } from '../shared/collision';
+import type { SweepHit } from '../shared/collision';
 import type { Car } from '../vehicle/car';
 
 /* ------------------------------------------------------------------ */
@@ -192,6 +194,10 @@ export class ChaseCamera {
   private normal = new THREE.Vector3();
   private eyeWorld = new THREE.Vector3();
   private readonly hits: Collider[] = [];
+  private readonly sweepHits: Collider[] = [];
+  private readonly clearHits: Collider[] = [];
+  private readonly sweepHit: SweepHit = { t: 1, nx: 0, nz: 0, cx: 0, cz: 0 };
+  private boomBlocked = false;
 
   private camYaw = 0;
   private fov = 62;
@@ -225,7 +231,8 @@ export class ChaseCamera {
     private camera: THREE.PerspectiveCamera,
     private car: Car,
     private world: WorldSampler,
-    private obstacles?: Pick<ColliderWorld, 'queryNear'>,
+    private obstacles?: Pick<ColliderWorld, 'queryNear'> &
+      Partial<Pick<ColliderWorld, 'querySwept'>>,
   ) {
     this.baseFov = clamp(finite(camera.fov, 62), MIN_BASE_FOV, MAX_BASE_FOV);
     this.fov = this.baseFov;
@@ -752,6 +759,41 @@ export class ChaseCamera {
     );
   }
 
+  /** QA/debug: camera solidity readback for `qa:solid`. */
+  cameraClearance(): {
+    mode: string;
+    clearance: number;
+    penetration: number;
+    terrainGap: number;
+    boomBlocked: boolean;
+  } {
+    const cam = this.camera.position;
+    const radius = CAM_RADIUS;
+    let minGap = Number.POSITIVE_INFINITY;
+    const obstacles = this.obstacles;
+    if (obstacles) {
+      const hits = obstacles.queryNear(cam.x, cam.z, radius + 1.5, this.clearHits);
+      for (let i = 0; i < hits.length; i++) {
+        const c = hits[i];
+        const bottom = c.yMin !== undefined ? c.yMin : c.y;
+        const top = c.yMax !== undefined ? c.yMax : c.y + c.height;
+        if (cam.y + radius <= bottom || cam.y - radius >= top) continue;
+        const gap = colliderGap(c, cam.x, cam.z) - radius;
+        if (gap < minGap) minGap = gap;
+      }
+    }
+    const terrain = this.world.heightAt(cam.x, cam.z);
+    const terrainGap = Number.isFinite(terrain) ? cam.y - terrain : 0;
+    const clearance = Number.isFinite(minGap) ? minGap : 99;
+    return {
+      mode: this.getMode(),
+      clearance: +clearance.toFixed(3),
+      penetration: +Math.max(0, -clearance).toFixed(3),
+      terrainGap: +finite(terrainGap).toFixed(3),
+      boomBlocked: this.boomBlocked,
+    };
+  }
+
   /** True when a solid collider overlaps the camera sphere at (x,y,z). */
   private sphereBlocked(x: number, y: number, z: number, radius: number): boolean {
     const obstacles = this.obstacles;
@@ -772,24 +814,65 @@ export class ChaseCamera {
    * prop (building, tree, rock, pole, guardrail, traffic) blocks the line.
    */
   private avoidObstacles(fromX: number, fromY: number, fromZ: number, to: THREE.Vector3): void {
-    if (!this.obstacles) return;
+    this.boomBlocked = false;
+    const obstacles = this.obstacles;
+    if (!obstacles) return;
     const dx = to.x - fromX;
     const dy = to.y - fromY;
     const dz = to.z - fromZ;
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (dist < CAM_BOOM_MIN + 0.05) return;
-    let lastClear = CAM_BOOM_MIN;
+    const radius = CAM_RADIUS + 0.05;
+    const hits = obstacles.querySwept
+      ? obstacles.querySwept(fromX, fromZ, to.x, to.z, radius, this.sweepHits)
+      : obstacles.queryNear(
+          (fromX + to.x) * 0.5,
+          (fromZ + to.z) * 0.5,
+          dist * 0.5 + radius,
+          this.sweepHits,
+        );
+    const hit = this.sweepHit;
+    let bestT = 1;
     let blocked = false;
-    for (let d = CAM_BOOM_MIN; d <= dist; d += CAM_BOOM_STEP) {
-      const t = d / dist;
-      if (this.sphereBlocked(fromX + dx * t, fromY + dy * t, fromZ + dz * t, CAM_RADIUS)) {
-        blocked = true;
-        break;
+    for (let i = 0; i < hits.length; i++) {
+      const c = hits[i];
+      const bottom = c.yMin !== undefined ? c.yMin : c.y;
+      const top = c.yMax !== undefined ? c.yMax : c.y + c.height;
+      /* Vertical overlap window along the boom. */
+      let vLo = 0;
+      let vHi = 1;
+      const lo = bottom - CAM_RADIUS - fromY;
+      const hi = top + CAM_RADIUS - fromY;
+      if (Math.abs(dy) < 1e-6) {
+        if (lo >= 0 || hi <= 0) continue;
+      } else if (dy > 0) {
+        if (lo / dy > vLo) vLo = lo / dy;
+        if (hi / dy < vHi) vHi = hi / dy;
+      } else {
+        if (hi / dy > vLo) vLo = hi / dy;
+        if (lo / dy < vHi) vHi = lo / dy;
       }
-      lastClear = d;
+      if (vLo < 0) vLo = 0;
+      if (vHi > 1) vHi = 1;
+      if (vLo >= vHi) continue;
+      let t = Infinity;
+      if (sweepCircleCollider(fromX, fromZ, dx, dz, radius, c, hit)) {
+        if (hit.t >= vLo && hit.t <= vHi) t = hit.t;
+        else if (hit.t < vLo) {
+          /* Already horizontally overlapping when the boom climbs into the
+             collider's vertical span (e.g. an overhead billboard panel). */
+          const x = fromX + dx * vLo;
+          const z = fromZ + dz * vLo;
+          if (colliderGap(c, x, z) < radius) t = vLo;
+        }
+      }
+      if (t >= bestT || !Number.isFinite(t)) continue;
+      bestT = t;
+      blocked = true;
     }
     if (!blocked) return;
-    const t = Math.min(1, lastClear / dist);
+    this.boomBlocked = true;
+    const t = Math.max(CAM_BOOM_MIN / dist, bestT - 0.05 / dist);
     to.x = fromX + dx * t;
     to.y = fromY + dy * t;
     to.z = fromZ + dz * t;
@@ -826,8 +909,8 @@ export class ChaseCamera {
   ): void {
     const dx = to.x - fromX;
     const dz = to.z - fromZ;
-    for (let i = 1; i <= 4; i++) {
-      const t = i * 0.25;
+    for (let i = 1; i <= 8; i++) {
+      const t = i * 0.125;
       const x = fromX + dx * t;
       const z = fromZ + dz * t;
       const h = this.world.heightAt(x, z);
