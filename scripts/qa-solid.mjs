@@ -1625,17 +1625,34 @@ const J1 = await page.evaluate((bld) => {
     }
   }
   const roads = hd.roadPoints(1);
-  const driveRoad = (roadId, frac, seconds) => {
+  const driveRoad = (roadId, frac, seconds, lat = 0) => {
     const road = roads.find((r) => r.id === roadId);
     if (!road) return { error: 'no road ' + roadId };
     const pts = road.points;
     const n = pts.length;
+    // Right vector (t.z, -t.x) matches roads.ts RibbonPoint / lateral sign:
+    // positive `lat` is right of the direction of travel.
+    const roadRight = (i) => {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(n - 1, i + 1)];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const len = Math.hypot(dx, dz) || 1;
+      return [dz / len, -dx / len];
+    };
+    const roadOffset = (i, lateral) => {
+      if (lateral === 0) return pts[i];
+      const r = roadRight(i);
+      return [pts[i][0] + r[0] * lateral, pts[i][1] + r[1] * lateral];
+    };
     let idx = Math.round(frac * (n - 3));
     const la0 = Math.min(n - 1, idx + 8);
-    const yaw0 = Math.atan2(pts[la0][0] - pts[idx][0], pts[la0][1] - pts[idx][1]);
+    const start = roadOffset(idx, lat);
+    const ahead0 = roadOffset(la0, lat);
+    const yaw0 = Math.atan2(ahead0[0] - start[0], ahead0[1] - start[1]);
     hd.setInvuln(999);
     hd.setHp(100);
-    hd.teleport(pts[idx][0], pts[idx][1], yaw0);
+    hd.teleport(start[0], start[1], yaw0);
     hd.clearImpactLog();
     const dt = 1 / 60;
     const steps = Math.round(seconds / dt);
@@ -1664,7 +1681,8 @@ const J1 = await page.evaluate((bld) => {
       }
       idx = bi;
       const la = Math.min(n - 1, idx + 8);
-      const des = Math.atan2(pts[la][0] - p.x, pts[la][1] - p.z);
+      const ahead = roadOffset(la, lat);
+      const des = Math.atan2(ahead[0] - p.x, ahead[1] - p.z);
       const err = Q.wrap(des - p.yaw);
       const steer = Math.max(-1, Math.min(1, err * 2.4));
       const sp = hd.snapshot().speedKph;
@@ -1688,6 +1706,7 @@ const J1 = await page.evaluate((bld) => {
     }
     return {
       road: roadId,
+      lat,
       maxPen,
       minClear,
       minTerrain: +minTerrain.toFixed(3),
@@ -1706,7 +1725,7 @@ const J1 = await page.evaluate((bld) => {
     town2: driveRoad('town', 0.6, 2.4),
     mountain: driveRoad('mountain', 0.3, 2.4),
     valley: driveRoad('valley', 0.35, 2.4),
-    highway: driveRoad('highway', 0.3, 2.4),
+    highway: driveRoad('highway', 0.3, 2.4, 4.75),
   };
   return { behind, drives };
 }, B.buildingFace ? { ap: B.buildingFace.ap } : null);
