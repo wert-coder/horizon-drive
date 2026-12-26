@@ -9,15 +9,16 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-26
 
-Planned milestones (see `docs/RELEASES.md`): **v0.6.0** closes W12–W18
-(single-player foundation), **v0.7.0** closes W19 + W19b (Horizon Ring
-circuit / Time Trial, garage live preview, rendering & performance pass),
-**v0.8.0** closes W20–W23 (live multiplayer, gated on Durable Objects
-eligibility).
+Single-player foundation release: four-vehicle roster and garage, damage 2.0
+with wear and Game Over, driver-eye POV, lane discipline, solid collisions and
+visible borders, profile-driven roads/junctions/median barriers, budgeted
+endless streaming, plane-crossing sprint gates and a profile-driven minimap.
+No circuit or multiplayer dependency (v0.7.0 adds Horizon Ring + garage live
+preview/perf; v0.8.0 adds live multiplayer).
 
-### Added — W12–W17 (single-player foundation)
+### Added
 
 - **Shared pure contracts** (`src/shared/*`): vehicle roster specs and speed
   caps, damage rules, road profiles, lane state machine, collision shapes,
@@ -30,12 +31,16 @@ eligibility).
 - **Damage 2.0, wear and Game Over**: impact damage by closing speed,
   direction, mass and collider kind; staged mechanical/visual/audio
   degradation; critical leak and damaged-only wear; wrecked lockout and Game
-  Over overlay (Restart/Title, `R` never repairs); HP save/continue rules;
-  `qa:damage` (36 checks).
+  Over overlay (Restart/Title, `R` never repairs in Game Over); HP save/continue
+  rules; W18b lowers `DAMAGE_RULES.k` 0.48 → 0.29 (~40% less HP per hit) and
+  makes pause/Game Over restart resume the active mode (free roam, endless,
+  sprint); `qa:damage` (43 checks).
 - **Driver-eye POV**: fourth camera mode (`CHASE/FAR/HOOD/DRIVER`) with
   vehicle interiors, animated steering wheel, per-vehicle eye anchors,
   reduced shake/FOV/wind, camera settings and mobile camera button;
-  `qa:pov` (106 checks).
+  W18c rebuilds every cockpit left-hand-drive with a clear windshield, slim
+  pillars/header/mirror, compact hooded gauges, a centre screen and a slim
+  3-spoke wheel; `qa:pov` (106 checks).
 - **Lane discipline**: shared lane state machine with blind-spot checks,
   safe lane changes and recovery; allocation-free 2D SAT for traffic contact;
   static fleet on profile lane centres with off-polygon obstacle validation;
@@ -47,30 +52,73 @@ eligibility).
   capsule guardrails; visible ±1908 m boundary barrier ring; swept/adaptive
   two-circle player solver; NPC/deer solidity; camera boom clearance;
   `qa:solid` (79 checks).
-
-### Changed — W18 (in progress, ships in v0.6.0)
-
-- **Road profile & junction topology source of truth**
-  (`src/shared/road-profile.ts`): highway 3+3 lanes with median, two-lane
-  double-yellow roads, town curbs, per-profile shoulder/barrier/paint data;
-  explicit `JunctionTopology` openings, exact connector trims, aprons and end
-  caps; multi-spline surface resolver with profile-driven terrain/shoulder
-  classification.
+- **Road profiles & junction topology** (`src/shared/road-profile.ts`):
+  single `RoadProfile` source for lanes, widths, paint, shoulders, curbs,
+  barriers, median and bridges; highway 3+3 lanes (3.167 m) with a raised
+  median barrier, two-lane 1+1 roads with double-yellow centre, town curbs;
+  explicit junction openings, exact connector trims, aprons and end caps;
+  multi-spline surface resolver with profile-driven classification.
 - **Median barriers & guardrails**: raised highway median barrier (visual +
-  solid `median` capsule colliders, minimap source); guardrails and posts
-  generated from profile offsets and topology openings with terminal posts.
-- **Endless streaming**: budgeted phased chunk prefetch queue, seam-continuous
-  normals, dirty-tile double-buffered rebuilds, incremental skirt, occupancy-
-  checked traffic recycle, deterministic centerline resume, streaming
-  telemetry. *(landing under W18)*
-- **Sprint gates**: route metadata separated from visuals, exact interpolated
-  gate poses, signed plane-crossing capture with lateral corridor and sector
-  order. *(landing under W18)*
-- **Minimap**: profile-driven road width/lanes/median/shoulders, junction
-  masks, topology-revision cache invalidation. *(landing under W18)*
-- **QA**: `roadsDebug` hook + exact centerline poses; `qa:roads` covering
-  junctions, surface heights, openings, streaming budgets, sprint gates and
-  minimap. *(landing under W18)*
+  solid `median` capsule colliders); guardrails, posts and curb drops generated
+  from profile offsets and topology openings with terminal posts.
+- **Endless streaming**: budgeted phased chunk prefetch queue (2.5 ms/frame
+  slice), seam-continuous normals, double-buffered outer-tile rebuilds,
+  incremental 32-sector horizon skirt, occupancy-checked traffic recycle,
+  deterministic centreline resume, streaming telemetry.
+- **Sprint gates**: route metadata separated from visuals, exact-arc
+  interpolated gate poses, signed plane-crossing capture with lateral corridor
+  and sector order; additive snapshot metadata + `getCourse()`.
+- **Minimap**: profile-driven road/lane/median/shoulder/curb drawing, junction
+  masks, trimmed connectors, topology-revision cache invalidation and endless
+  ribbon from the highway profile.
+- **QA**: `roadsDebug` hook + exact centerline poses; `qa:roads` (97 checks)
+  covering junctions, surface heights, openings, streaming budgets, sprint
+  gates and minimap; rewritten `qa:sprint`; `qa:damage` 43 checks
+  (retuned brackets + mode-aware Game Over/restart), `qa:endless` 19 checks
+  (pause restart resumes endless), `qa:pov` pins updated for the LHD eyes.
+
+### Changed
+
+- Highway is now a marked 3+3-lane road split by a raised median barrier;
+  two-lane roads are 1+1 with a double-yellow centre; road paint, lane
+  centres, guardrails, curbs, minimap, sprint corridor and handling/crash QA
+  spawns follow the shared profile tables.
+- Endless outer terrain tiles rebuild into spare buffers and swap atomically;
+  the horizon skirt rebuilds in bounded sectors instead of one mesh, and
+  traffic recycle checks span occupancy before placement.
+- **Damage pace (W18b)**: `DAMAGE_RULES.k` 0.48 → 0.29 (~40% less HP per hit,
+  ~1.7× effective HP); QA brackets now 15 km/h 1.5–3 HP (2.47), 50 km/h
+  barrier 10–16 HP (15.01), 100 km/h barrier 35–48 HP (42.46). Critical leak,
+  damaged-only wear, stages and save/continue rules unchanged.
+- **Mode-aware restart & respawn (W18b)**: `R` in Horizon Sprint restarts the
+  sprint, `R` in Endless/Free Roam repositions in-lane without repairing, and
+  `R` never escapes Game Over; pause restart and Game Over RESTART resume the
+  active run mode (Free Roam, Endless Highway, Horizon Sprint) with mode-aware
+  labels, `GameOverSummary.runMode` and snapshot `playMode`; `startSprint`
+  resets run stats.
+- **LHD cockpit redesign (W18c)**: every vehicle's driver eye and steering
+  wheel moved to the left-hand-drive side with a tucked header/visors/mirror,
+  slim A/B pillars, compact hooded gauge cluster, centre screen at x=0, dark
+  cabin materials and a slim 3-spoke wheel; nested exterior accessories under
+  `Body` empties hide in driver view; all four GLBs and `car.glb` rebuilt.
+- **Title, settings & HUD UX polish (W18d)**: boot footer `V0.6 · OPEN
+  HORIZON`; settings compact at ≤ 780 px height so all four sections fit
+  1280×720, scrollable settings get a bottom fade cue plus `hd-scrollable`/
+  `hd-scroll-end` state; the short-landscape pause menu fits all seven
+  actions and the touch legend at 844×390; the touch chassis/integrity chip
+  stays single-line (`INTEGRITY 100 / 100 HP`).
+
+### Fixed
+
+- Junction connector trims now land on exact host crossings with ≥ 3 m
+  measured overlap; connector aprons conform to the host surface field
+  (≤ 1 mm poke-through, ≥ 4 mm designed clearance, ≥ 2 mm z-fight gap) and the
+  pavement resolver only reports points covered by drawn triangles.
+- Guardrails and roadside props stay clear of junction mouth rectangles; town
+  curb drops follow topology openings.
+- Settings rows no longer clip below the fold at 1280×720 or on short
+  landscape phones without a cue; the landscape-phone pause menu no longer
+  cuts off SAVE & QUIT TO TITLE; touch HUD damage values no longer wrap.
 
 ## [0.5.5] - 2026-12-21
 
@@ -203,5 +251,6 @@ eligibility).
   network, driving physics, traffic, wildlife, HUD/minimap, Horizon Sprint
   and QA harness.
 
-[Unreleased]: compare against the latest release tag (`v0.5.5`).
+[Unreleased]: compare against the latest release tag (`v0.6.0`).
+[0.6.0]: git tag `v0.6.0`.
 [0.5.5]: git tag `v0.5.5`.

@@ -1,7 +1,7 @@
 {
   "name": "horizon-drive",
   "private": true,
-  "version": "0.5.5",
+  "version": "0.6.0",
   "type": "module",
   "description": "Horizon Drive — an open-world 3D driving game that runs in the browser.",
   "scripts": {

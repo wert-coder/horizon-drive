@@ -1,13 +1,15 @@
 # State — resume here
 
-**Phase:** Wave 11 "real touch controls & direction-aware crashes" v0.5.5
-(hit-testable touch layer, calmer 40-car endless fleet, side/rear/front/
-head-on momentum exchange, staged NPC QA scenarios), deployed to Cloudflare
-Workers. Live site: https://horizon-drive.wert-coder.workers.dev — QA green
-locally and against production. Release `v0.5.5` (`836bf4b`); live game
-bundle `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker
-version `676f43ef-69b7-4139-a9ac-388bec650b8a`. Previous release `v0.5.4`
-(`955c926`), live bundle `assets/index-CrN-GfFp.js` +
+**Phase:** v0.6.0 release-prep on `feat/v0.6-foundation` — W12–W18
+complete (single-player foundation). `main` remains at v0.5.5 (`47df423`)
+until release approval, merge, tag `v0.6.0`, deploy and live verification.
+Last live release: v0.5.5 (`836bf4b`), site
+https://horizon-drive.wert-coder.workers.dev — QA green locally and against
+production, live game bundle `assets/index-BvL1GYGt.js` +
+`assets/index-C4xuPU-M.css`, Worker version
+`676f43ef-69b7-4139-a9ac-388bec650b8a`. Release-prep local build bundle
+`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`. Previous release
+`v0.5.4` (`955c926`), live bundle `assets/index-CrN-GfFp.js` +
 `assets/index-CXd47ovG.css`, Worker version
 `70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
 **Last updated:** 2026-12-26.
@@ -108,24 +110,79 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage`
   36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass,
   `qa:preview` 21/21, `qa:pov` 106/106.
-- **W18 in progress** on `feat/v0.6-foundation` (ships **v0.6.0**; no circuit
-  or multiplayer dependency):
-  - Landed: `874913f` shared road profiles + junction topology + exact
-    connector trims/aprons + surface resolver + median barrier visual/solid
-    colliders + profile-driven guardrails/openings/census; `87d37f8`
-    `__HD__.roadsDebug()` hook + exact-arc `centerlinePose`; `e11681e`
-    `qa-solid` highway camera drive in a legal lane (79/79 pass, was 78/1).
-  - Remaining W18: budgeted endless streaming (phased chunk queue, seam
-    normals, dirty tiles double-buffer, incremental skirt, recycle
-    occupancy, deterministic anchor resume + telemetry), sprint route
-    metadata/plane-crossing gates, profile-driven minimap with revision
-    cache, `qa:roads`, full local/live QA matrix + docs/release prep.
-- **W19b** (garage live 3D preview on every vehicle/paint change + rendering/
-  performance pass) and **W19** (Horizon Ring circuit + solo Time Trial)
-  now ship together as **v0.7.0**, after v0.6.0. Plan:
-  `docs/plans/multiplayer-v2.md` §5.4/§11.5, `docs/TASKS.md`.
-- Next: finish W18 → release **v0.6.0** after approval → W19 + W19b
-  (**v0.7.0**) → confirm DO eligibility → W20–W23 (**v0.8.0**).
+- **W18 done** on `feat/v0.6-foundation` (`docs/handoffs/W18.md`; commits
+  `874913f`, `87d37f8`, `e11681e`, `78b395b`, `c693d0b`, `78330cd`,
+  `284e284`, `3ce8b1c`, `76ce857`):
+  - `src/shared/road-profile.ts` `RoadProfile` source of truth (+
+    `JunctionTopology` openings, `profileFor`, lane/barrier helpers);
+    highway 3+3 lanes (3.167 m) with raised median barrier, two-lane 1+1
+    double-yellow roads, town curbs, connector profiles;
+  - `src/world/roads.ts`: profile-driven lanes/paint/shoulders/curbs/
+    guardrails/median runs, props/collider mouth exclusion, exact trim
+    crossings (`JUNCTION_TRIM_INSET 0.02`, overlap 3.020–3.025 m), subdivided
+    connector aprons (52 m fine zone, 0.8 m columns, 6 lateral strips)
+    clamped to the host surface field (`JUNCTION_APRON_REACH 9`, clearance
+    5 mm, hidden underlay ≤ 0.15 m), strict triangle-only pavement resolver,
+    exact-arc `centerlinePose`/`centerlinePoseById`; `__HD__.roadsDebug`
+    object (`splines`, `topology`, `medianRuns`, `surfaces`, `nearby`,
+    `nearest`, `poseAtArc`, `openingMargin`, `nearJunction`, `revision`);
+  - `src/game/endless.ts`: budgeted phased chunk queue (2.5 ms slice),
+    welded seam normals, 25 outer tiles + 2 spare double buffers with atomic
+    swap (tile rebuild ≤ 10 ms gate), 32-sector incremental horizon skirt
+    (900–6,200 m), occupancy-checked recycle, deterministic centreline
+    resume, streaming telemetry in `getState()`;
+  - `src/game/sprint.ts`: route metadata (`SprintCourse`/
+    `SprintRouteMetadata`, `SPRINT_COURSE_ID 'highway-sprint'`, exact gates
+    +260 m then 9 × 833.16 m, finish 7758.47 m, corridor [0, 10]),
+    exact-arc interpolated gate poses, signed plane-crossing capture (next
+    gate only, corridor + asphalt), additive `SprintSnapshotState` +
+    `getCourse()`, pylons at 13.1 m;
+  - `src/ui/hud.ts` + `src/main.ts`: profile-driven minimap raster with
+    junction masks, median runs, trimmed connectors, revision-keyed cache
+    (`MapDebug.revision/builds/cacheHits/cacheKey/roadCount/profileKinds/
+    junctionCount`) and endless ribbon from `profileFor('highway', 20)`;
+  - `scripts/qa-roads.mjs` (`qa:roads`, 97 checks), rewritten
+    `qa-sprint.mjs`, `qa-solid` lane update, `qa-handling`/`qa-aaa` highway
+    lane spawns; full local matrix green (details `docs/QA.md`).
+- **W18b done** on `feat/v0.6-foundation` (`45ee50a`,
+  `docs/handoffs/W18b.md`): `DAMAGE_RULES.k` 0.48 → 0.29 (brackets 15 km/h
+  1.5–3 / 50 km/h 10–16 / 100 km/h 35–48 HP), mode-aware restart/respawn
+  (`activeRunMode()`/`restartGame()`, `GameOverSummary.runMode`, snapshot
+  `playMode`, mode-aware pause/Game Over labels, `R` restarts sprint,
+  `startSprint` resets run stats); `qa:damage` 43 checks, `qa:endless` 19,
+  `qa:sprint` updated.
+- **W18c done** on `feat/v0.6-foundation` (`48d1f92`,
+  `docs/handoffs/W18b.md`): LHD cockpit redesign across all four cars
+  (`build_interior` rebuilt with tucked header/visors/mirror, slim A/B
+  pillars, compact hooded gauge cluster + centre screen, slim 3-spoke wheel,
+  dark cabin materials; `driverEye` hatch `[0.35,1.11,0.0]` / gt
+  `[0.36,1.065,-0.02]` / muscle `[0.37,1.075,-0.02]` / trail
+  `[0.40,1.55,0.08]`; recursive `exteriorMeshes` hides nested exterior
+  accessories in driver view); GLBs rebuilt; `qa:pov` 106/106.
+- **W18d done** on `feat/v0.6-foundation` (`ef2df64`,
+  `docs/handoffs/W18b.md`): title/settings/HUD UX polish — boot footer
+  `V0.6 · OPEN HORIZON`; settings fit 1280×720 and scrollable settings get a
+  bottom fade + `hd-scrollable`/`hd-scroll-end` state (`syncSettingsScroll`);
+  short-landscape pause menu fits all 7 actions + touch legend at 844×390;
+  touch chassis/integrity chip nowrap (134 px); reviewed at 1440×900 /
+  1280×720 / 390×844 / 844×390; `qa:mobile` 20/20, `qa:garage` 10/10,
+  `qa:visual` pass.
+- **W18e done** on `feat/v0.6-foundation` (`f78c43f`,
+  `docs/handoffs/W18b.md`): `qa:lanes` natural-soak lane-change sweep now
+  validates backward traffic on the own-side frame (`dir * lateral` vs
+  own-side lane offsets, catching signed-centre mismatch); rerun 27/27.
+- **Release prep v0.6.0** pending approval on `feat/v0.6-foundation`
+  (`package.json` 0.6.0; release build `assets/index-B8rQEWnG.js` +
+  `assets/index-CMdAqdHp.css`; full serial matrix green with 0 console
+  issues): merge into `main`, annotated tag `v0.6.0`, `npm run deploy`, live
+  QA matrix.
+- **v0.7.0** = **W19** (Horizon Ring circuit + solo Time Trial) +
+  **W19b** (garage live 3D preview on every vehicle/paint change + rendering/
+  performance pass). Plan: `docs/plans/multiplayer-v2.md` §5.4/§11.5,
+  `docs/TASKS.md`. **v0.8.0** = W20–W23 multiplayer (confirm Durable Object
+  eligibility before W20).
+- Next: get approval for v0.6.0 landing → merge/tag/deploy/live QA →
+  W19 + W19b (**v0.7.0**) → confirm DO eligibility → W20–W23 (**v0.8.0**).
 
 ## How to resume in a fresh session
 
@@ -147,29 +204,35 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   GLB is missing. Same GLB powers the traffic cars with distinct paints.
 - Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
   paint/glass tuned for the game's tone mapping.
-- World: 4 km² terrain with carved road beds, 10 splines — six-lane highway
-  (20 m), mountain pass with double yellow (12 m), town loop with curbs
-  (11 m), new valley forest loop (11 m) + connectors — procedural
-  asphalt/lane textures, 3.4k trees, shrubs, rocks, 40–72 building town with
+- World: 4 km² terrain with carved road beds, 10 splines — 3+3-lane highway
+  (20 m) with raised median barrier and profile-driven guardrails, mountain
+  pass with double yellow (12 m), town loop with curbs (11 m), valley forest
+  loop (11 m) + 1+1 connectors — procedural
+  asphalt/lane textures driven by shared `RoadProfile` tables (3.167 m
+  highway lanes, 1+1 double-yellow two-lane roads, town curbs), 3.4k trees, shrubs, rocks, 40–72 building town with
   landmark set, valley ranger cabin + fire lookout, guardrails, power lines,
   sign gantries, billboards, wind turbines, radio mast, night lights, clouds,
   day/night cycle, stars, bloom. Nature is chunk-instanced (trees/rocks 900 m,
   grass/flowers 1200 m) so far chunks leave the main pass.
 - **Endless Highway** (`src/game/endless.ts`): deterministic
-  curvature-integrated centreline at 3 m steps, 6 lanes / 20 m asphalt, 240 m
-  road-space chunk pool (10 slots, 1.4 km ahead / 240 m behind), 25 outer
-  terrain tiles (800 m, 2-tile radius), horizon skirt to 6.2 km, continuous
-  guardrails with dense circle colliders, 40-car two-way fleet (20 + 20 over
+  curvature-integrated centreline at 3 m steps, 6 lanes / 20 m asphalt with
+  median, 240 m road-space chunk pool (10 slots, 1.4 km ahead / 240 m behind,
+  phased builds under a 2.5 ms/frame slice budget), 25 outer
+  terrain tiles (800 m, 2-tile radius, 2 spare double buffers for atomic
+  rebuilds), horizon skirt to 6.2 km (900–6,200 m, 16 sectors × 2 buffers,
+  ≤ 4 sectors/frame), continuous
+  guardrails with 1,280 capsule colliders, 40-car two-way fleet (20 + 20 over
   720 m behind / 980 m ahead, ~35 visible), and a local north-up HUD minimap
   ribbon. The
   road is infinite up to a 10,000 km save clamp; saves store `s`, lateral and
   a welded centreline anchor so Continue resumes the identical road. Static
   world (terrain/roads/props/wildlife/traffic/sprint gates) is hidden and its
-  colliders skipped while endless is active. Streamed outer tiles now rebuild
-  whenever a 240 m strip chunk is added or removed (`stripVersion` →
-  `rebuildQueue`, 2 tiles/frame), weld edge normals from the shared surface
-  function, and the horizon skirt follows the corridor ground, so the outer
-  terrain stays seamless across chunk boundaries.
+  colliders skipped while endless is active. Streamed outer tiles rebuild
+  into spare buffers whenever a 240 m strip chunk is added or removed
+  (`stripVersion` → rebuild queue, atomic swap, no half-rebuilt visible tile),
+  weld edge normals from the shared surface
+  function, and the horizon skirt follows the corridor ground in incremental
+  sectors, so the outer terrain stays seamless across chunk boundaries.
 - **Elevated viaducts**: deterministic periodic bridges every 1600 m (phase
   760 m): 210 m ramps, 260 m deck, 13 m above grade, 1.75 m concrete box
   girder with fascia + underside, twin-column piers every 34 m, deck lamps
@@ -187,11 +250,15 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   car (no bounce) with damage, camera shake, HUD crash banner, audio crash,
   smoke/dust, skid marks. **Damage 2.0 (W14)**: HP/stages (healthy ≥100%,
   light ≥75%, moderate ≥50%, heavy ≥25%, critical >0, wrecked 0) per vehicle
-  spec; `ΔHP = 0.48·v^1.5·massFactor·dirFactor·kindFactor·damageTaken` with a
+  spec; `ΔHP = 0.29·v^1.5·massFactor·dirFactor·kindFactor·damageTaken` (lowered
+  from 0.48 in W18b; 15 km/h ≈ 2.5 HP, 50 ≈ 15 HP, 100 ≈ 42.5 HP) with a
   3 m/s cosmetic floor; stage power/top-speed/brake/steer-pull effects;
   critical leak 0.75–1.5 HP/s while moving; damaged-only wear (redline/boost
-  0.4 HP/s, offroad 0.3 HP/s, cap 0.6); wreck locks controls; R repositions
-  without repairing and never escapes Game Over. Handling pass v0.5.3: proportional steering
+  0.4 HP/s, offroad 0.3 HP/s, cap 0.6); wreck locks controls; `R` in
+  Horizon Sprint restarts the sprint, `R` in Endless/Free Roam repositions
+  in-lane without repairing, and `R` never escapes Game Over; pause restart
+  and Game Over RESTART resume the active mode (Free Roam / Endless /
+  Sprint) with mode-aware labels. Handling pass v0.5.3: proportional steering
   authority (yaw limit scales with wheel angle so taps make tidy corrections
   and full lock reaches the grip limit), 25 m/s² lateral grip (+5 m/s²
   downforce to 30 at 70 m/s, 2.6–3.1 g), 20/s lateral bleed, 24/s yaw
@@ -234,12 +301,17 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   asserts zero active views while driving, checks every control with
   `elementFromPoint`, and drives GAS/LEFT/DRIFT/HORN/pause/resume with real
   hit-tested mouse input instead of synthetic `dispatchEvent`.
-- **Minimap (v0.5.4)**: static map draws a 160×160 hillshaded biome/relief
-  raster (terrain only) under the road network, a scale bar that snaps to a
-  nice metre value and derives the exact pixel width, and a clamped crop with
-  a focused player arrow; the endless ribbon adds terrain relief, decluttered
-  traffic dots (x,z,dir triples, two warm tints) and a local north-up view.
-  `__HD__.mapDebug()` reports scale/focus/relief state.
+- **Minimap (v0.5.4, v0.6.0)**: static map draws a 160×160 hillshaded
+  biome/relief raster (terrain only) under the road network rasterised from
+  the shared `RoadProfile`/topology tables (lanes, dividers, centre paint,
+  median runs, shoulders, curbs, junction mouth masks, trimmed connectors),
+  a scale bar that snaps to a nice metre value and derives the exact pixel
+  width, and a clamped crop with a focused player arrow; the cached map is
+  keyed on topology revision + junction/spline profile signatures; the
+  endless ribbon adds terrain relief built from `profileFor('highway', 20)`,
+  decluttered traffic dots (x,z,dir triples, two warm tints) and a local
+  north-up view. `__HD__.mapDebug()` reports scale/focus/relief plus
+  `revision/builds/cacheHits/cacheKey/roadCount/profileKinds/junctionCount`.
 - Camera: spring-damped chase / far / hood modes with 3-axis velocity
   feed-forward (grade-stable framing), lean, speed+boost FOV kick
   (chase +11°, far +9°, boost +3°), impact-only shake scaled by settings,
@@ -255,7 +327,12 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   follow, no boom collision; shell + glass hidden, `Interior` + `Steer_Wheel`
   shown (wheel `+steerAngle × 3.6` on local `+Y`), fallback procedural
   cockpit if the GLB fails; wind streaks muted and radial blur/vignette
-  ×0.35. Exterior chase/far/hood booms sweep against `carColliders` (0.32 m
+  ×0.35. W18c rebuilt the cabin left-hand-drive with a clear windshield:
+  slim tucked roof header/visors, compact header mirror, slim A/B pillars,
+  compact hooded cluster (rings/needles/caps/glow bars) above a slim 3-spoke
+  wheel with 12 o'clock accent, centre screen at x=0, dark cabin materials;
+  nested exterior accessories hide recursively in driver view. Exterior
+  chase/far/hood booms sweep against `carColliders` (0.32 m
   probe radius, 0.45 m steps from 0.9 m) and pull in before
   walls/trees/rocks/poles; hood pulls back toward the car anchor when
   blocked.
@@ -303,8 +380,12 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   legends / control tips instead of keyboard hints, and narrow portrait
   screens pull the chase camera rig back proportionally so the car sits
   smaller between the thumbs.
-- Horizon Sprint: 10 glowing gates on the highway loop, live timer, next-gate
-  arrow, beacon, finish card, T retry, best time persisted under
+- Horizon Sprint: 10 glowing gates on the highway loop driven by route
+  metadata (`SprintCourse`: start arc 0 / lateral 4.75 m, gates +260 m then
+  9 × 833.16 m, finish 7758.47 m, corridor [0, 10] / gate centres 5.0 ± 5.0 m),
+  exact-arc interpolated gate poses, signed plane-crossing capture (next gate
+  only, forward, inside corridor, on asphalt), live timer, next-gate arrow,
+  beacon, finish card, T retry, best time persisted under
   `horizon-drive.sprint.v1`.
 - HUD: speedometer with RPM/boost/gear, minimap (static raster or endless
    ribbon + traffic dots), clock/surface/FPS, drift score, toasts, crash
@@ -312,17 +393,18 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   integrity HP bar, `ENG`/`OIL`/`TEMP` warning lamps (engine heavy+, temp
   critical+, oil wrecked), stage/HP classes + vignette, directional hit
   popup (`-N HP`).
-- Menus: cinematic title (New Drive, Endless Highway, Horizon Sprint,
-  Settings, plus Continue when a save exists), pause (Resume, Endless
-  Highway, Horizon Sprint, Restart Drive, Settings, Save & Quit; the endless
-  entry hides while already on the highway), settings (quality, FOV, volume,
-  mute, sensitivity, camera shake, day length; W15: camera view selector
-  `CHASE/FAR/HOOD/DRIVER` + first-person shake toggle, both persisted),
-  **Game Over** (W14: cause,
-  vehicle, distance, top speed, run time, drift score, RESTART / TITLE;
-  autosave never writes a wrecked car), focus trap, responsive layout
-  including a compact landscape-phone title that keeps every action above the
-  fold.
+- Menus: cinematic title (New Drive, Continue when a save exists, Endless
+  Highway, Horizon Sprint, Garage, Settings), pause (Resume, Endless
+  Highway, Horizon Sprint, Restart Drive, Garage, Settings, Save & Quit;
+  endless/sprint entries hide when already active; W18b mode-aware restart
+  subtitles), settings (quality, FOV, volume, mute, sensitivity, camera
+  shake, day length; W15: camera view selector `CHASE/FAR/HOOD/DRIVER` +
+  first-person shake toggle, both persisted; W18d `hd-scrollable`/
+  `hd-scroll-end` fade cue, all sections fit 1280×720), **Game Over** (W14:
+  cause, vehicle, distance, top speed, run time, drift score, run mode,
+  RESTART / TITLE; W18b mode-aware restart resumes active run; autosave never
+  writes a wrecked car), focus trap, responsive layout including compact
+  landscape-phone title and pause menu that keep every action above the fold.
 - Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
   pause bus. W14 damage layer: rough running/pitch/gain by stage, boost gain
   scaled by health, misfire pops, critical chime, fire crackle, Game Over
@@ -338,14 +420,15 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (22 checks),
-  `qa:endless` (18 checks), `qa:mobile` (20 checks, incl. real hit-tested
+  `qa:endless` (19 checks), `qa:mobile` (20 checks, incl. real hit-tested
   touch input, closed-menu/active-view assertions, layout overlap / target
   size / speedo clearance / menu hint swaps), `qa:crash` (11 deterministic
   direction-aware contact cases), `qa:handling`
   (9 checks: launch, tap precision, full-lock grip, release settle,
   180 km/h stability, braking, handbrake recovery; pauses static traffic via
   `__HD__.setTrafficEnabled(false)` so probes run on an empty road),
-  `qa:garage` (10 checks), `qa:damage` (36 checks), `qa:pov` (106 checks,
+  `qa:garage` (10 checks), `qa:damage` (43 checks, incl. tuned brackets and
+  mode-aware Game Over/restart), `qa:pov` (106 checks,
   65 screenshots: 4-mode cycle, per-vehicle driver POV/steering/framing,
   speed FX, settings persistence, title/resume, wall/tree boom clearance,
   fallback cockpit, phone portrait + landscape), `qa:lanes` (27 checks:
@@ -355,7 +438,11 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   boundary ring, geometry-matched colliders, body-accurate probes, rail
   gaps, drive-through regressions, 300/400 km/h sweeps, moving collider
   ordering, substep budget, deer cooldown, camera clearance, 120 s static
-  and endless NPC soaks), `qa:preview` (21 checks), `qa:visual` (18 shots)
+  and endless NPC soaks), `qa:roads` (97 checks: profiles/lane centres,
+  highway median + guardrails, 12 junction mouth topology/trim/apron/height
+  checks, endless streaming budgets/queues/stale/seams/viaduct, sprint
+  metadata/plane-crossing gates, minimap profile/cache/junction/endless),
+  `qa:preview` (21 checks), `qa:visual` (18 shots)
   all pass with 0 console issues; screenshots
   refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
 - Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
@@ -429,14 +516,13 @@ integration, QA and commits.
 
 ## Next actions
 
-0. Continue the approved release train on `feat/v0.6-foundation` (process
-   `docs/RELEASES.md`, history `CHANGELOG.md`): finish W18 (roads/junctions/
-   highway/streaming — shared `RoadProfile` + `JunctionTopology`, trims/
-   aprons/surface resolver, median/paint, budgeted streaming, seam normals,
-   skirt, plane-crossing sprint gates, minimap, `qa:roads`) → release prep +
-   full local/live QA + approval → **v0.6.0**; then W19 Horizon Ring +
-   Time Trial and W19b garage live preview + performance pass → **v0.7.0**;
-   confirm Durable Object eligibility before W20 → W20–W23 → **v0.8.0**.
+0. Release **v0.6.0**: get user approval → merge `feat/v0.6-foundation`
+   into `main`, annotated tag `v0.6.0`, push, `npm run deploy`, run the live
+   QA matrix against production and record Worker version/assets in
+   `docs/STATE.md` + `docs/QA.md` (post-release docs commit). Then implement
+   W19 Horizon Ring circuit + Time Trial and W19b garage live preview +
+   performance pass → v0.7.0; confirm Durable Object eligibility before
+   W20 → W20–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -474,7 +560,11 @@ integration, QA and commits.
   rails, piers, billboards, boundary) in static and endless worlds via
   swept queries + `cameraClearance()`.
 - Junction mouths can show a mild asphalt-tone seam where two road styles
-  meet (visual only; no height pokes).
+  meet (visual only; no height pokes — `qa:roads` asserts connector − host
+  ≤ 1 mm, designed ≥ 4 mm clearance and ≥ 2 mm z-fight gap).
+- Timing-sensitive QA (`qa:roads` per-frame streaming slice, `qa:damage`
+  real-time acceleration) must run serially on an idle machine; under heavy
+  parallel host load they can report marginal failures and pass on rerun.
 - Mountain loop grade maxes at 9.0%.
 - High quality starts at native CSS pixels and steps the render scale down to
   0.85 / 0.75 on slower GPUs when a window stays under 48 fps.
@@ -499,6 +589,7 @@ npm run qa:garage # roster, garage, GLB footprints and fallback
 npm run qa:damage # damage 2.0, leak/wear, Game Over, save health rules
 npm run qa:pov    # 4-mode camera, driver POV, steering wheel, settings, clearance, phone
 npm run qa:solid  # solidity, boundary ring, rails, sweeps, moving colliders, soaks, camera
+npm run qa:roads  # profiles, junction trims/aprons, streaming budgets, sprint gates, minimap
 npm run qa:preview # link-preview metadata + share image checks
 npm run qa:visual # hero-state screenshot set
 npm run og        # regenerate public/og.jpg from a local preview

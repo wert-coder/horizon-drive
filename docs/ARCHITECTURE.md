@@ -133,8 +133,9 @@ in `src/core/types.ts` are additive and optional.
 
 - **Rules (`src/shared/damage-rules.ts`)**: `computeImpactDamage` uses
   `ΔHP = k · closingSpeed^1.5 · massFactor · dirFactor · kindFactor`
-  (`k = 0.48`, 3 m/s cosmetic floor, mass factor `(other/own)^0.6` clamped
-  0.35–2.5); `Car` multiplies by roster `spec.damageTaken`. Stages derive
+  (`k = 0.29` since W18b, lowered from 0.48; 3 m/s cosmetic floor, mass
+  factor `(other/own)^0.6` clamped 0.35–2.5; measured 15/50/100 km/h ≈
+  2.5/15/42.5 HP); `Car` multiplies by roster `spec.damageTaken`. Stages derive
   from HP/maxHp: healthy, light ≥75%, moderate ≥50%, heavy ≥25%, critical >0,
   wrecked 0. `stageEffects` lowers engine power (1/0.96/0.88/0.75/0.6/0),
   top speed (heavy ×0.88, critical ×0.75), brakes (moderate 0.92, heavy/
@@ -343,6 +344,100 @@ in `src/core/types.ts` are additive and optional.
   sweeps across dt 1/240…0.05, moving-collider ordering, depenetration,
   substep budget, deer cooldown, camera clearance drives and 120 s static/
   endless NPC soaks.
+
+## Road profiles, junctions, streaming, sprint gates & minimap (W18)
+
+- **Profiles & topology (`src/shared/road-profile.ts`)**: `RoadProfile` is the
+  single source for `kind`, `width`, `edgeMargin`, `lanesPerDir`,
+  `laneCount`, `laneWidth`, `laneCenters`, `laneCentersByDir`, `dividers`,
+  `paint`, `shoulderWidth`, `shoulderLift`, `curb`, `barrier`, `median`,
+  `bridge`; `profileFor(kind, width)` covers `highway | mountain | town |
+  valley | connector | circuit`; helpers `roadKindOfId`, `profileForRoad`,
+  `laneCenterOf`, `safeLaneMargin`, `barrierOffset`, `barrierFaceOffset`,
+  `shoulderEdgeOffset`, `medianHalfWidth`. Highway 3+3 (3.167 m lanes,
+  centres ±1.583/±4.75/±7.917 m, median 0.3 m half-width / 0.8 m high,
+  barriers ±12.3 m); two-lane roads 1+1 double-yellow; town curb spec.
+  `JunctionTopology`/`JunctionOpening` records carry host spline, arc span,
+  connector link and profile-derived opening half-span; `wrapArc`,
+  `openingInsideMargin`, `arcInOpening` drive openings, curb gaps and prop
+  exclusion.
+- **Roads & junctions (`src/world/roads.ts`, `src/world/props.ts`)**: lanes,
+  paint textures, shoulders, curbs, guardrail/post chains, curb drops and
+  median barrier runs (`medianRuns`, visual + capsule colliders) are built
+  from the profiles. `trimArcForHost` solves the host crossing and insets the
+  connector trim to `max(0, half − JUNCTION_OVERLAP 3 − JUNCTION_TRIM_INSET
+  0.02)`; connector columns are subdivided near mouths (`JUNCTION_FINE_ZONE
+  52 m`, `JUNCTION_COLUMN_STEP 0.8 m`) with `JUNCTION_ASPHALT_ACROSS 6`
+  lateral strips, and every asphalt vertex is clamped via `hostApronField` /
+  `ribbonEdgeTopAt` to the host drawn field (host top inside pavement, edge
+  top within `JUNCTION_APRON_REACH 9 m`) minus connector lift, clearance
+  (0.005 m) and an underlay term `min(0.15, penetration × 0.08)`. The
+  surface resolver `ribbonSurfaceAt` tests exact drawn triangles (including
+  subdivided strips) and returns `null` when uncovered — no phantom
+  interpolation. `centerlinePose`/`centerlinePoseById` provide exact-arc
+  positions/tangents.
+- **Endless streaming (`src/game/endless.ts`)**: `STREAM_BUDGET_MS 2.5`;
+  deterministic 3 m centreline; 10 × 240 m chunk slots (24 segments,
+  360 m prefetch hysteresis) built in phases under the frame deadline;
+  seam normals welded from the shared height field; 25 outer tiles (800 m,
+  40 segments, 2-tile radius) + `TILE_SPARES 2` spare buffers swapped
+  atomically; horizon skirt 900–6,200 m (128 segments, 10 rings, 320 m cell)
+  split into 16 × 2 buffered sectors with ≤ 4 rebuilt per frame; recycle
+  occupancy check; deterministic anchor resume; streaming counters exposed in
+  `getState()`.
+- **Sprint (`src/game/sprint.ts`)**: `SPRINT_COURSE_ID 'highway-sprint'`,
+  `SprintCourse`/`SprintRouteMetadata`, `corridorForProfile`,
+  `pylonOffsetFor`, `selectSprintSpline`, `interpolateCenterlinePose`,
+  `buildSprintCourse`; highway course startArc 0 / lateral 4.75 m, first gate
+  +260 m, 9 × 833.16 m sectors, 10 gates, finishArc 7758.47 m, corridor [0,10]
+  (gate centres/half-widths 5.0/5.0 m). Capture is a signed plane crossing
+  through the exact next-gate arc pose, accepted only forward, inside the
+  corridor and on asphalt. `getState()` adds route metadata + `nextGate`;
+  `getCourse()` returns the course.
+- **Minimap (`src/ui/hud.ts`, `src/main.ts`)**: the static world raster is
+  drawn from `RoadProfile`/topology (lanes, paint, median runs, shoulders,
+  curbs, junction masks, trimmed connectors) and cached under
+  `r<revision>|t<topology>|m<medianRuns>|j<junction records>|s<spline
+  signatures>`; `mapDebug()` exposes `revision`, `builds`, `cacheHits`,
+  `cacheKey`, `roadCount`, `profileKinds`, `junctionCount`. The endless
+  ribbon uses `profileFor('highway', 20)`.
+- **QA**: `__HD__.roadsDebug` object (`splines`, `topology`, `medianRuns`,
+  `surfaces`, `nearby`, `nearest`, `poseAtArc`, `openingMargin`,
+  `nearJunction`, `revision`); `qa:roads` (97 checks) covers profiles/lane
+  centres, junction trims/aprons/heights, guardrails/openings, streaming
+  budgets/seams/viaduct, sprint gates and minimap; `qa:sprint` rewritten.
+
+## Cockpit, restart routing & UI polish (W18b–W18d)
+
+- **Cockpit builder (`tools/blender/fleet_lib.py`, `fleet_cars.py`)**:
+  `resolve_cockpit` places driver eye/steering wheel left-hand-drive per
+  vehicle (`eye_x` hatch 0.35 / gt 0.36 / muscle 0.37 / trail 0.40,
+  `steer_x = eye_x`, `seat_x` mirrored for the passenger, centre screen at
+  `x = 0`); `build_interior` builds slim tucked header/visors/A-B pillars,
+  compact hooded gauge cluster (bezel rings, needles, caps, glow bars,
+  `BinnacleBase` behind the cluster face), centre screen UI and a slim
+  3-spoke wheel with a 12 o'clock accent band from dark cabin materials
+  (`Interior`, `InteriorAccent`, `InteriorScreen`, `InteriorGlow`, `Seat`).
+  `DriverEye` empties match `spec.driverEye` (hatch `[0.35, 1.11, 0.0]`, gt
+  `[0.36, 1.065, -0.02]`, muscle `[0.37, 1.075, -0.02]`, trail
+  `[0.40, 1.55, 0.08]`). `--render` cockpit previews follow `DriverEye` x.
+- **Driver-view hiding (`src/vehicle/car-model.ts`)**: `exteriorMeshes` is
+  collected recursively over all `body` descendants while skipping the
+  `interior`, `steerWheel` and `driverEye` subtrees, so nested exterior
+  accessories hide in DRIVER view and restore on exit.
+- **Mode-aware restart (`src/main.ts`, `src/ui/menus.ts`, `src/core/types.ts`)**:
+  `activeRunMode()` returns `'free' | 'endless' | 'sprint'`;
+  `restartGame()` routes to Free Roam spawn, endless `s = 0`, or
+  `startSprint()` (which resets run stats); `GameOverSummary.runMode` and
+  snapshot `playMode` record the active mode; `Menus.showPause(runMode)` /
+  `showGameOver` set mode-aware labels on `[data-pause="restart-sub"]`,
+  `[data-go="restart-sub"]` and `[data-go="run-mode"]`.
+- **UI scroll/short-viewport state (`src/ui/menus.ts`, `src/ui/ui.css`)**:
+  `syncSettingsScroll()` toggles `hd-scrollable` / `hd-scroll-end` on
+  `.hd-settings-body` on open, scroll and resize; `@media (max-height: 780px)`
+  tightens settings rows so all sections fit 1280×720; the short-landscape
+  pause overlay compacts to keep all seven actions and the touch legend above
+  the fold; touch HUD chassis/integrity labels stay nowrap on a 134 px chip.
 
 ## Conventions
 

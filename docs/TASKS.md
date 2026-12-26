@@ -294,11 +294,14 @@ Release train (2026-12-26):
 - [x] W17 Solidity, borders, anti-phasing: collider schema v2, geometry-
       matched colliders, capsule rails, visible boundary, swept solver,
       NPC/deer solidity, camera clearance — done, `docs/handoffs/W17.md`
-- [>] W18 (v0.6.0) Roads, junctions, highway, streaming: profile/topology,
+- [x] W18 (v0.6.0) Roads, junctions, highway, streaming: profile/topology,
       trims/aprons/surface resolver, median/paint, budgeted streaming, seam
-      normals, skirt, plane-crossing sprint gates, minimap — profiles/
-      topology/median/guardrails/roadsDebug/qa-solid landed; streaming,
-      sprint, minimap, `qa:roads` in progress
+      normals, skirt, plane-crossing sprint gates, minimap, `qa:roads` — done,
+      `docs/handoffs/W18.md`
+- [x] W18b–W18d (v0.6.0) Single-player release polish: damage pace `k=0.29`,
+      mode-aware restart/pause/game-over, LHD cockpit redesign on all four
+      vehicles, title/settings/HUD/pause UX polish — done,
+      `docs/handoffs/W18b.md`
 - [ ] W19 (v0.7.0) Horizon Ring circuit + solo Time Trial + race rules
 - [ ] W19b (v0.7.0) Garage live vehicle preview as settings change (title +
       pause) + rendering/overall performance pass (user request 2026-12-26;
@@ -409,3 +412,84 @@ Release train (2026-12-26):
       moverState/boundaryInfo/collidersBy/collidersNear/teleport/setInvuln`)
 - [x] W17-07 `qa:solid` 79 checks + `qa:endless` deterministic update +
       `qa:aaa` 22 checks + `qa:pov` update; full local matrix, docs, deploy
+
+## Wave 18 — roads, junctions, streaming, sprint gates & minimap (v0.6.0)
+
+- [x] W18-01 Shared road profiles (`src/shared/road-profile.ts`):
+      `RoadProfile` source of truth, `profileFor(kind, width)`, lane/barrier/
+      shoulder helpers, `JunctionTopology`/`JunctionOpening`/`JunctionLaneLink`,
+      `wrapArc`/`openingInsideMargin`/`arcInOpening`; highway 3+3 lanes +
+      median, two-lane 1+1 double-yellow, town curbs, connector profiles,
+      `CIRCUIT_WIDTH`
+- [x] W18-02 Roads geometry & junctions (`src/world/roads.ts`, `props.ts`,
+      `terrain.ts`): profile-driven lanes/paint/shoulders/curbs/guardrails/
+      median runs + solid capsules, mouth-rect prop/collider exclusion, exact
+      trim crossings (`JUNCTION_TRIM_INSET 0.02`), subdivided connector
+      aprons (52 m fine zone, 0.8 m columns, 6 lateral strips) clamped to
+      host apron field (9 m reach, 5 mm clearance, hidden underlay ≤ 0.15 m),
+      strict triangle-only pavement resolver, exact-arc
+      `centerlinePose`/`centerlinePoseById`
+- [x] W18-03 QA hooks (`src/main.ts`): `__HD__.roadsDebug` object
+      (`splines`, `topology`, `medianRuns`, `surfaces`, `nearby`, `nearest`,
+      `poseAtArc`, `openingMargin`, `nearJunction`, `revision`);
+      `endlessStart/Jump` lateral defaults
+- [x] W18-04 Endless streaming (`src/game/endless.ts`): budgeted phased chunk
+      queue (2.5 ms/frame slice), welded seam normals, 25 outer tiles + 2
+      spare double buffers with atomic rebuild swap, 32-sector incremental
+      horizon skirt (900–6,200 m, ≤ 4 sectors/frame), occupancy-checked
+      recycle, deterministic centreline anchor resume, streaming telemetry
+- [x] W18-05 Sprint (`src/game/sprint.ts`): route metadata (`SprintCourse`/
+      `SprintRouteMetadata`, `SPRINT_COURSE_ID 'highway-sprint'`,
+      `corridorForProfile`, `pylonOffsetFor`, `selectSprintSpline`,
+      `interpolateCenterlinePose`, `buildSprintCourse`), exact-arc gate
+      poses, signed plane-crossing capture (next gate, corridor, asphalt),
+      additive `SprintSnapshotState` + `getCourse()`
+- [x] W18-06 Minimap (`src/ui/hud.ts`, `src/main.ts`): profile-driven world
+      raster (lanes/paint/median/shoulders/curbs/junction masks/trimmed
+      connectors), revision-keyed cache, `MapDebug` revision/builds/cacheHits/
+      cacheKey/roadCount/profileKinds/junctionCount, endless ribbon via
+      `profileFor('highway', 20)`
+- [x] W18-07 `qa:roads` 97 checks (profiles, lanes, junctions, guardrails,
+      streaming budgets/seams/viaduct, sprint metadata/plane gates, minimap
+      profile/cache); `qa:sprint` rewritten; `qa:solid` highway camera lane;
+      `qa:handling`/`qa:aaa` highway lane spawns
+- [x] W18-08 Full serial local QA matrix green (0 console issues), W18
+      handoff (`docs/handoffs/W18.md`), QA/STATE/TASKS/CHANGELOG updated
+- [ ] W18-09 Release **v0.6.0**: approval → merge/tag/deploy/live QA
+      (release prep commit on `feat/v0.6-foundation` ready)
+
+## Wave 18b — single-player release polish (v0.6.0)
+
+- [x] W18b-01 Damage pace: `DAMAGE_RULES.k` 0.48 → 0.29 (~40% less HP per
+      hit), `qa:damage` brackets 1.5–3 / 10–16 / 35–48 HP (`45ee50a`)
+- [x] W18b-02 Mode-aware restart/respawn: `activeRunMode()`/`restartGame()`,
+      `GameOverSummary.runMode`, snapshot `playMode`, mode-aware pause/Game
+      Over labels, `R` restarts sprint, `startSprint` resets run stats;
+      `qa:damage` 43 checks, `qa:endless` 19, `qa:sprint` updated (`45ee50a`)
+- [x] W18c LHD cockpit redesign: `build_interior` rebuild, per-vehicle
+      left-hand-drive eye/steer anchors, tucked header/visors/mirror, slim
+      pillars, compact hooded cluster + centre screen, slim 3-spoke wheel,
+      recursive exterior hiding in driver view, 4 GLBs rebuilt, `qa:pov`
+      pins (106 checks) (`48d1f92`)
+- [x] W18d UI/UX polish: boot footer v0.6, settings fits 1280×720 + scroll
+      fade/scrollbar cue (`hd-scrollable`/`hd-scroll-end`), compact
+      landscape-phone pause menu, touch HUD chip nowrap, manual review at
+      1440×900 / 1280×720 / 390×844 / 844×390 (`ef2df64`)
+- [x] W18e `qa:lanes` backward-traffic lane-change sweep bounds on the
+      own-side frame (`f78c43f`); natural soak 27/27
+- [x] W18b-05 Release-prep docs (W18b/v0.6.0 handoffs, CHANGELOG, STATE, QA,
+      ARCHITECTURE, TASKS, RELEASES), fresh release build and full serial QA
+      matrix green (0 console issues)
+
+## Wave 19 — Horizon Ring circuit + Time Trial + garage preview/perf (v0.7.0)
+
+- [ ] W19-01 Shared circuit path + race rules integration (already in
+      `src/shared/circuit-path.ts` / `race-rules.ts` from W12)
+- [ ] W19-02 `Horizon Ring` circuit world + race session (`src/game/
+      circuit.ts`, `race-session.ts`), countdown, laps/sectors, best lap,
+      restart/exit, race HUD + circuit map
+- [ ] W19-03 `qa:circuit` + full local QA, deploy, v0.7.0 release prep
+- [ ] W19-04 W19b garage live 3D vehicle preview on every vehicle/paint
+      change (title + pause, no active-run mutation), showroom framing,
+      shared materials/env, model pre-warm/cache, renderer frame-time budgets,
+      `qa:garage` extensions

@@ -8,8 +8,10 @@ review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 (`npm run qa:crash`), `scripts/qa-handling.mjs`
 (`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`),
 `scripts/qa-damage.mjs` (`npm run qa:damage`), `scripts/qa-pov.mjs`
-(`npm run qa:pov`), `scripts/qa-solid.mjs` (`npm run qa:solid`) and
-`scripts/qa-visual.mjs` (`npm run qa:visual`) against `npm run preview`.
+(`npm run qa:pov`), `scripts/qa-solid.mjs` (`npm run qa:solid`),
+`scripts/qa-roads.mjs` (`npm run qa:roads`), `scripts/qa-preview.mjs`
+(`npm run qa:preview`) and `scripts/qa-visual.mjs` (`npm run qa:visual`)
+against `npm run preview`.
 
 ## Wave 3 verification — pass (v0.2 AAA overhaul)
 
@@ -69,7 +71,7 @@ at 107 km/h stopped dead on the rail.
 | Connector vs loop asphalt | 0 pokes, min +0.005 m |
 | Grades | highway 5.5%, mountain 9.0%, town 7.5%, connectors 4.0–8.0% |
 | Network | 7 splines (14/10/9/10/10/10/10 m), 15 road meshes, 66,714 tris |
-| Visual pass | highway 4-lane dashes, rural dashed centre, mountain double yellow, town concrete curbs + dropped-curb mouths, gravel shoulders, clean junctions; no pokes day/dusk/night, chase/far/hood |
+| Visual pass | highway 4-lane dashes (widened to 3+3 with median in v0.6.0), rural dashed centre, mountain double yellow, town concrete curbs + dropped-curb mouths, gravel shoulders, clean junctions; no pokes day/dusk/night, chase/far/hood |
 
 ### Post-release handling tune (v0.2.1)
 
@@ -238,8 +240,9 @@ Static Assets, `wrangler.jsonc`, 4 files / 2.9 MB, version
   headlight spotlights (intensity 11, 70 m); lane dashes and gravel shoulders
   stay legible while driving.
 - Road textures: aggregate and tire-wear bands at 1024² with 16× anisotropy;
-  highway four-lane dashes, rural dashed centre, mountain double yellow, town
-  curbs — sharp through bloom and in the direct low-quality path.
+  highway four-lane dashes (widened to 3+3 with median in v0.6.0), rural
+  dashed centre, mountain double yellow, town curbs — sharp through bloom and
+  in the direct low-quality path.
 - HUD gauges sized down (`--hd-speedo` ≤ 210 px, `--hd-map` ≤ 210 px) so the
   car and road stay the focus at 1440×900.
 
@@ -662,14 +665,44 @@ for the player and each other, and keep the camera out of geometry.
 | Local suite | `check` + `build` pass (JS 1,062.15 kB / 302.63 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-Coyi5P8T.js` + `assets/index-DzFokzJr.css`); `qa:lanes` 27/27, `qa:aaa` 22/22, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov` 106/106, `qa:solid` 79/79; 0 console issues |
 | Live (production) | Bundle `assets/index-Coyi5P8T.js` + `assets/index-DzFokzJr.css`, Worker version `519a8c8b-68fc-40f7-9cda-e93b1098ed51`. Live (0 console issues): `qa:solid` 79/79, `qa:lanes` 27/27, `qa:aaa` 22/22, `qa:endless` 18/18, `qa:smoke` pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage` 36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass, `qa:preview` 21/21, `qa:pov` 106/106 |
 
+### v0.6.0 W18 — road profiles, junctions, streaming, sprint gates & minimap
+
+| Area | Result |
+|---|---|
+| Road profiles (`src/shared/road-profile.ts`) | Single source of truth: `RoadProfile` (`kind`, `width`, `edgeMargin`, `lanesPerDir`, `laneCount`, `laneWidth`, `laneCenters`, `laneCentersByDir`, `dividers`, `paint`, `shoulderWidth`, `shoulderLift`, `curb`, `barrier`, `median`, `bridge`) + `profileFor(kind, width)`, `roadKindOfId`, `profileForRoad`, `laneCenterOf`, `safeLaneMargin`, `barrierOffset`, `barrierFaceOffset`, `shoulderEdgeOffset`, `medianHalfWidth`; `JunctionTopology`/`JunctionOpening`/`JunctionLaneLink` + `wrapArc`, `openingInsideMargin`, `arcInOpening`; `CIRCUIT_WIDTH 14`. Highway 3+3 lanes, width 20 m, `laneWidth` 3.167 m, centres ±1.583/±4.75/±7.917 m, `center: median`, median barrier half-width 0.3 m / height 0.8 m, barriers at ±12.3 m; two-lane roads 1+1 with double-yellow centre |
+| Roads geometry & junctions (`src/world/roads.ts`, `props.ts`, `terrain.ts`) | Lanes/paint/shoulders/curbs/guardrails/median generated from profiles; median barrier visual + solid capsule colliders; props/colliders excluded from mouth rects (`qa-roads`: mouth-rect colliders 0, guardrail capsules 4,486 = highway 2,727 / mountain 1,131 / valley 628, max offset err 0.0237 m, opening margin at rail ends −3.608 m, 16 mouth sides resume max gap 17.31 m, town curb drops 4 openings); exact trim `inner = max(0, half − 3 − 0.02)` fixes 12/12 mouths; subdivided connector columns (`JUNCTION_FINE_ZONE 52 m`, `JUNCTION_COLUMN_STEP 0.8 m`) × 6 lateral strips clamped to host apron field (`JUNCTION_APRON_REACH 9 m`, `JUNCTION_CLEARANCE 0.005`, hidden underlay `min(0.15, depth × 0.08)`, loop lift 0.06 vs connector 0.05); triangle-only `ribbonSurfaceAt` (no phantom fallback); exact-arc `centerlinePose`/`centerlinePoseById` |
+| `qa:roads` probes | 97 checks, 0 console issues; 10 splines (4 loops + 6 connectors), highway 3+3 / mountain 1+1 / town 1+1 / valley 1+1 / connectors 1+1, lane centres drivable both directions (96–288 samples each, max height err 0, max lateral err ≤ 0.0004 m), `heightAt` == rendered surface (2,664 samples, max err 0, 0 top-disagree), median runs 5 on highway (halfWidth 0.3, height 0.8), 12 junction records match opening margins, trim overlaps 3.020–3.025 m (all 12), junction clearance ≥ 4 mm (min gap 5.03 mm), z-fight ≥ 2 mm (min |Δy| 5.03 mm, 0 samples < 2 mm), connector poke-through ≤ 1 mm (all max connector − host negative, worst −0.0050 m over 163–515 samples), junction `heightAt` == top (27,813 samples, 2,787 overlaps, max err 0), `nearJunction` through-mouth 112/112 + 30 m beyond false 12/12 |
+| Endless streaming (`src/game/endless.ts`) | Budgeted phased chunk queue (`STREAM_BUDGET_MS 2.5 ms`, 10 × 240 m chunks, 24 segments, 360 m prefetch hysteresis), welded seam normals; 25 outer tiles (800 m, 40 seg) + 2 spare buffers with atomic double-buffered rebuilds (`tileRebuildMaxMs`, `staleTiles`, `staleTileFrames`); horizon skirt 900→6,200 m (128 segments, 10 rings, 320 m cell, 16 sectors × 2 = 32 sectors, 4 sectors/frame, `skirtRebuildMs`, `skirtQueue`); occupancy-checked recycle, deterministic centreline anchor resume; telemetry in `getState()` |
+| `qa:roads` streaming probes | `chunkSliceMs` max 4.10 ms vs 2.50 ms budget (gate ≤ 5.50 ms), jump-frame max queues/chunk/stale 0/1/0, tile rebuild max 3.40 ms (gate ≤ 10 ms), skirt sector rebuild time 1.40 ms (gate ≤ 10 ms), 32 sectors; teleport jump settles in 3 sim frames (chunks 8, tiles 25, stale 0, queues 0), drive s 6000.0 → 6297.7 m (10.74 m lateral) queues 4 tile rebuilds / max stale 3–4 / skirt queue 12 and drains; 90 idle frames 0 new stale frames; 5 chunk seams worst 0.5 m step 0.0470 m all asphalt; viaduct deck lift 13 m, 71 piers, 60 lamps, shoulder step ≤ 0.0083 m inside ±11.5 m, 13.001 m fascia drop |
+| Sprint (`src/game/sprint.ts`, `scripts/qa-sprint.mjs`) | Route metadata separated from pylons: `SPRINT_COURSE_ID 'highway-sprint'`, `SprintCourse`/`SprintRouteMetadata`, `corridorForProfile`, `pylonOffsetFor`, `selectSprintSpline`, `interpolateCenterlinePose`, `buildSprintCourse`; highway course dir +1, startArc 0, startLateral 4.75, first gate +260 m, 9 sectors every 833.16 m (spread 1.8e-12), 10 gates, finishArc 7758.47 m (span err 0), corridor [0, 10] gate centre/half-width 5.0/5.0 m, pylons 13.1 m; signed plane-crossing capture only for next gate in corridor on asphalt; additive `SprintSnapshotState` + `getCourse()`; `qa:sprint` PASS (0 console issues); `qa:roads` 8 sprint checks pass (metadata, start line gate 0/10, exact gate pose err 0, forward advance, wrong-direction / opposite-lane / outside-lateral / sector-order rejections) |
+| Minimap (`src/ui/hud.ts`, `src/main.ts`) | Profile-driven world raster from shared tables: lanes, dividers, centre paint, median runs (5), shoulders, curbs, junction masks (12), trimmed connectors; revision-keyed cache `4000|r1|t12|m5|j…|s…` (1,132 chars); `mapDebug()` adds `revision/builds/cacheHits/cacheKey/roadCount/profileKinds/junctionCount`; static map 10/10 roads, 5 profile kinds; redraws hit cache (builds 1 → 1, cacheHits 198 → 205); endless ribbon from `profileFor('highway', 20)` (static cache untouched, builds 1 → 1) |
+| QA hooks (`src/main.ts`) | `__HD__.roadsDebug` object (`splines`, `topology`, `medianRuns`, `surfaces`, `nearby`, `nearest`, `poseAtArc`, `openingMargin`, `nearJunction`, `revision`); `__HD__.mapDebug()`; existing `endlessStart(s, lateral?)`/`endlessJump(s, lateral?)` keep explicit lateral support |
+| QA script alignment | `qa-sprint` rewritten for metadata + exact gate poses + plane-crossing gates; `qa-solid` highway camera drive moved to a legal lane past the median barrier (79/79); `qa-handling` highway lane starts (7.2 m spawn, +2.1 m high-speed bias, 4.0 m handbrake bias); `qa-aaa` crash spawn in right-carriageway middle lane (+4.75 m) facing the outer guardrail (22 checks) |
+| Local suite (W18) | `npm run check` + `vite build` pass (JS 1,106.65 kB / 317.70 kB gzip, CSS 77.72 kB / 15.10 kB gzip; bundle `assets/index-D2fgGXSO.js` + `assets/index-DzFokzJr.css`); serial isolated matrix, 0 console issues: `qa:roads` 97/97, `qa:sprint` PASS, `qa:smoke` PASS, `qa:aaa` 22/22, `qa:endless` 18/18, `qa:lanes` 27/27, `qa:damage` 36/36, `qa:crash` 11/11, `qa:handling` 9/9, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:preview` 21/21, `qa:pov` 106/106, `qa:visual` PASS, `qa:solid` 79/79. Timing-sensitive runs (`qa:roads`, `qa:damage`) flaked only under parallel host load (streaming slice 21.70 ms; healthy-vs-heavy gap 1.9 km/h) and passed on serial rerun (4.10 ms; 51.9 > 47.6 > 36.8 km/h) |
+| Live (production) | Pending release of v0.6.0 (recorded in the post-release docs commit) |
+
+### v0.6.0 W18b–W18d — damage pace, mode-aware restart, LHD cockpit & UI/UX polish
+
+| Area | Result |
+|---|---|
+| Damage pace (`src/shared/damage-rules.ts`, `scripts/qa-damage.mjs`) | `DAMAGE_RULES.k` 0.48 → 0.29 in `45ee50a` (~40% less HP per hit); brackets hit: 15 km/h tap 2.47 HP (1.5–3), 50 km/h barrier 15.01 HP (10–16), 100 km/h barrier 42.46 HP (35–48); monotonic 2.47 < 6.56 < 15.19 < 25.94 < 42.46 HP across 15/29/50/72/100 km/h; kind/direction/mass/durability scaling and stage/leak/wear/save rules unchanged |
+| Mode-aware restart (`src/main.ts`, `src/ui/menus.ts`, `src/core/types.ts`) | `qa:damage` 43/43: Game Over summary carries `runMode`, snapshot `playMode`; labels: Free Roam `FREE ROAM` + `FRESH CAR · FULL INTEGRITY`, Endless `ENDLESS HIGHWAY` + `RESTART ENDLESS HIGHWAY · FULL INTEGRITY`, Sprint `HORIZON SPRINT` + `RESTART HORIZON SPRINT · FRESH CAR`; Game Over RESTART resumes same world/mode with fresh car (Free Roam static coast road, Endless s=0, Sprint countdown gate 0), pause restart resumes active mode; `qa:endless` 19/19 (pause Restart resumes Endless Highway from s=0); `qa:sprint` PASS (sprint reset/restart) |
+| LHD cockpit (`tools/blender/fleet_lib.py`, `fleet_cars.py`, `src/vehicle/car-model.ts`, `src/shared/vehicle-specs.ts`) | Left-hand-drive per vehicle: eye/steer `x` hatch 0.35, gt 0.36, muscle 0.37, trail 0.40; `driverEye` hatch `[0.35,1.11,0.0]`, gt `[0.36,1.065,-0.02]`, muscle `[0.37,1.075,-0.02]`, trail `[0.40,1.55,0.08]`; centre screen at x=0 right of wheel; tucked header/visors/mirror, slim A/B pillars, compact hooded cluster (rings/needles/caps/glow bars, `BinnacleBase` behind face), slim 3-spoke wheel (rim tube 0.0165, hub 0.050, 12 o'clock accent), dark cabin materials; recursive `exteriorMeshes` hides nested `Body` accessories in DRIVER view and restores on exit; GLBs rebuilt (`gt`/`car` 1,423,836 B, `hatch` 983,480 B, `muscle` 1,171,736 B, `trail` 1,308,168 B) |
+| `qa:pov` | 106/106 checks, 0 console issues, 65 shots: re-pinned eyes; all four vehicles visually reviewed (desktop 1440×900, phone portrait 390×844, phone landscape 844×390) — clear windshield, slim header/pillars, compact mirror, full cluster readable above the wheel, screen right, steering wheel + 12 o'clock marker rotates CCW for left steer, fallback cockpit intact |
+| UI/UX polish (`src/ui/ui.css`, `src/ui/menus.ts`, `index.html`) | Manual headless captures at 4 viewports: 1440×900 title/settings/garage/drive/pause/gameover fit (settings body 658 = 658; pause card 465 px 7 buttons; gameover 493 px, `FREE ROAM`); 1280×720 settings 503 = 503 (all 4 sections incl. `04 WORLD / DAY LENGTH`), pause 7 buttons + footer (last bottom 533 < 720); 390×844 portrait settings scrolls 942 vs 670 with bottom fade cue + scrollbar (`hd-scrollable` → `hd-scroll-end` at bottom), pause card 648 px 7 buttons, gameover 390 px, touch chip single line; 844×390 landscape pause card 310 px with 7 actions (last bottom 337 < 390) + touch legend, gameover 263 px, settings 503 vs 253 with fade cue; boot footer `V0.6 · OPEN HORIZON` |
+| `qa:lanes` fix (W18e, `f78c43f`) | Natural-soak change sweep now compares own-side distance `dir * lateral` with own-side lane offsets, so the first natural lane change by a backward (`dir = -1`) car is validated correctly; rerun `qa:lanes` 27/27, 130 endless soak samples, laneChanges 3→9, 0 overlaps/contacts, 0 console issues |
+| Local suite (final release build) | `npm run check` + `vite build` pass (JS 1,108.39 kB / 318.12 kB gzip, CSS 79.32 kB / 15.44 kB gzip; bundle `assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`); serial isolated matrix, 0 console issues: `qa:smoke` PASS, `qa:mobile` 20/20, `qa:garage` 10/10, `qa:visual` PASS, `qa:pov` 106/106, `qa:preview` 21/21, `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9, `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97, `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS. Timing notes: `qa:roads` and `qa:damage` run serially; in the final serial pass `qa:aaa` (crash deceleration) and `qa:handling` (steering sweeps) flaked under unrelated host CPU load (`mobileassetd` ~95% CPU) and passed 22/22 and 9/9 on immediate rerun |
+| Live (production) | Pending release of v0.6.0 (recorded in the post-release docs commit) |
+
 ## Reproduce manually
 
 1. `npm run build && npm run preview`
 2. `npm run qa`, `npm run qa:sprint`, `npm run qa:aaa`, `npm run qa:endless`,
    `npm run qa:lanes`, `npm run qa:mobile`, `npm run qa:crash`,
    `npm run qa:handling`, `npm run qa:garage`, `npm run qa:damage`,
-   `npm run qa:pov`, `npm run qa:solid`, `npm run qa:visual` (need
-   `playwright-core`; set `CHROME_PATH` if no Chromium is found).
+   `npm run qa:pov`, `npm run qa:solid`, `npm run qa:roads`,
+   `npm run qa:visual` (need `playwright-core`; set `CHROME_PATH` if no
+   Chromium is found).
 3. Screenshots land in `qa-shots/`, `qa-sprint-shots/`, `qa-pov/` and
    `qa-visual/` (all gitignored); the curated set lives in `docs/screenshots/`.
 4. Rebuild the hero car: `blender -b -P tools/blender/build_car.py -- public/models/car.glb`.
