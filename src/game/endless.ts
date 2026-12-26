@@ -60,6 +60,8 @@ const ROAD_HALF = ROAD_WIDTH * 0.5;
 const ROAD_LIFT = 0.06;
 const SHOULDER_LIFT = 0.045;
 const SHOULDER_OUTER = ROAD_HALF + 1.9;
+/** Vertical drop of the outer shoulder skirt sealing the pavement edge. */
+const SHOULDER_SKIRT_DEPTH = 0.4;
 /** Flat graded verge beyond the pavement before blending into natural land. */
 const FLAT_VERGE = 20;
 const FLAT_DIST = SHOULDER_OUTER + FLAT_VERGE;
@@ -71,6 +73,14 @@ const CHUNK_SEGMENTS = 24;
 const CHUNK_POOL = 10;
 const STRIP_BEHIND = 240;
 const STRIP_AHEAD = 1440;
+/** Per-frame streaming budget shared by chunk phases, tiles and skirt sectors. */
+const STREAM_BUDGET_MS = 2.5;
+/**
+ * Chunk prefetch hysteresis: the chunks one step outside the visible window
+ * are kept warm in the spare pool slots once the player is within this many
+ * metres of the boundary that will bring them into view.
+ */
+const CHUNK_PREFETCH_HYSTERESIS = CHUNK_LEN * 1.5;
 
 const TILE_SIZE = 800;
 const TILE_SEGMENTS = 40;
@@ -81,7 +91,15 @@ const SKIRT_INNER = 900;
 const SKIRT_OUTER = 6200;
 const SKIRT_SEGMENTS = 128;
 const SKIRT_RINGS = 10;
-const SKIRT_REBUILD = 400;
+/** Quantized cell (m) the double-buffered horizon skirt ring re-centres on. */
+const SKIRT_CELL = 320;
+/** Angular sectors each skirt ring is split into for incremental rebuilds. */
+const SKIRT_SECTORS = 16;
+const SKIRT_SECTOR_SEGS = SKIRT_SEGMENTS / SKIRT_SECTORS;
+/** Cap incremental skirt work so a cell crossing spreads over frames. */
+const SKIRT_SECTORS_PER_FRAME = 4;
+/** Spare tile slots double-buffering per-tile rebuilds beside the wanted ring. */
+const TILE_SPARES = 2;
 
 const MAX_GRADE = 0.055;
 const ROAD_SMOOTH = 0.045;
@@ -405,6 +423,74 @@ interface SampleOut {
   rz: number;
 }
 
+/**
+ * Canonical centreline pages. The road is integrated from the fixed origin
+ * (s = 0) in deterministic pages of `CANON_PAGE` samples, so the pose at a
+ * given arc length never depends on the save anchor or resume point. Pages
+ * are cached module-wide and the streamed sample window shares the records
+ * read-only (never mutate them).
+ */
+const CANON_PAGE = 512;
+const canonicalPages = new Map<number, CenterSample[]>();
+
+function stepCenterForward(cur: CenterSample): CenterSample {
+  const s = cur.s + STEP;
+  const heading = cur.heading + roadCurvature(s - STEP * 0.5) * STEP;
+  const x = cur.x + Math.sin(heading) * STEP;
+  const z = cur.z + Math.cos(heading) * STEP;
+  const target = landHeight(x, z);
+  let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
+  y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
+  return { x, y, z, heading, s };
+}
+
+function stepCenterBackward(cur: CenterSample): CenterSample {
+  const s = cur.s - STEP;
+  const heading = cur.heading - roadCurvature(s + STEP * 0.5) * STEP;
+  const x = cur.x - Math.sin(heading) * STEP;
+  const z = cur.z - Math.cos(heading) * STEP;
+  const target = landHeight(x, z);
+  let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
+  y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
+  return { x, y, z, heading, s };
+}
+
+function canonicalPage(page: number): CenterSample[] {
+  const cached = canonicalPages.get(page);
+  if (cached) return cached;
+  const out: CenterSample[] = new Array(CANON_PAGE);
+  if (page === 0) {
+    let cur: CenterSample = { x: 0, y: landHeight(0, 0), z: 0, heading: 0, s: 0 };
+    out[0] = cur;
+    for (let i = 1; i < CANON_PAGE; i++) {
+      cur = stepCenterForward(cur);
+      out[i] = cur;
+    }
+  } else if (page > 0) {
+    const prev = canonicalPage(page - 1);
+    let cur = prev[CANON_PAGE - 1];
+    for (let i = 0; i < CANON_PAGE; i++) {
+      cur = stepCenterForward(cur);
+      out[i] = cur;
+    }
+  } else {
+    const next = canonicalPage(page + 1);
+    let cur = next[0];
+    for (let i = CANON_PAGE - 1; i >= 0; i--) {
+      cur = stepCenterBackward(cur);
+      out[i] = cur;
+    }
+  }
+  canonicalPages.set(page, out);
+  return out;
+}
+
+/** Canonical sample at grid index (arc length `index * STEP`). */
+function canonicalSample(index: number): CenterSample {
+  const page = Math.floor(index / CANON_PAGE);
+  return canonicalPage(page)[index - page * CANON_PAGE];
+}
+
 /** Save anchor: a centreline sample the next session can weld onto. */
 export interface EndlessAnchor {
   x: number;
@@ -437,6 +523,8 @@ const LATERALS: number[] = (() => {
 
 interface StripSlot {
   chunk: number;
+  /** Chunk currently being built into this slot (NaN when idle). */
+  building: number;
   group: THREE.Group;
   terrain: THREE.Mesh;
   road: THREE.Mesh;
@@ -547,7 +635,34 @@ export interface EndlessState {
   samples: number;
   chunks: number;
   tiles: number;
+  /** Pending outer tiles (fresh builds + re-carve rebuilds). */
   queuedTiles: number;
+  /** Chunks queued or currently being built by the streamer. */
+  chunkQueue: number;
+  /** Completed streamed chunk builds since the session started. */
+  chunkBuilds: number;
+  /** Max total CPU time to build one chunk across its phases (ms). */
+  chunkBuildMs: number;
+  /** Max per-frame chunk streaming slice (ms). */
+  chunkSliceMs: number;
+  /** Pending fresh outer tiles. */
+  tileQueue: number;
+  /** Pending outer-tile re-carve rebuilds. */
+  rebuildQueue: number;
+  /** Max CPU time for one outer-tile rebuild (ms). */
+  tileRebuildMaxMs: number;
+  /** Frames that ended with a visible tile still awaiting a rebuild. */
+  staleTileFrames: number;
+  /** Visible tiles currently awaiting a rebuild. */
+  staleTiles: number;
+  /** Max CPU time for one horizon skirt sector rebuild (ms). */
+  skirtRebuildMs: number;
+  /** Horizon skirt sectors still queued for the active cell. */
+  skirtQueue: number;
+  /** Horizon skirt sector meshes in the double-buffered pool. */
+  skirtSectors: number;
+  /** Per-frame streaming budget (ms). */
+  budgetMs: number;
   cars: number;
   forwardCars: number;
   backwardCars: number;
@@ -608,6 +723,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private runStartS = 0;
 
   private readonly sampleOut = makeSampleOut();
+  private readonly sampleOut2 = makeSampleOut();
   private readonly neighborAhead = makeSampleOut();
   private readonly neighborBehind = makeSampleOut();
 
@@ -617,23 +733,56 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private nrIndex = 0;
 
   private readonly stripSlots: StripSlot[] = [];
+  /** Streamed chunk build in flight (phased across frames within budget). */
+  private buildSlot: StripSlot | null = null;
+  private buildChunkNo = Number.NaN;
+  private buildPhase = 0;
+  private buildWorkMs = 0;
+  /** Chunk numbers waiting for a phased build, nearest first. */
+  private readonly chunkQueue: number[] = [];
+  /** Visible window of 8 chunks `[playerS-240, playerS+1440]`. */
+  private readonly wantedChunks = new Set<number>();
+  /** Adjacent chunks kept warm in the spare pool slots (hidden). */
+  private readonly prefetchChunks = new Set<number>();
+  private chunkTargetFirst = Number.NaN;
+  private chunkTargetLast = Number.NaN;
+  private prefetchAhead = Number.NaN;
+  private prefetchBehind = Number.NaN;
+  private readonly missingWantedScratch: number[] = [];
+  private readonly missingPrefetchScratch: number[] = [];
+  private readonly markedTilesScratch: string[] = [];
+  private stripReady = false;
+  private chunkBuilds = 0;
+  private chunkBuildMs = 0;
+  private chunkSliceMs = 0;
+
   private readonly tiles = new Map<string, TileSlot>();
   private readonly freeTiles: TileSlot[] = [];
   private readonly wantedTiles = new Set<string>();
   private readonly tileQueue: string[] = [];
   private readonly rebuildQueue: string[] = [];
+  private readonly tileQueued = new Set<string>();
+  private readonly rebuildQueued = new Set<string>();
   private lastTileKey = '';
-  private stripReady = false;
-  /** Increments whenever a strip chunk is added/removed; tiles must re-carve. */
-  private stripVersion = 0;
-  private tileStripVersion = -1;
   private tilesRebuilt = 0;
+  private tileRebuildMaxMs = 0;
+  private staleTileFrames = 0;
   private trafficDisabled = false;
 
-  private readonly skirt: THREE.Mesh;
-  private readonly skirtGeo: THREE.BufferGeometry;
-  private skirtX = Number.NaN;
-  private skirtZ = Number.NaN;
+  /** Double-buffered horizon skirt: two rings of SKIRT_SECTORS meshes. */
+  private readonly skirtGroups: THREE.Group[] = [];
+  private readonly skirtSectorMeshes: THREE.Mesh[] = [];
+  private skirtVisibleBuf = -1;
+  private skirtBuildBuf = -1;
+  private skirtVisible = false;
+  private skirtActiveCx = Number.NaN;
+  private skirtActiveCz = Number.NaN;
+  private skirtTargetCx = Number.NaN;
+  private skirtTargetCz = Number.NaN;
+  private skirtNextSector = 0;
+  private skirtQueue = 0;
+  private skirtSectorCount = 0;
+  private skirtRebuildMs = 0;
 
   private readonly cars: EndlessCar[] = [];
   private trafficReady = false;
@@ -771,17 +920,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.fallbackWheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10);
     this.fallbackWheelGeo.rotateZ(Math.PI / 2);
 
-    this.skirtGeo = buildSkirtGeometry();
-    this.skirt = new THREE.Mesh(this.skirtGeo, this.groundMat);
-    this.skirt.name = 'endless-horizon';
-    this.skirt.receiveShadow = false;
-    this.skirt.castShadow = false;
-    this.skirt.matrixAutoUpdate = false;
-    this.skirt.frustumCulled = false;
-    this.skirt.visible = false;
-    this.skirt.updateMatrix();
-    this.group.add(this.skirt);
-
+    this.buildSkirtPool();
     this.buildStripPool();
     this.buildTilePool();
   }
@@ -820,10 +959,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const startRx = smp.rx;
     const startRz = smp.rz;
     this.resetTraffic();
-    this.resetChunks();
-    this.ensureChunks();
-    this.ensureTiles(startX, startZ, true);
-    this.updateSkirt(startX, startZ, true);
+    this.rebuildStreaming(startX, startZ);
 
     const lat = this.playerLat;
     return {
@@ -888,13 +1024,12 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
    * and 1.8 km ahead) while keeping chunks, tiles and traffic streaming.
    */
   teleportTo(s: number, lateral = ENDLESS_START_LATERAL): { position: THREE.Vector3; yaw: number } {
-    const n = this.samples.length;
-    if (n > 0) {
-      const firstS = this.firstIndex * STEP;
-      const lastS = firstS + (n - 1) * STEP;
-      this.playerS = clamp(finite(s, this.playerS), firstS + 30, lastS - 30);
-    }
+    /* Canonical centreline: any arc length can be jumped to and rebuilt from
+       the shared deterministic pages, so the clamp is the save limit. */
+    this.playerS = clamp(finite(s, this.playerS), -MAX_SAVE_S, MAX_SAVE_S);
     this.playerLat = clamp(finite(lateral), -RAIL_STOP_LATERAL, RAIL_STOP_LATERAL);
+    this.resetCenterline(null);
+    this.ensureRange(this.playerS - SAMPLE_BEHIND, this.playerS + SAMPLE_AHEAD);
     const smp = this.sampleAt(this.playerS, this.sampleOut);
     const x = smp.x;
     const y = smp.y;
@@ -904,11 +1039,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const rx = smp.rx;
     const rz = smp.rz;
     this.resetTraffic();
-    this.resetChunks();
-    this.ensureChunks();
-    this.lastTileKey = '';
-    this.ensureTiles(x, z, true);
-    this.updateSkirt(x, z, true);
+    this.rebuildStreaming(x, z);
     return {
       position: new THREE.Vector3(
         x + rx * this.playerLat,
@@ -941,12 +1072,31 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const step = clamp(finite(dt, 0), 0, 0.05);
     if (step <= 0) return;
     this.projectPlayer(playerPos.x, playerPos.z);
-    this.ensureChunks();
+    const deadline = performance.now() + STREAM_BUDGET_MS;
+
+    /* Chunk streaming: reconcile the prefetch window first, then advance the
+       phased chunk build within this frame's slice (at least one phase when
+       work is queued so progress is guaranteed). */
+    const sliceStart = performance.now();
+    this.syncChunkTargets();
+    this.runChunkSlice(deadline);
+    const sliceMs = performance.now() - sliceStart;
+    if (sliceMs > this.chunkSliceMs) this.chunkSliceMs = sliceMs;
+
     this.trimSamples();
-    this.queueTileRebuilds();
+
+    /* Outer tiles: window shifts queue fresh tiles, centreline growth marks
+       only the affected tiles for double-buffered re-carve. */
     this.ensureTiles(playerPos.x, playerPos.z, false);
-    this.drainTileQueue(playerPos.x, playerPos.z, 2);
-    this.updateSkirt(playerPos.x, playerPos.z, false);
+    this.drainTiles(playerPos.x, playerPos.z, deadline);
+
+    /* Horizon skirt: re-centre on the quantized player cell and rebuild a few
+       sectors per frame into the hidden buffer, swapping when complete. */
+    this.skirtTarget(playerPos.x, playerPos.z);
+    this.drainSkirt(deadline);
+
+    if (this.countStaleTiles() > 0) this.staleTileFrames++;
+
     this.updateTraffic(step, playerPos, playerForward, playerVelocity);
   }
 
@@ -1016,72 +1166,35 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   // ----------------------------------------------------------- centreline
 
-  private resetCenterline(anchor: EndlessAnchor | null): void {
-    if (anchor) {
-      const idx = Math.round(anchor.s / STEP);
-      this.samples = [
-        {
-          x: anchor.x,
-          y: anchor.y,
-          z: anchor.z,
-          heading: anchor.heading,
-          s: idx * STEP,
-        },
-      ];
-      this.firstIndex = idx;
-    } else {
-      this.samples = [
-        {
-          x: 0,
-          y: landHeight(0, 0),
-          z: 0,
-          heading: 0,
-          s: 0,
-        },
-      ];
-      this.firstIndex = 0;
-    }
+  private resetCenterline(_anchor: EndlessAnchor | null): void {
+    /* The canonical centreline is anchored at the origin: discarding the
+       window lets ensureRange refill it from the deterministic pages, so the
+       road shape at arc length s never depends on the resume anchor. */
+    this.samples = [];
+    this.firstIndex = 0;
   }
 
   private ensureRange(minS: number, maxS: number): void {
+    const needFirst = Math.floor(minS / STEP);
+    const needLast = Math.ceil(maxS / STEP);
     const n = this.samples.length;
-    if (n === 0) return;
-    const firstS = this.firstIndex * STEP;
-    const lastS = firstS + (n - 1) * STEP;
-
-    if (lastS < maxS) {
-      const count = Math.ceil((maxS - lastS) / STEP);
-      let cur = this.samples[n - 1];
-      for (let k = 0; k < count; k++) {
-        const s = cur.s + STEP;
-        const heading = cur.heading + roadCurvature(s - STEP * 0.5) * STEP;
-        const x = cur.x + Math.sin(heading) * STEP;
-        const z = cur.z + Math.cos(heading) * STEP;
-        const target = landHeight(x, z);
-        let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
-        y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
-        cur = { x, y, z, heading, s };
-        this.samples.push(cur);
-      }
+    if (n === 0) {
+      this.firstIndex = needFirst;
+      const out: CenterSample[] = new Array(needLast - needFirst + 1);
+      for (let i = needFirst; i <= needLast; i++) out[i - needFirst] = canonicalSample(i);
+      this.samples = out;
+      return;
     }
-
-    if (firstS > minS) {
-      const count = Math.ceil((firstS - minS) / STEP);
+    const lastIdx = this.firstIndex + n - 1;
+    if (lastIdx < needLast) {
+      for (let i = lastIdx + 1; i <= needLast; i++) this.samples.push(canonicalSample(i));
+    }
+    if (this.firstIndex > needFirst) {
+      const count = this.firstIndex - needFirst;
       const prefix: CenterSample[] = new Array(count);
-      let cur = this.samples[0];
-      for (let k = 0; k < count; k++) {
-        const s = cur.s - STEP;
-        const heading = cur.heading - roadCurvature(s + STEP * 0.5) * STEP;
-        const x = cur.x - Math.sin(heading) * STEP;
-        const z = cur.z - Math.cos(heading) * STEP;
-        const target = landHeight(x, z);
-        let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
-        y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
-        cur = { x, y, z, heading, s };
-        prefix[count - 1 - k] = cur;
-      }
+      for (let k = 0; k < count; k++) prefix[k] = canonicalSample(needFirst + k);
       this.samples = prefix.concat(this.samples);
-      this.firstIndex -= count;
+      this.firstIndex = needFirst;
     }
   }
 
@@ -1181,14 +1294,42 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const hi = Math.min(n - 1, center + span);
     let bestD2 = Number.POSITIVE_INFINITY;
     let best = clamp(center, 0, n - 1);
-    for (let i = lo; i <= hi; i++) {
-      const p = this.samples[i];
-      const dx = p.x - x;
-      const dz = p.z - z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = i;
+    /* Far scans (tiles, horizon sectors) cover hundreds of samples; a coarse
+       stride over the same window followed by an exact refinement around the
+       best coarse sample finds the same minimum for a fraction of the work. */
+    if (hi - lo > 32) {
+      for (let i = lo; i <= hi; i += 8) {
+        const p = this.samples[i];
+        const dx = p.x - x;
+        const dz = p.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = i;
+        }
+      }
+      const rlo = Math.max(lo, best - 8);
+      const rhi = Math.min(hi, best + 8);
+      for (let i = rlo; i <= rhi; i++) {
+        const p = this.samples[i];
+        const dx = p.x - x;
+        const dz = p.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = i;
+        }
+      }
+    } else {
+      for (let i = lo; i <= hi; i++) {
+        const p = this.samples[i];
+        const dx = p.x - x;
+        const dz = p.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = i;
+        }
       }
     }
     const p = this.samples[best];
@@ -1266,6 +1407,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         rIdx.push(a, c, b, b, c, d);
       }
       roadGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+      roadGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(roadRows * 2 * 3), 3));
       roadGeo.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
       roadGeo.setIndex(rIdx);
       const road = new THREE.Mesh(roadGeo, this.asphaltMat);
@@ -1276,23 +1418,35 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       road.updateMatrix();
       group.add(road);
 
+      /* Shoulder rows carry 4 top vertices (outer/inner left, inner/outer
+         right) plus 2 outer skirt vertices dropping below the outer edge. */
       const shoulderGeo = new THREE.BufferGeometry();
-      const sPos = new Float32Array(roadRows * 4 * 3);
-      const sUv = new Float32Array(roadRows * 4 * 2);
+      const sPos = new Float32Array(roadRows * 6 * 3);
+      const sUv = new Float32Array(roadRows * 6 * 2);
       const sIdx: number[] = [];
       for (let i = 0; i < roadRows - 1; i++) {
-        const a = i * 4;
+        const a = i * 6;
         const b = a + 1;
         const c = a + 2;
         const d = a + 3;
         const e = a + 4;
         const f = a + 5;
-        const g = a + 6;
-        const h = a + 7;
-        sIdx.push(a, e, b, b, e, f);
-        sIdx.push(c, g, d, d, g, h);
+        const na = a + 6;
+        const nb = b + 6;
+        const nc = c + 6;
+        const nd = d + 6;
+        const ne = e + 6;
+        const nf = f + 6;
+        sIdx.push(a, na, b, b, na, nb);
+        sIdx.push(c, nc, d, d, nc, nd);
+        sIdx.push(a, e, na, e, ne, na);
+        sIdx.push(d, nd, f, f, nd, nf);
       }
       shoulderGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+      shoulderGeo.setAttribute(
+        'normal',
+        new THREE.BufferAttribute(new Float32Array(roadRows * 6 * 3), 3),
+      );
       shoulderGeo.setAttribute('uv', new THREE.BufferAttribute(sUv, 2));
       shoulderGeo.setIndex(sIdx);
       const shoulder = new THREE.Mesh(shoulderGeo, this.gravelMat);
@@ -1319,6 +1473,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         railIdx.push(c, g, d, d, g, h);
       }
       railGeo.setAttribute('position', new THREE.BufferAttribute(railPos, 3));
+      railGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(roadRows * 4 * 3), 3));
       railGeo.setIndex(railIdx);
       const rail = new THREE.Mesh(railGeo, this.metalMat);
       rail.name = 'endless-guardrail';
@@ -1350,6 +1505,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         }
       }
       bridgeGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+      bridgeGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(roadRows * 6 * 3), 3));
       bridgeGeo.setAttribute('uv', new THREE.BufferAttribute(bUv, 2));
       bridgeGeo.setIndex(bIdx);
       const bridge = new THREE.Mesh(bridgeGeo, this.bridgeMat);
@@ -1410,6 +1566,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
       const slotObj: StripSlot = {
         chunk: Number.NaN,
+        building: Number.NaN,
         group,
         terrain,
         road,
@@ -1436,48 +1593,375 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
   }
 
-  private resetChunks(): void {
+  /** Hard reset of the streamed strip, tile and horizon pools (jump/start). */
+  private resetStreaming(): void {
     for (const slot of this.stripSlots) {
       slot.chunk = Number.NaN;
+      slot.building = Number.NaN;
       slot.group.visible = false;
+      slot.railColliders.length = 0;
+      slot.propColliders.length = 0;
+      slot.minX = Number.POSITIVE_INFINITY;
+      slot.maxX = Number.NEGATIVE_INFINITY;
+      slot.minZ = Number.POSITIVE_INFINITY;
+      slot.maxZ = Number.NEGATIVE_INFINITY;
     }
+    this.buildSlot = null;
+    this.buildChunkNo = Number.NaN;
+    this.buildPhase = 0;
+    this.buildWorkMs = 0;
+    this.chunkQueue.length = 0;
+    this.wantedChunks.clear();
+    this.prefetchChunks.clear();
+    this.chunkTargetFirst = Number.NaN;
+    this.chunkTargetLast = Number.NaN;
+    this.prefetchAhead = Number.NaN;
+    this.prefetchBehind = Number.NaN;
     this.stripReady = true;
+    for (const slot of this.tiles.values()) {
+      slot.mesh.visible = false;
+      slot.key = '';
+      this.freeTiles.push(slot);
+    }
+    this.tiles.clear();
+    this.tileQueue.length = 0;
+    this.rebuildQueue.length = 0;
+    this.tileQueued.clear();
+    this.rebuildQueued.clear();
+    this.wantedTiles.clear();
+    this.lastTileKey = '';
+    for (const g of this.skirtGroups) g.visible = false;
+    this.skirtVisibleBuf = -1;
+    this.skirtBuildBuf = -1;
+    this.skirtVisible = false;
+    this.skirtActiveCx = Number.NaN;
+    this.skirtActiveCz = Number.NaN;
+    this.skirtTargetCx = Number.NaN;
+    this.skirtTargetCz = Number.NaN;
+    this.skirtNextSector = 0;
+    this.skirtQueue = 0;
   }
 
-  private ensureChunks(): void {
+  /** Priority of a missing chunk relative to the player (smaller first). */
+  private chunkPriority(chunk: number): number {
+    const start = chunk * CHUNK_LEN;
+    const end = start + CHUNK_LEN;
+    if (this.playerS < start) return start - this.playerS + 0.01;
+    if (this.playerS > end) return this.playerS - end + 0.02;
+    return 0;
+  }
+
+  private isChunkComplete(chunk: number): boolean {
+    for (let i = 0; i < this.stripSlots.length; i++) {
+      if (this.stripSlots[i].chunk === chunk) return true;
+    }
+    return false;
+  }
+
+  private isChunkKnown(chunk: number): boolean {
+    if (this.buildChunkNo === chunk) return true;
+    return this.isChunkComplete(chunk);
+  }
+
+  private allWantedChunksComplete(): boolean {
+    for (const c of this.wantedChunks) {
+      if (!this.isChunkComplete(c)) return false;
+    }
+    return true;
+  }
+
+  /** Queue every missing wanted chunk (nearest from the player first), then
+   * the prefetched neighbours. Reuses scratch arrays; no per-frame churn. */
+  private fillChunkQueue(): void {
+    const missingWanted = this.missingWantedScratch;
+    missingWanted.length = 0;
+    for (const c of this.wantedChunks) {
+      if (!this.isChunkKnown(c)) missingWanted.push(c);
+    }
+    missingWanted.sort((a, b) => this.chunkPriority(a) - this.chunkPriority(b));
+    const missingPrefetch = this.missingPrefetchScratch;
+    missingPrefetch.length = 0;
+    for (const c of this.prefetchChunks) {
+      if (this.wantedChunks.has(c) || this.isChunkKnown(c)) continue;
+      missingPrefetch.push(c);
+    }
+    missingPrefetch.sort((a, b) => this.chunkPriority(a) - this.chunkPriority(b));
+    this.chunkQueue.length = 0;
+    for (let i = 0; i < missingWanted.length; i++) {
+      this.chunkQueue.push(missingWanted[i]);
+    }
+    for (let i = 0; i < missingPrefetch.length; i++) {
+      this.chunkQueue.push(missingPrefetch[i]);
+    }
+  }
+
+  /** Abandon an in-flight chunk build whose chunk is no longer targeted. */
+  private cancelBuild(): void {
+    const slot = this.buildSlot;
+    if (slot) {
+      slot.building = Number.NaN;
+      slot.group.visible = false;
+      slot.railColliders.length = 0;
+      slot.propColliders.length = 0;
+      slot.minX = Number.POSITIVE_INFINITY;
+      slot.maxX = Number.NEGATIVE_INFINITY;
+      slot.minZ = Number.POSITIVE_INFINITY;
+      slot.maxZ = Number.NEGATIVE_INFINITY;
+    }
+    this.buildSlot = null;
+    this.buildChunkNo = Number.NaN;
+    this.buildPhase = 0;
+    this.buildWorkMs = 0;
+  }
+
+  /**
+   * Reconcile the desired strip window with the loaded/building slots:
+   * the 8 visible chunks follow the player window while the two adjacent
+   * chunks stay warm (hidden) in the spare CHUNK_POOL slots. Target-set
+   * changes are rare (chunk boundaries); centreline growth is checked every
+   * frame so newly appended arcs only mark nearby tiles for rebuild.
+   */
+  private syncChunkTargets(): void {
     if (!this.stripReady) return;
     const first = Math.floor((this.playerS - STRIP_BEHIND) / CHUNK_LEN);
     const last = Math.floor((this.playerS + STRIP_AHEAD) / CHUNK_LEN);
-    const wanted = new Set<number>();
-    for (let c = first; c <= last; c++) wanted.add(c);
+    let targetsChanged = false;
+    if (first !== this.chunkTargetFirst || last !== this.chunkTargetLast) {
+      this.chunkTargetFirst = first;
+      this.chunkTargetLast = last;
+      this.wantedChunks.clear();
+      for (let c = first; c <= last; c++) this.wantedChunks.add(c);
+      targetsChanged = true;
+    }
 
-    let changed = false;
-    for (const slot of this.stripSlots) {
-      if (Number.isFinite(slot.chunk) && !wanted.has(slot.chunk)) {
-        slot.chunk = Number.NaN;
-        slot.group.visible = false;
-        changed = true;
+    /* Hysteresis: prefetch starts within 1.5 chunk lengths of the window
+       boundary and is kept until well past it (1.5 * CHUNK_LEN > the full
+       window-edge span of one chunk, so both neighbours remain resident). */
+    const wantAhead =
+      (last + 1) * CHUNK_LEN - (this.playerS + STRIP_AHEAD) <= CHUNK_PREFETCH_HYSTERESIS
+        ? last + 1
+        : Number.NaN;
+    const wantBehind =
+      this.playerS - (first + 1) * CHUNK_LEN <= CHUNK_PREFETCH_HYSTERESIS
+        ? first - 1
+        : Number.NaN;
+    if (wantAhead !== this.prefetchAhead || wantBehind !== this.prefetchBehind) {
+      this.prefetchAhead = wantAhead;
+      this.prefetchBehind = wantBehind;
+      this.prefetchChunks.clear();
+      if (Number.isFinite(wantAhead)) this.prefetchChunks.add(wantAhead);
+      if (Number.isFinite(wantBehind) && wantBehind !== wantAhead) {
+        this.prefetchChunks.add(wantBehind);
       }
+      targetsChanged = true;
     }
-    for (const c of wanted) {
-      let slot = this.stripSlots.find((s) => s.chunk === c);
-      if (slot) continue;
-      slot = this.stripSlots.find((s) => !Number.isFinite(s.chunk));
-      if (!slot) break;
-      this.buildChunk(slot, c);
-      changed = true;
+
+    if (targetsChanged) {
+      if (
+        this.buildSlot &&
+        !this.wantedChunks.has(this.buildChunkNo) &&
+        !this.prefetchChunks.has(this.buildChunkNo)
+      ) {
+        this.cancelBuild();
+      }
+      for (const slot of this.stripSlots) {
+        if (Number.isFinite(slot.chunk) && this.wantedChunks.has(slot.chunk)) {
+          slot.group.visible = true;
+        }
+      }
+      if (this.allWantedChunksComplete()) this.retireLingeringChunks();
+      this.fillChunkQueue();
     }
-    if (changed) this.stripVersion++;
+
+    const oldLastS =
+      this.samples.length > 0
+        ? this.firstIndex * STEP + (this.samples.length - 1) * STEP
+        : Number.NaN;
+    this.ensureRange((first - 1) * CHUNK_LEN - 80, (last + 2) * CHUNK_LEN + 80);
+    const newLastS = this.firstIndex * STEP + (this.samples.length - 1) * STEP;
+    if (Number.isFinite(oldLastS) && newLastS > oldLastS + 0.5) {
+      this.markTilesForArc(oldLastS, newLastS);
+    }
   }
 
-  private buildChunk(slot: StripSlot, chunk: number): void {
+  /**
+   * Pick a slot for a new chunk build: an empty slot first, otherwise a cached
+   * chunk that is neither wanted nor a prefetch neighbour (farthest first).
+   * Existing wanted chunks are never overwritten; their replacement is built
+   * in another slot and only retired once the new chunk is complete.
+   */
+  private acquireSlotForBuild(): StripSlot | null {
+    for (const slot of this.stripSlots) {
+      if (!Number.isFinite(slot.chunk) && !Number.isFinite(slot.building)) return slot;
+    }
+    let best: StripSlot | null = null;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    for (const slot of this.stripSlots) {
+      if (!Number.isFinite(slot.chunk) || Number.isFinite(slot.building)) continue;
+      if (slot === this.buildSlot) continue;
+      if (this.wantedChunks.has(slot.chunk) || this.prefetchChunks.has(slot.chunk)) continue;
+      const score = Math.abs((slot.chunk + 0.5) * CHUNK_LEN - this.playerS);
+      if (score > bestScore) {
+        bestScore = score;
+        best = slot;
+      }
+    }
+    if (!best) {
+      for (const slot of this.stripSlots) {
+        if (!Number.isFinite(slot.chunk) || Number.isFinite(slot.building)) continue;
+        if (this.wantedChunks.has(slot.chunk)) continue;
+        const score = Math.abs((slot.chunk + 0.5) * CHUNK_LEN - this.playerS);
+        if (score > bestScore) {
+          bestScore = score;
+          best = slot;
+        }
+      }
+    }
+    if (!best) return null;
+    best.chunk = Number.NaN;
+    best.group.visible = false;
+    best.railColliders.length = 0;
+    best.propColliders.length = 0;
+    return best;
+  }
+
+  /** Hide every complete out-of-window chunk once replacements are ready. */
+  private retireLingeringChunks(): void {
+    for (const slot of this.stripSlots) {
+      if (Number.isFinite(slot.chunk) && !this.wantedChunks.has(slot.chunk)) {
+        slot.group.visible = false;
+      }
+    }
+  }
+
+  private beginBuild(slot: StripSlot, chunk: number): void {
+    slot.building = chunk;
+    slot.group.visible = false;
+    slot.railColliders.length = 0;
+    slot.propColliders.length = 0;
+    slot.minX = Number.POSITIVE_INFINITY;
+    slot.maxX = Number.NEGATIVE_INFINITY;
+    slot.minZ = Number.POSITIVE_INFINITY;
+    slot.maxZ = Number.NEGATIVE_INFINITY;
+    this.buildSlot = slot;
+    this.buildChunkNo = chunk;
+    this.buildPhase = 0;
+    this.buildWorkMs = 0;
+  }
+
+  private finishBuild(slot: StripSlot, chunk: number): void {
+    slot.building = Number.NaN;
+    slot.chunk = chunk;
+    this.updateSlotBounds(slot);
+    slot.group.visible = this.wantedChunks.has(chunk);
+    if (slot.group.visible && this.allWantedChunksComplete()) {
+      this.retireLingeringChunks();
+    }
+    this.chunkBuilds++;
+    if (this.buildWorkMs > this.chunkBuildMs) this.chunkBuildMs = this.buildWorkMs;
+    this.buildSlot = null;
+    this.buildChunkNo = Number.NaN;
+    this.buildPhase = 0;
+    this.buildWorkMs = 0;
+  }
+
+  /**
+   * Begin a budgeted chunk build. Phase 0 runs on the next streaming slice;
+   * phases cover terrain, road/shoulder/viaduct, structures, guardrails and
+   * scenery. Returns true when work was started.
+   */
+  private startNextBuild(): boolean {
+    while (this.chunkQueue.length > 0) {
+      const chunk = this.chunkQueue.shift() as number;
+      if (this.isChunkKnown(chunk)) continue;
+      const slot = this.acquireSlotForBuild();
+      if (!slot) {
+        this.chunkQueue.unshift(chunk);
+        return false;
+      }
+      this.beginBuild(slot, chunk);
+      return true;
+    }
+    return false;
+  }
+
+  private runBuildPhase(): void {
+    const slot = this.buildSlot;
+    if (!slot) return;
+    const chunk = this.buildChunkNo;
+    const phase = this.buildPhase;
+    const t0 = performance.now();
+    let finished = false;
+    switch (phase) {
+      case 0:
+        this.buildChunkTerrain(slot, chunk);
+        this.buildPhase = 1;
+        break;
+      case 1:
+        this.buildChunkRoad(slot, chunk);
+        this.buildPhase = 2;
+        break;
+      case 2:
+        this.buildChunkStructures(slot, chunk);
+        this.buildPhase = 3;
+        break;
+      case 3:
+        this.buildChunkRails(slot, chunk);
+        this.buildPhase = 4;
+        break;
+      default:
+        this.buildChunkScenery(slot, chunk);
+        finished = true;
+        break;
+    }
+    const phaseMs = performance.now() - t0;
+    this.buildWorkMs += phaseMs;
+    if (finished) this.finishBuild(slot, chunk);
+  }
+
+  /** Process chunk phases within the frame budget, always starting work. */
+  private runChunkSlice(deadline: number): void {
+    let didPhase = false;
+    for (;;) {
+      if (!this.buildSlot) {
+        if (!this.startNextBuild()) break;
+      }
+      if (didPhase && performance.now() >= deadline) break;
+      this.runBuildPhase();
+      didPhase = true;
+      if (performance.now() >= deadline) break;
+    }
+  }
+
+  /** Complete one chunk synchronously (start/teleport: all phases, no budget). */
+  private buildChunkSync(chunk: number): boolean {
+    const slot = this.acquireSlotForBuild();
+    if (!slot) return false;
+    this.beginBuild(slot, chunk);
+    while (this.buildSlot && this.buildChunkNo === chunk) this.runBuildPhase();
+    return true;
+  }
+
+  /** Synchronous streaming rebuild for start(), teleportTo() and jumps. */
+  private rebuildStreaming(px: number, pz: number): void {
+    this.resetStreaming();
+    this.syncChunkTargets();
+    const wanted = Array.from(this.wantedChunks);
+    wanted.sort((a, b) => this.chunkPriority(a) - this.chunkPriority(b));
+    for (let i = 0; i < wanted.length; i++) {
+      if (!this.isChunkComplete(wanted[i])) this.buildChunkSync(wanted[i]);
+    }
+    this.fillChunkQueue();
+    this.ensureTiles(px, pz, true);
+    this.forceSkirt(px, pz);
+  }
+
+  /** Chunk phase 0: terrain strip with seam-continuous boundary normals. */
+  private buildChunkTerrain(slot: StripSlot, chunk: number): void {
     const startS = chunk * CHUNK_LEN;
-    this.ensureRange(startS - 80, startS + CHUNK_LEN + 80);
     const smp = this.sampleOut;
     const cols = LATERALS.length;
     const rows = CHUNK_SEGMENTS + 1;
-
-    // --- terrain strip -----------------------------------------------------
     const terrainGeo = slot.terrain.geometry;
     const tPos = terrainGeo.getAttribute('position') as THREE.BufferAttribute;
     const tUv = terrainGeo.getAttribute('uv') as THREE.BufferAttribute;
@@ -1498,6 +1982,65 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     tUv.needsUpdate = true;
     terrainGeo.computeVertexNormals();
     const tNrm = terrainGeo.getAttribute('normal') as THREE.BufferAttribute;
+
+    /* Seam normals: interior normals come from the mesh; boundary rows and
+       columns use the shared strip height sampled one step outside the chunk,
+       so both sides of every 240 m seam (and the lateral edges) get identical
+       central-difference normals. */
+    const rowStep = CHUNK_LEN / CHUNK_SEGMENTS;
+    const smp2 = this.sampleOut2;
+    const outStart = new Float32Array(cols);
+    const outEnd = new Float32Array(cols);
+    for (let c = 0; c < cols; c++) {
+      const lat = LATERALS[c];
+      this.sampleAt(startS - rowStep, smp2);
+      let x = smp2.x + smp2.rx * lat;
+      let z = smp2.z + smp2.rz * lat;
+      outStart[c] = this.stripHeight(smp2, lat, x, z);
+      this.sampleAt(startS + CHUNK_LEN + rowStep, smp2);
+      x = smp2.x + smp2.rx * lat;
+      z = smp2.z + smp2.rz * lat;
+      outEnd[c] = this.stripHeight(smp2, lat, x, z);
+    }
+    const dLatL = LATERALS[1] - LATERALS[0];
+    const dLatR = LATERALS[cols - 1] - LATERALS[cols - 2];
+    const latL = LATERALS[0] - dLatL;
+    const latR = LATERALS[cols - 1] + dLatR;
+    const outL = new Float32Array(rows);
+    const outR = new Float32Array(rows);
+    for (let r = 0; r < rows; r++) {
+      const s = startS + (r / CHUNK_SEGMENTS) * CHUNK_LEN;
+      this.sampleAt(s, smp2);
+      let x = smp2.x + smp2.rx * latL;
+      let z = smp2.z + smp2.rz * latL;
+      outL[r] = this.stripHeight(smp2, latL, x, z);
+      x = smp2.x + smp2.rx * latR;
+      z = smp2.z + smp2.rz * latR;
+      outR[r] = this.stripHeight(smp2, latR, x, z);
+    }
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (r > 0 && r < rows - 1 && c > 0 && c < cols - 1) continue;
+        const i = r * cols + c;
+        const s = startS + (r / CHUNK_SEGMENTS) * CHUNK_LEN;
+        this.sampleAt(s, smp2);
+        let dhds: number;
+        if (r === 0) dhds = (tPos.getY(i + cols) - outStart[c]) / (2 * rowStep);
+        else if (r === rows - 1) dhds = (outEnd[c] - tPos.getY(i - cols)) / (2 * rowStep);
+        else dhds = (tPos.getY(i + cols) - tPos.getY(i - cols)) / (2 * rowStep);
+        let dhdl: number;
+        if (c === 0) dhdl = (tPos.getY(i + 1) - outL[r]) / (2 * dLatL);
+        else if (c === cols - 1) dhdl = (outR[r] - tPos.getY(i - 1)) / (2 * dLatR);
+        else dhdl = (tPos.getY(i + 1) - tPos.getY(i - 1)) / (LATERALS[c + 1] - LATERALS[c - 1]);
+        const nx = -dhds * smp2.tx - dhdl * smp2.rx;
+        const ny = 1;
+        const nz = -dhds * smp2.tz - dhdl * smp2.rz;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        tNrm.setXYZ(i, nx / len, ny / len, nz / len);
+      }
+    }
+    tNrm.needsUpdate = true;
+
     const tCol = terrainGeo.getAttribute('color') as THREE.BufferAttribute;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -1511,11 +2054,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
     tCol.needsUpdate = true;
     terrainGeo.computeBoundingSphere();
+  }
+
+  /** Chunk phase 1: asphalt, shoulders + outer skirt, viaduct deck. */
+  private buildChunkRoad(slot: StripSlot, chunk: number): void {
+    const startS = chunk * CHUNK_LEN;
+    const smp = this.sampleOut;
+    const nb = this.neighborBehind;
+    const na = this.neighborAhead;
+    const roadRows = Math.round(CHUNK_LEN / STEP) + 1;
 
     // --- asphalt -----------------------------------------------------------
-    const roadRows = Math.round(CHUNK_LEN / STEP) + 1;
     const roadGeo = slot.road.geometry;
     const rPos = roadGeo.getAttribute('position') as THREE.BufferAttribute;
+    const rNrm = roadGeo.getAttribute('normal') as THREE.BufferAttribute;
     const rUv = roadGeo.getAttribute('uv') as THREE.BufferAttribute;
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
@@ -1526,143 +2078,110 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       const v = s / 12;
       rUv.setXY(i * 2, 0, v);
       rUv.setXY(i * 2 + 1, 1, v);
+
+      /* Seam-continuous normals: tangents sample the canonical centreline
+         one step before/after the row, so rows on shared chunk boundaries
+         evaluate the exact same normal on both sides. */
+      this.sampleAt(s - STEP, nb);
+      this.sampleAt(s + STEP, na);
+      const y0 = nb.y + bridgeLift(s - STEP) + ROAD_LIFT;
+      const y1 = na.y + bridgeLift(s + STEP) + ROAD_LIFT;
+      const tx = na.x - nb.x;
+      const ty = y1 - y0;
+      const tz = na.z - nb.z;
+      let nx = ty * smp.rz;
+      let ny = tz * smp.rx - tx * smp.rz;
+      let nz = -ty * smp.rx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      rNrm.setXYZ(i * 2, nx, ny, nz);
+      rNrm.setXYZ(i * 2 + 1, nx, ny, nz);
     }
     rPos.needsUpdate = true;
+    rNrm.needsUpdate = true;
     rUv.needsUpdate = true;
-    roadGeo.computeVertexNormals();
     roadGeo.computeBoundingSphere();
 
-    // --- gravel shoulders --------------------------------------------------
+    // --- gravel shoulders + outer skirt ------------------------------------
     const shoulderGeo = slot.shoulder.geometry;
     const sPos = shoulderGeo.getAttribute('position') as THREE.BufferAttribute;
+    const sNrm = shoulderGeo.getAttribute('normal') as THREE.BufferAttribute;
     const sUv = shoulderGeo.getAttribute('uv') as THREE.BufferAttribute;
     const offs = [-SHOULDER_OUTER, -ROAD_HALF, ROAD_HALF, SHOULDER_OUTER];
+    const uSkirt = SHOULDER_OUTER / 4 + 0.12;
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
       const y = smp.y + bridgeLift(s) + SHOULDER_LIFT;
       for (let k = 0; k < 4; k++) {
         const lat = offs[k];
-        const idx = i * 4 + k;
+        const idx = i * 6 + k;
         sPos.setXYZ(idx, smp.x + smp.rx * lat, y, smp.z + smp.rz * lat);
         sUv.setXY(idx, lat / 4, s / 4);
       }
+      const dropY = y - SHOULDER_SKIRT_DEPTH;
+      const lx = smp.x - smp.rx * SHOULDER_OUTER;
+      const lz = smp.z - smp.rz * SHOULDER_OUTER;
+      const rx = smp.x + smp.rx * SHOULDER_OUTER;
+      const rz = smp.z + smp.rz * SHOULDER_OUTER;
+      sPos.setXYZ(i * 6 + 4, lx, dropY, lz);
+      sUv.setXY(i * 6 + 4, uSkirt, s / 4);
+      sPos.setXYZ(i * 6 + 5, rx, dropY, rz);
+      sUv.setXY(i * 6 + 5, uSkirt, s / 4);
+
+      this.sampleAt(s - STEP, nb);
+      this.sampleAt(s + STEP, na);
+      for (let k = 0; k < 4; k++) {
+        const lat = offs[k];
+        const p0y = nb.y + bridgeLift(s - STEP) + SHOULDER_LIFT;
+        const p1y = na.y + bridgeLift(s + STEP) + SHOULDER_LIFT;
+        const tx = na.x + na.rx * lat - (nb.x + nb.rx * lat);
+        const ty = p1y - p0y;
+        const tz = na.z + na.rz * lat - (nb.z + nb.rz * lat);
+        let nx = ty * smp.rz;
+        let ny = tz * smp.rx - tx * smp.rz;
+        let nz = -ty * smp.rx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        nx /= len;
+        ny /= len;
+        nz /= len;
+        sNrm.setXYZ(i * 6 + k, nx, ny, nz);
+      }
+      /* Outer skirt faces: vertical drops, outward normals from the lateral
+         tangent at the outer shoulder edge. */
+      let tx = na.x - na.rx * SHOULDER_OUTER - (nb.x - nb.rx * SHOULDER_OUTER);
+      let tz = na.z - na.rz * SHOULDER_OUTER - (nb.z - nb.rz * SHOULDER_OUTER);
+      let len = Math.hypot(tx, tz) || 1;
+      sNrm.setXYZ(i * 6 + 4, -tz / len, 0, tx / len);
+      tx = na.x + na.rx * SHOULDER_OUTER - (nb.x + nb.rx * SHOULDER_OUTER);
+      tz = na.z + na.rz * SHOULDER_OUTER - (nb.z + nb.rz * SHOULDER_OUTER);
+      len = Math.hypot(tx, tz) || 1;
+      sNrm.setXYZ(i * 6 + 5, tz / len, 0, -tx / len);
     }
     sPos.needsUpdate = true;
+    sNrm.needsUpdate = true;
     sUv.needsUpdate = true;
-    shoulderGeo.computeVertexNormals();
     shoulderGeo.computeBoundingSphere();
-
-    // --- guardrails + colliders -------------------------------------------
-    // Sealed on every chunk: the endless mode is a pure highway run, so there
-    // is no invisible exit into un-collidable terrain.
-    const railActive = true;
-    slot.railActive = railActive;
-    slot.rail.visible = railActive;
-    slot.posts.visible = railActive;
-    slot.railColliders.length = 0;
-    slot.propColliders.length = 0;
-    slot.minX = Number.POSITIVE_INFINITY;
-    slot.maxX = Number.NEGATIVE_INFINITY;
-    slot.minZ = Number.POSITIVE_INFINITY;
-    slot.maxZ = Number.NEGATIVE_INFINITY;
-    if (railActive) {
-      const railGeo = slot.rail.geometry;
-      const railPos = railGeo.getAttribute('position') as THREE.BufferAttribute;
-      const off = SHOULDER_OUTER + 0.16;
-      for (let i = 0; i < roadRows; i++) {
-        const s = startS + i * STEP;
-        this.sampleAt(s, smp);
-        const lift = bridgeLift(s);
-        for (let k = 0; k < 4; k++) {
-          const side = k < 2 ? -1 : 1;
-          const top = k % 2 === 1;
-          const lat = side * off;
-          const idx = i * 4 + k;
-          railPos.setXYZ(
-            idx,
-            smp.x + smp.rx * lat,
-            smp.y + lift + (top ? 0.84 : 0.46),
-            smp.z + smp.rz * lat,
-          );
-        }
-      }
-      railPos.needsUpdate = true;
-      railGeo.computeVertexNormals();
-      railGeo.computeBoundingSphere();
-
-      let postCount = 0;
-      for (let side = -1; side <= 1; side += 2) {
-        for (
-          let s = startS + 6;
-          s < startS + CHUNK_LEN && postCount < slot.posts.instanceMatrix.count;
-          s += RAIL_POST_SPACING
-        ) {
-          this.sampleAt(s, smp);
-          const lat = side * off;
-          const x = smp.x + smp.rx * lat;
-          const z = smp.z + smp.rz * lat;
-          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
-          this.matrixScratch.compose(
-            this.posScratch.set(x, smp.y + bridgeLift(s) + 0.37, z),
-            this.quatScratch,
-            this.scaleScratch.set(1, 1, 1),
-          );
-          slot.posts.setMatrixAt(postCount++, this.matrixScratch);
-        }
-      }
-      slot.posts.count = postCount;
-      slot.posts.instanceMatrix.needsUpdate = true;
-
-      /* Thin capsules following the visible rail polyline vertex-for-vertex
-         (3 m segments). Inner face sits 0.05 m inside the rail line; the
-         vertical span [base+0.40, base+0.90] matches the visible beam. */
-      for (let side = -1; side <= 1; side += 2) {
-        const vertexBase = side < 0 ? 0 : 2;
-        for (let i = 0; i < roadRows - 1; i++) {
-          const ia = i * 4 + vertexBase;
-          const ib = (i + 1) * 4 + vertexBase;
-          const ax = railPos.getX(ia);
-          const az = railPos.getZ(ia);
-          const bx = railPos.getX(ib);
-          const bz = railPos.getZ(ib);
-          const ya = railPos.getY(ia) - 0.46;
-          const yb = railPos.getY(ib) - 0.46;
-          const lo = (ya < yb ? ya : yb) + 0.4;
-          const hi = (ya > yb ? ya : yb) + 0.9;
-          pushCapsuleCollider(
-            slot.railColliders,
-            ax,
-            az,
-            bx,
-            bz,
-            RAIL_TUBE,
-            lo,
-            hi,
-            'pole',
-            'rail',
-            `rail-${chunk}-${side < 0 ? 'l' : 'r'}-${i}`,
-          );
-        }
-      }
-    }
 
     // --- bridge deck: concrete fascia + underside --------------------------
     // Buried beneath the verge when grounded; rises smoothly with the ramps
     // into a thick concrete box girder under the elevated pavement.
     const bridgeGeo = slot.bridge.geometry;
     const bPos = bridgeGeo.getAttribute('position') as THREE.BufferAttribute;
+    const bNrm = bridgeGeo.getAttribute('normal') as THREE.BufferAttribute;
     const bUv = bridgeGeo.getAttribute('uv') as THREE.BufferAttribute;
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
       const lift = bridgeLift(s);
       const emerge = smoothstep(0, 0.6, lift);
-      const topY = smp.y + lift + 0.02 - (1 - emerge) * 1.1;
+      const topY = smp.y + lift + SHOULDER_LIFT - 0.004 - (1 - emerge) * 1.1;
       const botY = topY - BRIDGE_DEPTH;
       const base = i * 6;
-      const write = (off: number, lat: number, y: number): void => {
-        bPos.setXYZ(off, smp.x + smp.rx * lat, y, smp.z + smp.rz * lat);
+      const write = (off: number, lat: number, yy: number): void => {
+        bPos.setXYZ(off, smp.x + smp.rx * lat, yy, smp.z + smp.rz * lat);
         bUv.setXY(off, lat / 4, s / 6);
       };
       write(base, -BRIDGE_HALF_SPAN, topY);
@@ -1671,16 +2190,54 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       write(base + 3, BRIDGE_HALF_SPAN, botY);
       write(base + 4, BRIDGE_HALF_SPAN, botY);
       write(base + 5, BRIDGE_HALF_SPAN, topY);
+
+      this.sampleAt(s - STEP, nb);
+      this.sampleAt(s + STEP, na);
+      let tx = na.x - na.rx * BRIDGE_HALF_SPAN - (nb.x - nb.rx * BRIDGE_HALF_SPAN);
+      let tz = na.z - na.rz * BRIDGE_HALF_SPAN - (nb.z - nb.rz * BRIDGE_HALF_SPAN);
+      let len = Math.hypot(tx, tz) || 1;
+      const nlX = -tz / len;
+      const nlZ = tx / len;
+      tx = na.x + na.rx * BRIDGE_HALF_SPAN - (nb.x + nb.rx * BRIDGE_HALF_SPAN);
+      tz = na.z + na.rz * BRIDGE_HALF_SPAN - (nb.z + nb.rz * BRIDGE_HALF_SPAN);
+      len = Math.hypot(tx, tz) || 1;
+      const nrX = tz / len;
+      const nrZ = -tx / len;
+      const yb0 = nb.y + bridgeLift(s - STEP) + SHOULDER_LIFT - 0.004 -
+        (1 - smoothstep(0, 0.6, bridgeLift(s - STEP))) * 1.1 - BRIDGE_DEPTH;
+      const yb1 = na.y + bridgeLift(s + STEP) + SHOULDER_LIFT - 0.004 -
+        (1 - smoothstep(0, 0.6, bridgeLift(s + STEP))) * 1.1 - BRIDGE_DEPTH;
+      const tbx = na.x - nb.x;
+      const tby = yb1 - yb0;
+      const tbz = na.z - nb.z;
+      let nbX = -smp.rz * tby;
+      let nbY = smp.rz * tbx - smp.rx * tbz;
+      let nbZ = smp.rx * tby;
+      const blen = Math.hypot(nbX, nbY, nbZ) || 1;
+      nbX /= blen;
+      nbY /= blen;
+      nbZ /= blen;
+      bNrm.setXYZ(base, nlX, 0, nlZ);
+      bNrm.setXYZ(base + 1, nlX, 0, nlZ);
+      bNrm.setXYZ(base + 2, nbX, nbY, nbZ);
+      bNrm.setXYZ(base + 3, nbX, nbY, nbZ);
+      bNrm.setXYZ(base + 4, nrX, 0, nrZ);
+      bNrm.setXYZ(base + 5, nrX, 0, nrZ);
     }
     bPos.needsUpdate = true;
+    bNrm.needsUpdate = true;
     bUv.needsUpdate = true;
-    bridgeGeo.computeVertexNormals();
     bridgeGeo.computeBoundingSphere();
+  }
+
+  /** Chunk phase 2: bridge piers, lamp masts and highway signs. */
+  private buildChunkStructures(slot: StripSlot, chunk: number): void {
+    const startS = chunk * CHUNK_LEN;
+    const smp = this.sampleOut;
 
     // --- bridge piers: twin columns + cap beam every 34 m ----------------
     let pierCount = 0;
-    const pierFirst =
-      Math.ceil((startS - 20) / PIER_SPACING) * PIER_SPACING + 20;
+    const pierFirst = Math.ceil((startS - 20) / PIER_SPACING) * PIER_SPACING + 20;
     for (
       let s = pierFirst;
       s < startS + CHUNK_LEN - 2 && pierCount <= PIER_CAPACITY - 3;
@@ -1700,9 +2257,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         this.scaleScratch.set(14.4, capH, 2.1),
       );
       slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
-      /* Cap beam: 14.4 x 1.0 x 2.1 m box aligned with the road (local X is
-         lateral, local Z along travel). Overhead for cars on the deck; blocks
-         the chase camera and anything underneath. */
       pushBoxCollider(
         slot.propColliders,
         smp.x,
@@ -1730,7 +2284,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
           this.scaleScratch.set(1.7, height, 1.9),
         );
         slot.piers.setMatrixAt(pierCount++, this.matrixScratch);
-        /* Twin columns: 1.7 x 1.9 m cross-section. */
         pushBoxCollider(
           slot.propColliders,
           cx,
@@ -1763,7 +2316,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         const x = smp.x + smp.rx * lat;
         const z = smp.z + smp.rz * lat;
         const baseY = onBridge
-          ? smp.y + lift + SHOULDER_LIFT
+          ? smp.y + lift + SHOULDER_LIFT - 0.004
           : this.stripHeight(smp, lat, x, z);
         const yaw = smp.heading + (side > 0 ? Math.PI : 0);
         this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
@@ -1775,7 +2328,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         slot.lampPosts.setMatrixAt(lampCount, this.matrixScratch);
         slot.lampHeads.setMatrixAt(lampCount, this.matrixScratch);
         lampCount++;
-        /* Lamp mast: 0.46 m base + 0.16 m pole -> 0.3 m circle, 9.2 m tall. */
         pushCircleCollider(
           slot.propColliders,
           x,
@@ -1816,8 +2368,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         this.scaleScratch.set(1, 1, 1),
       );
       slot.signs.setMatrixAt(signCount++, this.matrixScratch);
-      /* Twin 0.14 m square sign posts (the panel starts at y+2.42, above
-         car height). */
       const signYaw = smp.heading + (side > 0 ? Math.PI : 0);
       const postCos = Math.cos(signYaw);
       const postSin = Math.sin(signYaw);
@@ -1837,9 +2387,114 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
     slot.signs.count = signCount;
     slot.signs.instanceMatrix.needsUpdate = true;
+  }
 
-    // --- trees -------------------------------------------------------------
-    const treeCount = this.placeInstances(
+  /** Chunk phase 3: guardrail ribbons, posts and thin rail capsule colliders. */
+  private buildChunkRails(slot: StripSlot, chunk: number): void {
+    const startS = chunk * CHUNK_LEN;
+    const smp = this.sampleOut;
+    const nb = this.neighborBehind;
+    const na = this.neighborAhead;
+    const roadRows = Math.round(CHUNK_LEN / STEP) + 1;
+    slot.railActive = true;
+    slot.rail.visible = true;
+    slot.posts.visible = true;
+    const railGeo = slot.rail.geometry;
+    const railPos = railGeo.getAttribute('position') as THREE.BufferAttribute;
+    const railNrm = railGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const off = SHOULDER_OUTER + 0.16;
+    for (let i = 0; i < roadRows; i++) {
+      const s = startS + i * STEP;
+      this.sampleAt(s, smp);
+      const lift = bridgeLift(s);
+      for (let k = 0; k < 4; k++) {
+        const side = k < 2 ? -1 : 1;
+        const top = k % 2 === 1;
+        const lat = side * off;
+        const idx = i * 4 + k;
+        railPos.setXYZ(
+          idx,
+          smp.x + smp.rx * lat,
+          smp.y + lift + (top ? 0.84 : 0.46),
+          smp.z + smp.rz * lat,
+        );
+      }
+      this.sampleAt(s - STEP, nb);
+      this.sampleAt(s + STEP, na);
+      let tx = na.x - na.rx * off - (nb.x - nb.rx * off);
+      let tz = na.z - na.rz * off - (nb.z - nb.rz * off);
+      let len = Math.hypot(tx, tz) || 1;
+      railNrm.setXYZ(i * 4, -tz / len, 0, tx / len);
+      railNrm.setXYZ(i * 4 + 1, -tz / len, 0, tx / len);
+      tx = na.x + na.rx * off - (nb.x + nb.rx * off);
+      tz = na.z + na.rz * off - (nb.z + nb.rz * off);
+      len = Math.hypot(tx, tz) || 1;
+      railNrm.setXYZ(i * 4 + 2, tz / len, 0, -tx / len);
+      railNrm.setXYZ(i * 4 + 3, tz / len, 0, -tx / len);
+    }
+    railPos.needsUpdate = true;
+    railNrm.needsUpdate = true;
+    railGeo.computeBoundingSphere();
+
+    let postCount = 0;
+    for (let side = -1; side <= 1; side += 2) {
+      for (
+        let s = startS + 6;
+        s < startS + CHUNK_LEN && postCount < slot.posts.instanceMatrix.count;
+        s += RAIL_POST_SPACING
+      ) {
+        this.sampleAt(s, smp);
+        const lat = side * off;
+        const x = smp.x + smp.rx * lat;
+        const z = smp.z + smp.rz * lat;
+        this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
+        this.matrixScratch.compose(
+          this.posScratch.set(x, smp.y + bridgeLift(s) + 0.37, z),
+          this.quatScratch,
+          this.scaleScratch.set(1, 1, 1),
+        );
+        slot.posts.setMatrixAt(postCount++, this.matrixScratch);
+      }
+    }
+    slot.posts.count = postCount;
+    slot.posts.instanceMatrix.needsUpdate = true;
+
+    /* Thin capsules following the visible rail polyline vertex-for-vertex
+       (3 m segments). Inner face sits 0.05 m inside the rail line; the
+       vertical span [base+0.40, base+0.90] matches the visible beam. */
+    for (let side = -1; side <= 1; side += 2) {
+      const vertexBase = side < 0 ? 0 : 2;
+      for (let i = 0; i < roadRows - 1; i++) {
+        const ia = i * 4 + vertexBase;
+        const ib = (i + 1) * 4 + vertexBase;
+        const ax = railPos.getX(ia);
+        const az = railPos.getZ(ia);
+        const bx = railPos.getX(ib);
+        const bz = railPos.getZ(ib);
+        const ya = railPos.getY(ia) - 0.46;
+        const yb = railPos.getY(ib) - 0.46;
+        const lo = (ya < yb ? ya : yb) + 0.4;
+        const hi = (ya > yb ? ya : yb) + 0.9;
+        pushCapsuleCollider(
+          slot.railColliders,
+          ax,
+          az,
+          bx,
+          bz,
+          RAIL_TUBE,
+          lo,
+          hi,
+          'pole',
+          'rail',
+          `rail-${chunk}-${side < 0 ? 'l' : 'r'}-${i}`,
+        );
+      }
+    }
+  }
+
+  /** Chunk phase 4: trees and bushes. */
+  private buildChunkScenery(slot: StripSlot, chunk: number): void {
+    slot.trees.count = this.placeInstances(
       slot.trees,
       chunk,
       44,
@@ -1848,10 +2503,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       slot.trees.instanceMatrix.count,
       slot.propColliders,
     );
-    slot.trees.count = treeCount;
-
-    // --- bushes / rocks ----------------------------------------------------
-    const bushCount = this.placeInstances(
+    slot.bushes.count = this.placeInstances(
       slot.bushes,
       chunk,
       36,
@@ -1859,11 +2511,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       210,
       slot.bushes.instanceMatrix.count,
     );
-    slot.bushes.count = bushCount;
-
-    slot.chunk = chunk;
-    slot.group.visible = true;
-    this.updateSlotBounds(slot);
   }
 
   /** Recompute a strip slot's collider AABB for query early-out. */
@@ -1983,7 +2630,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   private buildTilePool(): void {
     const rows = TILE_SEGMENTS + 1;
-    for (let i = 0; i < TILE_POOL; i++) {
+    for (let i = 0; i < TILE_POOL + TILE_SPARES; i++) {
       const geo = new THREE.BufferGeometry();
       const pos = new Float32Array(rows * rows * 3);
       const col = new Float32Array(rows * rows * 3);
@@ -2016,17 +2663,56 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   /**
-   * A streamed chunk add/remove changes the strip footprint, so every outer
-   * tile that was already carved against the old strip must be rebuilt.
-   * Rebuilds are queued (not rebuilt synchronously) and drained a few per
-   * frame, keeping the frame budget smooth while old trenches disappear.
+   * Mark only the resident outer tiles touched by a newly appended centreline
+   * arc: their cell AABB enlarged by the carve radius is tested against the
+   * arc AABB. Rebuilds are queued nearest-first and double-buffered later.
    */
-  private queueTileRebuilds(): void {
-    if (this.tileStripVersion === this.stripVersion) return;
-    this.tileStripVersion = this.stripVersion;
-    for (const key of this.tiles.keys()) {
-      if (!this.rebuildQueue.includes(key)) this.rebuildQueue.push(key);
+  private markTilesForArc(s0: number, s1: number): void {
+    if (this.tiles.size === 0 || s1 <= s0) return;
+    const smp = this.sampleOut2;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minZ = Number.POSITIVE_INFINITY;
+    let maxZ = Number.NEGATIVE_INFINITY;
+    const firstIdx = Math.ceil(s0 / STEP);
+    const lastIdx = Math.floor(s1 / STEP);
+    for (let idx = firstIdx; idx <= lastIdx; idx++) {
+      this.sampleAt(idx * STEP, smp);
+      if (smp.x < minX) minX = smp.x;
+      if (smp.x > maxX) maxX = smp.x;
+      if (smp.z < minZ) minZ = smp.z;
+      if (smp.z > maxZ) maxZ = smp.z;
     }
+    if (!Number.isFinite(minX)) return;
+    const radius = STRIP_HALF + 30;
+    const half = TILE_SIZE * 0.5;
+    const marked = this.markedTilesScratch;
+    marked.length = 0;
+    for (const key of this.tiles.keys()) {
+      if (this.rebuildQueued.has(key)) continue;
+      const comma = key.indexOf(',');
+      const cx = Number(key.slice(0, comma)) * TILE_SIZE;
+      const cz = Number(key.slice(comma + 1)) * TILE_SIZE;
+      if (cx + half < minX - radius || cx - half > maxX + radius) continue;
+      if (cz + half < minZ - radius || cz - half > maxZ + radius) continue;
+      marked.push(key);
+    }
+    if (marked.length === 0) return;
+    this.sampleAt(this.playerS, smp);
+    const px = smp.x;
+    const pz = smp.z;
+    const dist2 = (key: string): number => {
+      const comma = key.indexOf(',');
+      const dx = Number(key.slice(0, comma)) * TILE_SIZE - px;
+      const dz = Number(key.slice(comma + 1)) * TILE_SIZE - pz;
+      return dx * dx + dz * dz;
+    };
+    for (let i = 0; i < marked.length; i++) {
+      this.rebuildQueue.push(marked[i]);
+      this.rebuildQueued.add(marked[i]);
+    }
+    /* Existing rebuilds and the newly marked arc tiles stay nearest-first. */
+    this.rebuildQueue.sort((a, b) => dist2(a) - dist2(b));
   }
 
   private ensureTiles(px: number, pz: number, force: boolean): void {
@@ -2046,56 +2732,131 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (const [k, slot] of this.tiles) {
       if (!this.wantedTiles.has(k)) {
         slot.mesh.visible = false;
+        slot.key = '';
         this.tiles.delete(k);
         this.freeTiles.push(slot);
+        this.rebuildQueued.delete(k);
+        this.tileQueued.delete(k);
+      }
+    }
+    for (let i = this.rebuildQueue.length - 1; i >= 0; i--) {
+      const k = this.rebuildQueue[i];
+      if (!this.wantedTiles.has(k) || !this.tiles.has(k)) {
+        this.rebuildQueued.delete(k);
+        this.rebuildQueue.splice(i, 1);
+      }
+    }
+    for (let i = this.tileQueue.length - 1; i >= 0; i--) {
+      const k = this.tileQueue[i];
+      if (!this.wantedTiles.has(k) || this.tiles.has(k)) {
+        this.tileQueued.delete(k);
+        this.tileQueue.splice(i, 1);
       }
     }
 
     if (force) {
-      this.tileQueue.length = 0;
       this.rebuildQueue.length = 0;
-      for (const k of this.wantedTiles) {
-        if (this.tiles.has(k)) continue;
+      this.tileQueue.length = 0;
+      this.rebuildQueued.clear();
+      this.tileQueued.clear();
+      const missing: string[] = [];
+      for (const k of this.wantedTiles) if (!this.tiles.has(k)) missing.push(k);
+      const cx = px;
+      const cz = pz;
+      const dist2 = (k: string): number => {
+        const comma = k.indexOf(',');
+        const dx = Number(k.slice(0, comma)) * TILE_SIZE - cx;
+        const dz = Number(k.slice(comma + 1)) * TILE_SIZE - cz;
+        return dx * dx + dz * dz;
+      };
+      missing.sort((a, b) => dist2(a) - dist2(b));
+      for (let i = 0; i < missing.length; i++) {
         const slot = this.freeTiles.pop();
         if (!slot) break;
-        this.buildTile(slot, k, px, pz);
-        this.tiles.set(k, slot);
+        this.buildTile(slot, missing[i], px, pz);
+        this.tiles.set(missing[i], slot);
       }
-      this.tileStripVersion = this.stripVersion;
       return;
     }
 
-    // Spread fresh tiles over a few frames so crossing a tile edge does not
-    // stall the frame; the far edge is beyond the readable horizon anyway.
+    /* Spread fresh tiles over a few frames so crossing a tile edge does not
+       stall the frame; the far edge is beyond the readable horizon anyway. */
+    const fresh: string[] = [];
     for (const k of this.wantedTiles) {
-      if (this.tiles.has(k) || this.tileQueue.includes(k)) continue;
-      this.tileQueue.push(k);
+      if (this.tiles.has(k) || this.tileQueued.has(k)) continue;
+      fresh.push(k);
+    }
+    if (fresh.length > 0) {
+      const cx = px;
+      const cz = pz;
+      const dist2 = (k: string): number => {
+        const comma = k.indexOf(',');
+        const dx = Number(k.slice(0, comma)) * TILE_SIZE - cx;
+        const dz = Number(k.slice(comma + 1)) * TILE_SIZE - cz;
+        return dx * dx + dz * dz;
+      };
+      fresh.sort((a, b) => dist2(a) - dist2(b));
+      for (let i = 0; i < fresh.length; i++) {
+        this.tileQueue.push(fresh[i]);
+        this.tileQueued.add(fresh[i]);
+      }
     }
   }
 
-  private drainTileQueue(px: number, pz: number, budget: number): void {
-    let built = 0;
-    /* Re-carving existing tiles is the priority: otherwise the coarse outer
-       terrain can poke through fresh strip chunks or keep stale trenches. */
-    while (built < budget && this.rebuildQueue.length > 0) {
-      const key = this.rebuildQueue.shift();
-      if (key === undefined) break;
-      const slot = this.tiles.get(key);
-      if (!slot) continue;
-      this.buildTile(slot, key, px, pz);
-      this.tilesRebuilt++;
-      built += 1;
+  /** Count visible/resident tiles still awaiting a replacement carve. */
+  private countStaleTiles(): number {
+    let stale = 0;
+    for (let i = 0; i < this.rebuildQueue.length; i++) {
+      const slot = this.tiles.get(this.rebuildQueue[i]);
+      if (slot && slot.mesh.visible) stale++;
     }
-    while (built < budget && this.tileQueue.length > 0) {
-      const key = this.tileQueue.shift();
-      if (key === undefined || !this.wantedTiles.has(key) || this.tiles.has(key)) {
+    return stale;
+  }
+
+  /**
+   * Drain rebuild and fresh tile queues inside the remaining frame budget.
+   * Rebuilds build into a spare slot first and only then hide/release the old
+   * mesh, so a stale trench is replaced in one atomic swap.
+   */
+  private drainTiles(px: number, pz: number, deadline: number): void {
+    while (this.rebuildQueue.length > 0) {
+      if (performance.now() >= deadline) break;
+      const key = this.rebuildQueue[0];
+      if (!this.wantedTiles.has(key) || !this.tiles.has(key)) {
+        this.rebuildQueue.shift();
+        this.rebuildQueued.delete(key);
         continue;
       }
+      const spare = this.freeTiles.pop();
+      if (!spare) break;
+      this.rebuildQueue.shift();
+      this.rebuildQueued.delete(key);
+      const t0 = performance.now();
+      this.buildTile(spare, key, px, pz);
+      const ms = performance.now() - t0;
+      if (ms > this.tileRebuildMaxMs) this.tileRebuildMaxMs = ms;
+      const old = this.tiles.get(key);
+      if (old) {
+        old.mesh.visible = false;
+        old.key = '';
+        this.freeTiles.push(old);
+      }
+      this.tiles.set(key, spare);
+      this.tilesRebuilt++;
+    }
+    while (this.tileQueue.length > 0) {
+      if (performance.now() >= deadline) break;
+      const key = this.tileQueue.shift() as string;
+      this.tileQueued.delete(key);
+      if (!this.wantedTiles.has(key) || this.tiles.has(key)) continue;
       const slot = this.freeTiles.pop();
-      if (!slot) return;
+      if (!slot) {
+        this.tileQueue.unshift(key);
+        this.tileQueued.add(key);
+        break;
+      }
       this.buildTile(slot, key, px, pz);
       this.tiles.set(key, slot);
-      built += 1;
     }
   }
 
@@ -2133,9 +2894,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       for (let c = 0; c < rows; c++) {
         const x = startX + c * step;
         const i = r * rows + c;
-        const carve = canCarve ? this.carveAt(x, z, px, pz, hintS) : 0;
-        const y = landHeight(x, z) - carve;
-        pos.setXYZ(i, x, y, z);
+        const baseY = landHeight(x, z);
+        const carve = canCarve ? this.carveAt(x, z, px, pz, hintS, baseY) : 0;
+        pos.setXYZ(i, x, baseY - carve, z);
         uv.setXY(i, x / 4000, z / 4000);
       }
     }
@@ -2149,8 +2910,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
        boundary normals from the shared surface function so adjacent tiles
        meet with identical shading (no tile-grid lighting seams). */
     const surfaceY = (sx: number, sz: number): number => {
-      const carve = canCarve ? this.carveAt(sx, sz, px, pz, hintS) : 0;
-      return landHeight(sx, sz) - carve;
+      const baseY = landHeight(sx, sz);
+      const carve = canCarve ? this.carveAt(sx, sz, px, pz, hintS, baseY) : 0;
+      return baseY - carve;
     };
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < rows; c++) {
@@ -2203,6 +2965,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     px: number,
     pz: number,
     hintS: number,
+    base: number,
   ): number {
     const dx = x - px;
     const dz = z - pz;
@@ -2210,7 +2973,6 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.nearestRoad(x, z, TILE_HINT_SPAN * STEP, hintS);
     const d = this.nrDist;
     if (d > STRIP_HALF) return 0;
-    const base = landHeight(x, z);
     const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
     let stripGround = base + (this.nrY - base) * w;
     stripGround -= bridgeDip(this.nrS, d);
@@ -2245,59 +3007,168 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return h - 2.4;
   }
 
-  private updateSkirt(px: number, pz: number, force: boolean): void {
-    if (!force) {
-      const dx = px - this.skirtX;
-      const dz = pz - this.skirtZ;
-      if (
-        Number.isFinite(this.skirtX) &&
-        dx * dx + dz * dz < SKIRT_REBUILD * SKIRT_REBUILD
-      ) {
-        return;
+  /** Double-buffered pool: two rings of SKIRT_SECTORS sector meshes. */
+  private buildSkirtPool(): void {
+    for (let buf = 0; buf < 2; buf++) {
+      const group = new THREE.Group();
+      group.name = `endless-horizon-${buf}`;
+      group.visible = false;
+      for (let sec = 0; sec < SKIRT_SECTORS; sec++) {
+        const geo = buildSkirtSectorGeometry();
+        const mesh = new THREE.Mesh(geo, this.groundMat);
+        mesh.name = 'endless-horizon';
+        mesh.receiveShadow = false;
+        mesh.castShadow = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.frustumCulled = false;
+        mesh.updateMatrix();
+        group.add(mesh);
+        this.skirtSectorMeshes.push(mesh);
       }
+      this.group.add(group);
+      this.skirtGroups.push(group);
     }
-    this.skirtX = px;
-    this.skirtZ = pz;
+    this.skirtSectorCount = SKIRT_SECTORS * 2;
+    this.skirtQueue = 0;
+  }
 
-    const geo = this.skirtGeo;
+  /** Rebuild one angular sector of the horizon ring around (cx, cz). */
+  private buildSkirtSector(buf: number, sector: number, cx: number, cz: number): void {
+    const mesh = this.skirtSectorMeshes[buf * SKIRT_SECTORS + sector];
+    const geo = mesh.geometry;
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
     const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
     const col = geo.getAttribute('color') as THREE.BufferAttribute;
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
     const rings = SKIRT_RINGS + 1;
-    const segs = SKIRT_SEGMENTS;
+    const cols = SKIRT_SECTOR_SEGS + 3;
+    const segStart = sector * SKIRT_SECTOR_SEGS - 1;
     for (let r = 0; r < rings; r++) {
       const t = r / SKIRT_RINGS;
       const radius = SKIRT_INNER + (SKIRT_OUTER - SKIRT_INNER) * Math.pow(t, 1.62);
-      for (let s = 0; s < segs; s++) {
-        const a = (s / segs) * Math.PI * 2;
-        const x = px + Math.cos(a) * radius;
-        const z = pz + Math.sin(a) * radius;
+      for (let c = 0; c < cols; c++) {
+        const a = ((segStart + c) / SKIRT_SEGMENTS) * Math.PI * 2;
+        const x = cx + Math.cos(a) * radius;
+        const z = cz + Math.sin(a) * radius;
         const y = this.skirtHeight(x, z);
-        const i = r * segs + s;
+        const i = r * cols + c;
         pos.setXYZ(i, x, y, z);
         uv.setXY(i, x / 4000, z / 4000);
       }
     }
     pos.needsUpdate = true;
     uv.needsUpdate = true;
-    geo.computeVertexNormals();
-    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    /* Normals from neighbour grid positions (ghost columns at sector edges
+       match adjacent sectors, so sector seams shade continuously). */
     for (let r = 0; r < rings; r++) {
-      for (let s = 0; s < segs; s++) {
-        const i = r * segs + s;
-        this.terrainColor(
-          pos.getX(i),
-          pos.getZ(i),
-          pos.getY(i),
-          999,
-          nrm.getY(i),
-          col,
-          i,
-        );
+      for (let c = 1; c <= SKIRT_SECTOR_SEGS + 1; c++) {
+        const i = r * cols + c;
+        const iL = i - 1;
+        const iR = i + 1;
+        const iD = r > 0 ? i - cols : i;
+        const iU = r < rings - 1 ? i + cols : i;
+        const tX = pos.getX(iR) - pos.getX(iL);
+        const tY = pos.getY(iR) - pos.getY(iL);
+        const tZ = pos.getZ(iR) - pos.getZ(iL);
+        const rX = pos.getX(iU) - pos.getX(iD);
+        const rY = pos.getY(iU) - pos.getY(iD);
+        const rZ = pos.getZ(iU) - pos.getZ(iD);
+        let nx = tY * rZ - tZ * rY;
+        let ny = tZ * rX - tX * rZ;
+        let nz = tX * rY - tY * rX;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        nx /= len;
+        ny /= len;
+        nz /= len;
+        nrm.setXYZ(i, nx, ny, nz);
+      }
+    }
+    nrm.needsUpdate = true;
+    for (let r = 0; r < rings; r++) {
+      for (let c = 1; c <= SKIRT_SECTOR_SEGS + 1; c++) {
+        const i = r * cols + c;
+        this.terrainColor(pos.getX(i), pos.getZ(i), pos.getY(i), 999, nrm.getY(i), col, i);
       }
     }
     col.needsUpdate = true;
-    this.skirt.visible = true;
+    geo.computeBoundingSphere();
+  }
+
+  /** Re-centre the horizon ring on the quantized player cell. */
+  private skirtTarget(px: number, pz: number): void {
+    if (this.skirtBuildBuf >= 0) return;
+    const cx = Math.round(px / SKIRT_CELL) * SKIRT_CELL;
+    const cz = Math.round(pz / SKIRT_CELL) * SKIRT_CELL;
+    this.skirtTargetCx = cx;
+    this.skirtTargetCz = cz;
+    if (this.skirtVisible && cx === this.skirtActiveCx && cz === this.skirtActiveCz) {
+      this.skirtQueue = 0;
+      return;
+    }
+    this.skirtBuildBuf = this.skirtVisibleBuf >= 0 ? 1 - this.skirtVisibleBuf : 0;
+    this.skirtNextSector = 0;
+    this.skirtQueue = SKIRT_SECTORS;
+    this.skirtGroups[this.skirtBuildBuf].visible = false;
+  }
+
+  /** Build queued sectors within the remaining frame budget (a few per
+   * frame), then swap the completed hidden buffer into view. */
+  private drainSkirt(deadline: number): void {
+    const buf = this.skirtBuildBuf;
+    if (buf < 0) return;
+    const cx = this.skirtTargetCx;
+    const cz = this.skirtTargetCz;
+    let built = 0;
+    while (
+      this.skirtNextSector < SKIRT_SECTORS &&
+      built < SKIRT_SECTORS_PER_FRAME &&
+      performance.now() < deadline
+    ) {
+      const sec = this.skirtNextSector;
+      const t0 = performance.now();
+      this.buildSkirtSector(buf, sec, cx, cz);
+      const ms = performance.now() - t0;
+      if (ms > this.skirtRebuildMs) this.skirtRebuildMs = ms;
+      this.skirtNextSector++;
+      built++;
+      this.skirtQueue = SKIRT_SECTORS - this.skirtNextSector;
+    }
+    if (this.skirtNextSector >= SKIRT_SECTORS) {
+      const prev = this.skirtVisibleBuf;
+      if (prev >= 0) this.skirtGroups[prev].visible = false;
+      this.skirtGroups[buf].visible = true;
+      this.skirtVisibleBuf = buf;
+      this.skirtActiveCx = cx;
+      this.skirtActiveCz = cz;
+      this.skirtVisible = true;
+      this.skirtBuildBuf = -1;
+      this.skirtQueue = 0;
+    }
+  }
+
+  /** Synchronous full horizon build for start()/teleportTo() (no budget). */
+  private forceSkirt(px: number, pz: number): void {
+    const cx = Math.round(px / SKIRT_CELL) * SKIRT_CELL;
+    const cz = Math.round(pz / SKIRT_CELL) * SKIRT_CELL;
+    this.skirtTargetCx = cx;
+    this.skirtTargetCz = cz;
+    this.skirtBuildBuf = -1;
+    this.skirtVisibleBuf = 0;
+    this.skirtVisible = false;
+    this.skirtGroups[0].visible = false;
+    this.skirtGroups[1].visible = false;
+    for (let sec = 0; sec < SKIRT_SECTORS; sec++) {
+      const t0 = performance.now();
+      this.buildSkirtSector(0, sec, cx, cz);
+      const ms = performance.now() - t0;
+      if (ms > this.skirtRebuildMs) this.skirtRebuildMs = ms;
+    }
+    this.skirtGroups[0].visible = true;
+    this.skirtVisible = true;
+    this.skirtActiveCx = cx;
+    this.skirtActiveCz = cz;
+    this.skirtNextSector = 0;
+    this.skirtQueue = 0;
   }
 
   // ---------------------------------------------------------------- traffic
@@ -2859,7 +3730,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       car.s = cand;
       resetLaneAt(car.laneState, ENDLESS_PROFILE, car.dir, pick.lane, 0);
       car.laneState.laneCooldown = 0.8 + this.rand() * 1.5;
-      car.speed = car.cruise;
+      /* Preserve speed continuity across the wrap (only guard bad values). */
+      if (!Number.isFinite(car.speed) || car.speed < 0) car.speed = car.cruise;
       car.stun = 0;
       car.bump = 0;
       car.recycleWait = false;
@@ -3641,7 +4513,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       samples: this.samples.length,
       chunks,
       tiles: this.tiles.size,
-      queuedTiles: this.tileQueue.length,
+      queuedTiles: this.tileQueue.length + this.rebuildQueue.length,
+      chunkQueue: this.chunkQueue.length + (this.buildSlot ? 1 : 0),
+      chunkBuilds: this.chunkBuilds,
+      chunkBuildMs: Math.round(this.chunkBuildMs * 1000) / 1000,
+      chunkSliceMs: Math.round(this.chunkSliceMs * 1000) / 1000,
+      tileQueue: this.tileQueue.length,
+      rebuildQueue: this.rebuildQueue.length,
+      tileRebuildMaxMs: Math.round(this.tileRebuildMaxMs * 1000) / 1000,
+      staleTileFrames: this.staleTileFrames,
+      staleTiles: this.countStaleTiles(),
+      skirtRebuildMs: Math.round(this.skirtRebuildMs * 1000) / 1000,
+      skirtQueue: this.skirtQueue,
+      skirtSectors: this.skirtSectorCount,
+      budgetMs: STREAM_BUDGET_MS,
       cars: this.cars.length,
       forwardCars,
       backwardCars,
@@ -3672,25 +4557,32 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
 // ------------------------------------------------------------- horizon mesh
 
-function buildSkirtGeometry(): THREE.BufferGeometry {
+/**
+ * One angular sector of the horizon ring. Three ghost columns (one on each
+ * side) let normals be computed with the same neighbours as the adjacent
+ * sector; indices only reference the interior columns.
+ */
+function buildSkirtSectorGeometry(): THREE.BufferGeometry {
   const rings = SKIRT_RINGS + 1;
-  const segs = SKIRT_SEGMENTS;
-  const count = rings * segs;
+  const cols = SKIRT_SECTOR_SEGS + 3;
+  const count = rings * cols;
   const pos = new Float32Array(count * 3);
+  const nrm = new Float32Array(count * 3);
   const col = new Float32Array(count * 3);
   const uv = new Float32Array(count * 2);
   const idx: number[] = [];
   for (let r = 0; r < SKIRT_RINGS; r++) {
-    for (let s = 0; s < segs; s++) {
-      const a = r * segs + s;
-      const b = r * segs + ((s + 1) % segs);
-      const c = a + segs;
-      const d = b + segs;
+    for (let s = 0; s < SKIRT_SECTOR_SEGS; s++) {
+      const a = r * cols + s + 1;
+      const b = a + 1;
+      const c = a + cols;
+      const d = b + cols;
       idx.push(a, b, c, b, d, c);
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(idx);
