@@ -1323,6 +1323,17 @@ try {
   let eCycBlockers = { lane0: false, lane1: false };
   if (eCyc.res) {
     const res = eCyc.res;
+    // Capture the staged blockers from the synchronous post-stage snapshot,
+    // not the first polled sample: under remote latencies the blocking cars
+    // have already driven out of the +-16 m window by the time the poll runs.
+    const staged = eCyc.cars ?? [];
+    const near = staged.filter(
+      (x) => x.index !== res.index && x.dir === 1 && !x.parked && Math.abs(x.s - res.s) < 16,
+    );
+    eCycBlockers = {
+      lane0: near.some((x) => x.lane === 0),
+      lane1: near.some((x) => x.lane === 1),
+    };
     const t0 = Date.now();
     while (Date.now() - t0 < 3200) {
       await sleep(70);
@@ -1342,16 +1353,7 @@ try {
       if (!c) break;
       eCycSamples++;
       eCycLast = c;
-      if (eCycSamples === 1) {
-        eCycFirst = c;
-        const near = cars.filter(
-          (x) => x.index !== c.index && x.dir === 1 && !x.parked && Math.abs(x.s - res.s) < 16,
-        );
-        eCycBlockers = {
-          lane0: near.some((x) => x.lane === 0),
-          lane1: near.some((x) => x.lane === 1),
-        };
-      }
+      if (eCycSamples === 1) eCycFirst = c;
       if (c.s < res.s + 40 && c.lane === 2 && c.phase === 'cruise') eCycEntered = true;
       if (eCycEntered && eCycSamples >= 6) break;
     }
@@ -1471,7 +1473,10 @@ try {
   let eBlindInitDef = null;
   if (eBlind.res) {
     const res = eBlind.res;
-    const initial = await page.evaluate(() => window.__HD__.trafficLaneState(true));
+    // Synchronous post-stage fleet snapshot: avoids losing the staged
+    // alongside blockers to remote evaluate latency.
+    const initial =
+      eBlind.cars ?? (await page.evaluate(() => window.__HD__.trafficLaneState(true)));
     validateFleet(initial, 'endless-blind-init', eBlindAcc);
     const me0 = initial.find((c) => c.index === res.index);
     if (me0) {
@@ -1486,7 +1491,10 @@ try {
     }
     eBlindStay = true;
     const t0 = Date.now();
-    while (Date.now() - t0 < 1800) {
+    // Hold for at least 1.8 s and at least 10 polled samples even when each
+    // remote page.evaluate() round-trip is slower than the 100 ms poll.
+    while (Date.now() - t0 < 1800 || eBlindSamples < 10) {
+      if (Date.now() - t0 > 4500) break;
       await sleep(100);
       const sample = await page.evaluate(() => ({
         cars: window.__HD__.trafficLaneState(true),
