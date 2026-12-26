@@ -37,6 +37,9 @@ import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
 import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import type { EndlessNpcStageResult } from './game/endless';
+import { CircuitWorld, type CircuitState } from './game/circuit';
+import { RaceSession, type RaceState } from './game/race-session';
+import { ShowroomPreview, type ShowroomState } from './vehicle/showroom';
 import { SpeedWind } from './fx/speed-wind';
 import {
   colliderPointDistance,
@@ -98,29 +101,38 @@ const traffic = new TrafficSystem(scene, terrain, roads, (x, z, radius) => {
 });
 const wildlife = new WildlifeSystem(scene, terrain, roads);
 const endless = new EndlessDrive(scene, terrain, roads);
+const circuit = new CircuitWorld(scene, roads);
+const race = new RaceSession(circuit, save);
+const showroom = new ShowroomPreview(engine);
 
 /**
- * World sampler router: the endless highway owns the ground while active,
- * otherwise the static terrain answers exactly as before.
+ * World sampler router: the active world (Horizon Ring circuit, endless
+ * highway, or static terrain) owns the ground; collider/camera queries route
+ * through the same facade.
  */
 const world: WorldSampler = {
   get size() {
-    return endless.active ? endless.size : terrain.size;
+    return circuit.active ? circuit.size : endless.active ? endless.size : terrain.size;
   },
   get playableHalf() {
-    /* Endless clamps lateral positions to the rail corridor in `start()`. */
+    /* Endless/circuit clamp themselves; static terrain keeps the prop bounds. */
+    if (circuit.active) return undefined;
     return endless.active ? undefined : props.playableHalf;
   },
   heightAt(x, z) {
+    if (circuit.active) return circuit.heightAt(x, z);
     return endless.active ? endless.heightAt(x, z) : terrain.heightAt(x, z);
   },
   normalAt(x, z, out) {
+    if (circuit.active) return circuit.normalAt(x, z, out);
     return endless.active ? endless.normalAt(x, z, out) : terrain.normalAt(x, z, out);
   },
   surfaceAt(x, z) {
+    if (circuit.active) return circuit.surfaceAt(x, z);
     return endless.active ? endless.surfaceAt(x, z) : terrain.surfaceAt(x, z);
   },
   reliefAt(x, z) {
+    if (circuit.active) return circuit.heightAt(x, z);
     return endless.active ? endless.heightAt(x, z) : terrain.baseHeightAt(x, z);
   },
 };
@@ -172,6 +184,7 @@ function advanceQaMover(dt: number): void {
 
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
+    if (circuit.active) return circuit.queryNear(x, z, radius, out);
     if (endless.active) return endless.queryNear(x, z, radius, out);
     props.queryNear(x, z, radius, out);
     if (trafficEnabled) traffic.queryNear(x, z, radius, out);
@@ -182,6 +195,7 @@ const carColliders: ColliderWorld = {
     return out;
   },
   querySwept(x0, z0, x1, z1, radius, out) {
+    if (circuit.active) return circuit.querySwept(x0, z0, x1, z1, radius, out);
     if (endless.active) return endless.querySwept(x0, z0, x1, z1, radius, out);
     props.querySwept(x0, z0, x1, z1, radius, out);
     if (trafficEnabled) traffic.querySwept(x0, z0, x1, z1, radius, out);
@@ -256,12 +270,14 @@ const menus = new Menus(
     onContinue: () => continueGame(),
     onStartEndless: () => startEndless(),
     onStartSprint: () => startSprint(),
+    onStartTimeTrial: () => startTimeTrial(),
     onResume: () => resumeGame(),
     onRestart: () => restartGame(),
     onSaveQuit: () => saveAndQuit(),
     onQuitToTitle: () => quitToTitle(false),
     onSettingsChange: (updated) => applySettings(updated),
     onVehicleChange: (vehicleId, paint) => selectGarageVehicle(vehicleId, paint),
+    onGarageViewChange: (open, from) => onGarageViewChange(open, from),
     onCameraModeChange: (cameraMode) => announceCameraMode(cameraMode),
   },
   settings,
@@ -278,9 +294,40 @@ function syncVehicleRefs(): void {
   wind.setReference(spec.speedWindRefKph);
 }
 
+let garageOpenFrom: 'title' | 'pause' | null = null;
+
+/** Frame the showroom camera to the garage stage element (CSS px). */
+function updateShowroomStage(): void {
+  if (!garageOpenFrom) return;
+  showroom.setStageRect(menus.garageStageRect());
+}
+
+/**
+ * Garage sub-view open/close (title + pause). Opening renders the dedicated
+ * showroom studio with the pending selection; closing restores the exact
+ * game/title view (camera untouched).
+ */
+function onGarageViewChange(open: boolean, from: 'title' | 'pause'): void {
+  if (open) {
+    garageOpenFrom = from;
+    // The showroom replaces the game view: hide the driving HUD so it never
+    // floats over the studio stage (the garage scrim is nearly transparent).
+    if (from === 'pause') hud.setVisible(false);
+    showroom.setSelection(garageVehicle, garagePaint);
+    showroom.setActive(true);
+    updateShowroomStage();
+  } else {
+    garageOpenFrom = null;
+    showroom.setActive(false);
+    showroom.setStageRect(null);
+    if (from === 'pause' && mode === 'paused') hud.setVisible(true);
+  }
+}
+
 /**
  * Garage selection callback (title/pause). In the title the parked car swaps
  * live; mid-run the change applies on restart/next drive (Menus shows a note).
+ * The showroom preview always swaps immediately to the pending selection.
  */
 function selectGarageVehicle(vehicleId: string, paint: number): void {
   const id = clampVehicleId(vehicleId, garageVehicle);
@@ -292,6 +339,10 @@ function selectGarageVehicle(vehicleId: string, paint: number): void {
     car.setVehicle(garageVehicle, garagePaint);
     syncVehicleRefs();
     chase.snap();
+  }
+  if (garageOpenFrom) {
+    showroom.setSelection(garageVehicle, garagePaint);
+    updateShowroomStage();
   }
 }
 
@@ -407,6 +458,7 @@ function enterEndless(
   lateral = ENDLESS_START_LATERAL,
   anchor: { x: number; y: number; z: number; heading: number; s: number } | null = null,
 ): void {
+  if (circuit.active) exitCircuit();
   setStaticWorldVisible(false);
   const pose = endless.start(atS, lateral, anchor);
   // Hand the HUD an explicit highway profile (20 m, 3+3 lanes, median
@@ -428,8 +480,49 @@ function exitEndless(): void {
   setStaticWorldVisible(true);
 }
 
+/** Leave the Horizon Ring circuit and restore the static world. */
+function exitCircuit(): void {
+  if (!circuit.active) return;
+  race.stop();
+  circuit.stop();
+  hud.setEndlessMap(null);
+  setStaticWorldVisible(true);
+}
+
+/** Start (or restart) the solo Horizon Ring Time Trial with a fresh car. */
+function startTimeTrial(): void {
+  sprint.stop();
+  exitEndless();
+  if (circuit.active) {
+    race.stop();
+  } else {
+    setStaticWorldVisible(false);
+  }
+  const pose = circuit.start(0);
+  hud.setEndlessMap({
+    fillMapPolyline: (out) => circuit.fillMapPolyline(out, 0),
+    fillMapTraffic: (out) => circuit.fillMapTraffic(out),
+    fillMapOutline: (out) => circuit.fillMapOutline(out),
+    fillMapGates: (out) => circuit.fillMapGates(out),
+    closedLoop: true,
+    label: 'HORIZON RING',
+  });
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.restoreForNewRun(pose.position, pose.yaw);
+  race.start();
+  stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
+  sessionTime = 0;
+  gameOverSummary = null;
+  sky.setTime(10.5);
+  chase.snap();
+  if (mode !== 'playing') beginDrive();
+  hud.toast('HORIZON RING \u00b7 TIME TRIAL');
+}
+
 function startEndless(): void {
   sprint.stop();
+  exitCircuit();
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
   car.restoreForNewRun();
@@ -445,6 +538,7 @@ function startEndless(): void {
 function startNew(): void {
   sprint.stop();
   exitEndless();
+  exitCircuit();
   const s = findSpawn();
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
@@ -459,6 +553,7 @@ function startNew(): void {
 /** Start (or restart) the Horizon Sprint from its highway start line. */
 function startSprint(): void {
   exitEndless();
+  exitCircuit();
   const pose = sprint.start();
   if (!pose) {
     hud.toast('SPRINT UNAVAILABLE');
@@ -476,6 +571,7 @@ function startSprint(): void {
 }
 
 function applySave(data: SaveData): void {
+  exitCircuit();
   garageVehicle = clampVehicleId(data.vehicleId, DEFAULT_VEHICLE_ID);
   garagePaint = data.paint;
   playerName = data.playerName;
@@ -512,8 +608,9 @@ function continueGame(): void {
 }
 
 /** Which run context the player is currently in (survives Game Over). */
-function activeRunMode(): 'free' | 'endless' | 'sprint' {
+function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' {
   if (sprint.isActive()) return 'sprint';
+  if (circuit.active) return 'time-trial';
   if (endless.active) return 'endless';
   return 'free';
 }
@@ -537,6 +634,7 @@ function resumeGame(): void {
 function restartGame(): void {
   const runMode = activeRunMode();
   if (runMode === 'sprint') startSprint();
+  else if (runMode === 'time-trial') startTimeTrial();
   else if (runMode === 'endless') startEndless();
   else startNew();
 }
@@ -571,8 +669,14 @@ function triggerGameOver(cause: string): void {
 function quitToTitle(saveProgress = true): void {
   if (saveProgress && (mode === 'playing' || mode === 'paused')) saveGame(true);
   sprint.stop();
-  // The title camera orbits a static-world car, so step off the endless road
-  // after capturing its progress; Continue restores it from the save.
+  // The title camera orbits a static-world car, so step off the endless/circuit
+  // worlds after capturing progress; Continue restores from the save.
+  if (garageOpenFrom) {
+    garageOpenFrom = null;
+    showroom.setActive(false);
+    showroom.setStageRect(null);
+  }
+  if (circuit.active) exitCircuit();
   if (endless.active) {
     exitEndless();
   }
@@ -600,28 +704,27 @@ function saveGame(silent: boolean): boolean {
     if (!silent) hud.toast('SAVE FAILED');
     return false;
   }
-  const progress = endless.active ? endless.getProgress() : null;
+  const inCircuit = circuit.active;
+  const progress = !inCircuit && endless.active ? endless.getProgress() : null;
   const saveVehicle = garageVehicle;
   const saveSpec = specOf(saveVehicle);
-  const hpForSave =
-    car.getVehicleId() === saveVehicle
+  const hpForSave = inCircuit
+    ? saveSpec.maxHp
+    : car.getVehicleId() === saveVehicle
       ? car.getHp()
       : saveSpec.maxHp;
+  // A circuit run is standalone: persist the static-world spawn pose (and a
+  // fresh car) so Continue/New never drops the car into the closed loop.
+  const savePos = inCircuit ? spawn.position : car.telemetry.position;
+  const saveQuat = inCircuit
+    ? new THREE.Quaternion().setFromEuler(new THREE.Euler(0, spawn.yaw, 0))
+    : car.telemetry.quaternion;
   const ok = save.save({
     player: {
-      position: [
-        car.telemetry.position.x,
-        car.telemetry.position.y,
-        car.telemetry.position.z,
-      ],
-      quaternion: [
-        car.telemetry.quaternion.x,
-        car.telemetry.quaternion.y,
-        car.telemetry.quaternion.z,
-        car.telemetry.quaternion.w,
-      ],
+      position: [savePos.x, savePos.y, savePos.z],
+      quaternion: [saveQuat.x, saveQuat.y, saveQuat.z, saveQuat.w],
     },
-    timeOfDay: sky.timeOfDay,
+    timeOfDay: inCircuit ? 10.5 : sky.timeOfDay,
     stats,
     vehicleId: saveVehicle,
     paint: garagePaint,
@@ -651,6 +754,11 @@ input.onReset = () => {
     startSprint();
     return;
   }
+  if (circuit.active) {
+    // R restarts the Time Trial run from the grid (fresh car + countdown).
+    startTimeTrial();
+    return;
+  }
   if (endless.active) {
     const pose = endless.resetPose();
     car.reset(pose.position, pose.yaw);
@@ -674,7 +782,7 @@ input.onSprint = () => {
   if (mode === 'playing') startSprint();
 };
 input.onHorn = (held) => {
-  if (held && mode === 'playing' && !endless.active) {
+  if (held && mode === 'playing' && !endless.active && !circuit.active) {
     wildlife.startle(car.telemetry.position);
   }
 };
@@ -693,10 +801,14 @@ chase.setCockpitActive(false);
 applyCameraSettings();
 chase.snap();
 menus.setGarage(garageVehicle, garagePaint);
+showroom.setSelection(garageVehicle, garagePaint);
 hud.setVisible(false);
 menus.showTitle(save.hasSave());
 engine.setQuality(settings.quality);
 sky.setDayLength(settings.dayCycleMinutes * 60);
+// Idle pre-warm: parse all four GLBs into the shared model cache and compile
+// the showroom once so the first garage open / vehicle swap never hitches.
+setTimeout(() => showroom.prewarmAll(), 650);
 
 /**
  * World, fleet and player simulation step shared by the live loop and the
@@ -706,7 +818,9 @@ sky.setDayLength(settings.dayCycleMinutes * 60);
  * player has already been pushed out for the frame).
  */
 function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): void {
-  if (endless.active) {
+  if (circuit.active) {
+    if (playing) race.update(dt, car.telemetry.position, car.telemetry.forward);
+  } else if (endless.active) {
     endless.update(
       dt,
       car.telemetry.position,
@@ -726,7 +840,10 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
     wildlife.update(dt, car.telemetry.position, playing && controls.horn);
   }
   advanceQaMover(dt);
-  car.update(dt, controls);
+  // Grid countdown / finish hold the car still: controls are ignored by the
+  // simulation itself so both live play and QA fixed-step obey the lock.
+  const locked = playing && circuit.active && race.controlsLocked();
+  car.update(dt, locked ? neutralControls : controls);
   chase.update(dt);
 }
 
@@ -759,7 +876,8 @@ engine.onFrame((dt) => {
     const playing = mode === 'playing';
     const controls = playing ? input.controls : neutralControls;
     stepWorldAndCar(dt, controls, playing);
-    sky.update(dt, car.telemetry.position);
+    // Circuit time of day is fixed for the race; sky still follows the car.
+    sky.update(circuit.active ? 0 : dt, car.telemetry.position);
 
     /* onWreck may have flipped mode to 'gameover' inside car.update. */
     if (mode === 'playing') {
@@ -782,6 +900,7 @@ engine.onFrame((dt) => {
       driftScore: stats.driftScore,
       cameraMode: chase.getMode(),
       wrecked: car.isWrecked(),
+      race: circuit.active ? race.getHudData() : null,
     };
     hud.update(data);
 
@@ -793,7 +912,7 @@ engine.onFrame((dt) => {
       }
     }
   } else {
-    if (mode === 'title') {
+    if (mode === 'title' && !showroom.isActive()) {
       titleOrbit += dt * 0.16;
       const t = car.telemetry.position;
       const yaw = Math.atan2(car.telemetry.forward.x, car.telemetry.forward.z) + Math.PI +
@@ -813,8 +932,14 @@ engine.onFrame((dt) => {
         timeOfDay: sky.timeOfDay,
         distanceKm: stats.distanceKm,
         driftScore: stats.driftScore,
+        race: circuit.active ? race.getHudData() : null,
       });
     }
+  }
+
+  if (showroom.isActive()) {
+    updateShowroomStage();
+    engine.advanceShowroom(dt);
   }
 
   if (freeCamPos) {
@@ -888,6 +1013,26 @@ declare global {
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
       garageSelect(vehicleId: string, paint?: number): boolean;
+      garagePreviewState(): ShowroomState;
+      timeTrialStart(): RaceState;
+      raceRestart(): RaceState;
+      raceState(): RaceState;
+      circuitState(): CircuitState;
+      circuitPose(s: number, lateral?: number): { x: number; y: number; z: number; yaw: number; s: number };
+      circuitProject(x: number, z: number): { s: number; lateral: number; distance: number };
+      circuitOutline(): number[];
+      circuitGates(): number[];
+      hudSync(): boolean;
+      worldVisibility(): {
+        terrain: boolean;
+        roads: boolean;
+        props: boolean;
+        wildlife: boolean;
+        traffic: boolean;
+        circuit: boolean;
+        endless: boolean;
+      };
+      circuitExit(): { circuit: CircuitState; world: 'static' | 'endless' | 'circuit' };
       cameraSet(mode: CameraMode): string;
       setCameraMode(mode: CameraMode): string;
       cameraMode(): string;
@@ -1030,7 +1175,7 @@ interface QaMoverState {
 }
 
 interface ColliderFilter {
-  world?: 'static' | 'endless';
+  world?: 'static' | 'endless' | 'circuit';
   kind?: string;
   tag?: string;
   shape?: string;
@@ -1260,16 +1405,16 @@ window.__HD__ = {
   snapshot: () => {
     const sessionFlags: SessionFlags = {
       mode: activeRunMode(),
-      worldKind: endless.active ? 'endless' : 'static',
+      worldKind: circuit.active ? 'circuit' : endless.active ? 'endless' : 'static',
       paused: mode === 'paused',
       wrecked: car.isWrecked(),
       gameOver: mode === 'gameover',
-      raceActive: false,
+      raceActive: circuit.active && race.isActive(),
     };
     return {
     mode,
     playMode: activeRunMode(),
-    world: endless.active ? 'endless' : 'static',
+    world: circuit.active ? 'circuit' : endless.active ? 'endless' : 'static',
     fps: Math.round(fps),
     vehicleId: car.getVehicleId(),
     vehicleName: car.getVehicleSpec().name,
@@ -1285,7 +1430,8 @@ window.__HD__ = {
     gameOverSummary: gameOverSummary ? { ...gameOverSummary } : null,
     sessionTime: +sessionTime.toFixed(2),
     sessionFlags,
-    controlsLocked: mode !== 'playing' || car.isWrecked(),
+    controlsLocked:
+      mode !== 'playing' || car.isWrecked() || (circuit.active && race.controlsLocked()),
     effects: car.getEffectCounts(),
     cameraMode: chase.getMode(),
     camera: chase.getState(),
@@ -1315,6 +1461,9 @@ window.__HD__ = {
     hasSave: save.hasSave(),
     sprint: sprint.getState(),
     endless: endless.getState(),
+    circuit: circuit.getState(),
+    race: race.getState(),
+    garagePreview: showroom.getState(),
     wind: wind.getState(),
     fov: +camera.fov.toFixed(1),
     renderScale: +engine.getRenderScale().toFixed(2),
@@ -1390,7 +1539,7 @@ window.__HD__ = {
   },
   setTrafficEnabled: (enabled) => {
     trafficEnabled = !!enabled;
-    traffic.group.visible = trafficEnabled && !endless.active;
+    traffic.group.visible = trafficEnabled && !endless.active && !circuit.active;
     endless.setTrafficEnabled(trafficEnabled);
     return trafficEnabled;
   },
@@ -1423,8 +1572,73 @@ window.__HD__ = {
     menus.setGarage(garageVehicle, garagePaint);
     car.setVehicle(garageVehicle, garagePaint);
     syncVehicleRefs();
+    showroom.setSelection(garageVehicle, garagePaint);
+    if (garageOpenFrom) updateShowroomStage();
     if (mode === 'title') chase.snap();
     return car.getVehicleId() === garageVehicle;
+  },
+  garagePreviewState: () => showroom.getState(),
+  timeTrialStart: () => {
+    startTimeTrial();
+    return race.getState();
+  },
+  raceRestart: () => {
+    startTimeTrial();
+    return race.getState();
+  },
+  raceState: () => race.getState(),
+  circuitState: () => circuit.getState(),
+  circuitPose: (s, lateral = 0) => {
+    const p = circuit.poseAt(s, lateral);
+    return {
+      x: +p.position.x.toFixed(3),
+      y: +p.position.y.toFixed(3),
+      z: +p.position.z.toFixed(3),
+      yaw: +p.yaw.toFixed(4),
+      s: +p.s.toFixed(3),
+    };
+  },
+  circuitProject: (x, z) => {
+    const p = circuit.projectInfo(x, z);
+    return { s: +p.s.toFixed(3), lateral: +p.lateral.toFixed(3), distance: +p.distance.toFixed(3) };
+  },
+  circuitOutline: () => circuit.getOutlinePoints(),
+  circuitGates: () => circuit.getGatePoints(),
+  worldVisibility: () => ({
+    terrain: terrain.group.visible,
+    roads: roads.group.visible,
+    props: props.group.visible,
+    wildlife: wildlife.group.visible,
+    traffic: traffic.group.visible,
+    circuit: circuit.group.visible,
+    endless: endless.group.visible,
+  }),
+  hudSync: () => {
+    hud.update({
+      telemetry: car.telemetry,
+      fps,
+      timeOfDay: sky.timeOfDay,
+      distanceKm: stats.distanceKm,
+      driftScore: stats.driftScore,
+      cameraMode: chase.getMode(),
+      wrecked: car.isWrecked(),
+      race: circuit.active ? race.getHudData() : null,
+    });
+    return true;
+  },
+  circuitExit: () => {
+    exitCircuit();
+    if (mode !== 'title') {
+      const s = findSpawn();
+      car.setVehicle(garageVehicle, garagePaint);
+      syncVehicleRefs();
+      car.reset(s.position, s.yaw);
+      chase.snap();
+    }
+    return {
+      circuit: circuit.getState(),
+      world: circuit.active ? 'circuit' : endless.active ? 'endless' : 'static',
+    };
   },
   setCameraMode: (modeName) => {
     if (
@@ -1480,6 +1694,13 @@ window.__HD__ = {
     };
     if (filter.world === 'endless') {
       const list = endless.colliderList(qaColliderScratch);
+      for (let i = 0; i < list.length && out.length < limit; i++) {
+        if (match(list[i])) out.push(summarizeCollider(list[i]));
+      }
+      return out;
+    }
+    if (filter.world === 'circuit') {
+      const list = circuit.colliderList(qaColliderScratch);
       for (let i = 0; i < list.length && out.length < limit; i++) {
         if (match(list[i])) out.push(summarizeCollider(list[i]));
       }

@@ -36,10 +36,12 @@ type RootView = 'title' | 'pause';
 
 const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage', 'gameover'];
 
-const RUN_MODE_LABELS: Readonly<Record<'free' | 'endless' | 'sprint', string>> = {
+const RUN_MODE_LABELS: Readonly<Record<PlayMode, string>> = {
   free: 'FREE ROAM',
   endless: 'ENDLESS HIGHWAY',
   sprint: 'HORIZON SPRINT',
+  'time-trial': 'HORIZON RING TIME TRIAL',
+  race: 'HORIZON RING RACE',
 };
 
 const GAMEOVER_CAUSES: Readonly<Record<string, string>> = {
@@ -117,7 +119,7 @@ const MENU_HTML = `
           <div class="hd-title-meta hd-reveal" style="--d: 180ms" aria-hidden="true">
             <span>PROCEDURAL WORLD</span><i></i>
             <span>ENDLESS HIGHWAY</span><i></i>
-            <span>HORIZON SPRINT</span>
+            <span>HORIZON RING</span>
           </div>
         </div>
 
@@ -162,8 +164,16 @@ const MENU_HTML = `
             </span>
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
-          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
+          <button type="button" class="hd-btn hd-btn-trial" data-action="time-trial">
             <span class="hd-btn-index">06</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">TIME TRIAL <span class="hd-btn-tag">3 LAPS</span></span>
+              <span class="hd-btn-sub">HORIZON RING &middot; CLOSED CIRCUIT</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
+            <span class="hd-btn-index">07</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">SETTINGS</span>
               <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
@@ -193,7 +203,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.6 &middot; OPEN HORIZON</span>
+        <span class="hd-title-foot-right">V0.7 &middot; OPEN HORIZON</span>
       </div>
     </section>
 
@@ -254,6 +264,13 @@ const MENU_HTML = `
                 <span class="hd-btn-body">
                   <span class="hd-btn-label">HORIZON SPRINT</span>
                   <span class="hd-btn-sub">10 GATES &middot; TIMED RUN</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-trial" data-action="time-trial">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">TIME TRIAL</span>
+                  <span class="hd-btn-sub">HORIZON RING &middot; 3 LAPS</span>
                 </span>
                 <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
               </button>
@@ -484,6 +501,10 @@ const MENU_HTML = `
     <section class="hd-view hd-garage" data-view="garage" aria-label="Garage">
       <div class="hd-scrim hd-garage-scrim" aria-hidden="true"></div>
       <div class="hd-garage-wrap">
+        <div class="hd-garage-stage" aria-hidden="true">
+          <span class="hd-garage-stage-tag">LIVE 3D PREVIEW</span>
+          <span class="hd-garage-stage-frame"></span>
+        </div>
         <div class="hd-garage-card">
           <header class="hd-garage-head">
             <button type="button" class="hd-back" data-action="garage-back" aria-label="Back to previous menu">
@@ -617,6 +638,7 @@ export class Menus {
   private readonly newBtn: HTMLButtonElement;
   private readonly pauseEndlessBtn: HTMLButtonElement;
   private readonly pauseSprintBtn: HTMLButtonElement;
+  private readonly pauseTimeTrialBtn: HTMLButtonElement;
   private readonly pauseRestartSub: HTMLElement;
   private readonly goRestartSub: HTMLElement;
   private readonly goRunModeEl: HTMLElement;
@@ -645,6 +667,7 @@ export class Menus {
   private readonly garageMeta: HTMLElement;
   private readonly garageDesc: HTMLElement;
   private readonly garageNote: HTMLElement;
+  private readonly garageStageEl: HTMLElement;
   private readonly goCauseEl: HTMLElement;
   private readonly goVehicleEl: HTMLElement;
   private readonly goDistanceEl: HTMLElement;
@@ -695,6 +718,9 @@ export class Menus {
     this.pauseSprintBtn = this.must<HTMLButtonElement>(
       '.hd-pause [data-action="sprint"]',
     );
+    this.pauseTimeTrialBtn = this.must<HTMLButtonElement>(
+      '.hd-pause [data-action="time-trial"]',
+    );
     this.pauseRestartSub = this.must<HTMLElement>('[data-pause="restart-sub"]');
     this.goRestartSub = this.must<HTMLElement>('[data-go="restart-sub"]');
     this.goRunModeEl = this.must<HTMLElement>('[data-go="run-mode"]');
@@ -733,6 +759,7 @@ export class Menus {
     this.garageMeta = this.must<HTMLElement>('[data-garage="meta"]');
     this.garageDesc = this.must<HTMLElement>('[data-garage="desc"]');
     this.garageNote = this.must<HTMLElement>('[data-garage="note"]');
+    this.garageStageEl = this.must<HTMLElement>('.hd-garage-stage');
     this.goCauseEl = this.must<HTMLElement>('[data-go="cause"]');
     this.goVehicleEl = this.must<HTMLElement>('[data-go="vehicle"]');
     this.goDistanceEl = this.must<HTMLElement>('[data-go="distance"]');
@@ -771,6 +798,9 @@ export class Menus {
           break;
         case 'sprint':
           this.cb.onStartSprint();
+          break;
+        case 'time-trial':
+          this.cb.onStartTimeTrial?.();
           break;
         case 'settings':
           this.openSettings();
@@ -1027,8 +1057,11 @@ export class Menus {
       ? Math.max(0, Math.round(summary.driftScore))
       : 0;
     this.goDriftEl.textContent = drift.toLocaleString('en-US');
-    const runMode: 'free' | 'endless' | 'sprint' =
-      summary.runMode === 'endless' || summary.runMode === 'sprint'
+    const runMode: PlayMode =
+      summary.runMode === 'endless' ||
+      summary.runMode === 'sprint' ||
+      summary.runMode === 'time-trial' ||
+      summary.runMode === 'race'
         ? summary.runMode
         : 'free';
     this.goRunModeEl.textContent = RUN_MODE_LABELS[runMode];
@@ -1037,7 +1070,11 @@ export class Menus {
         ? 'RESTART ENDLESS HIGHWAY &middot; FULL INTEGRITY'
         : runMode === 'sprint'
           ? 'RESTART HORIZON SPRINT &middot; FRESH CAR'
-          : 'FRESH CAR &middot; FULL INTEGRITY';
+          : runMode === 'time-trial'
+            ? 'RESTART TIME TRIAL &middot; FRESH CAR'
+            : runMode === 'race'
+              ? 'RESTART HORIZON RING RACE'
+              : 'FRESH CAR &middot; FULL INTEGRITY';
     this.showView('gameover');
   }
 
@@ -1046,20 +1083,28 @@ export class Menus {
     this.renderAll();
     const endlessActive = runMode === 'endless';
     const sprintActive = runMode === 'sprint';
+    const trialActive = runMode === 'time-trial';
     // Already in a mode that has its own restart: hide duplicate entries.
     this.pauseEndlessBtn.hidden = endlessActive;
     this.pauseEndlessBtn.disabled = endlessActive;
     this.pauseSprintBtn.hidden = sprintActive;
     this.pauseSprintBtn.disabled = sprintActive;
+    this.pauseTimeTrialBtn.hidden = trialActive;
+    this.pauseTimeTrialBtn.disabled = trialActive;
     this.pauseRestartSub.innerHTML = endlessActive
       ? 'RESTART ENDLESS HIGHWAY'
       : sprintActive
         ? 'RESTART HORIZON SPRINT'
-        : 'RESET TO THE COAST ROAD';
+        : trialActive
+          ? 'RESTART TIME TRIAL &middot; FRESH CAR'
+          : 'RESET TO THE COAST ROAD';
     this.showView('pause');
   }
 
   hide(): void {
+    if (this.current === 'garage' && this.open) {
+      this.cb.onGarageViewChange?.(false, this.previousView);
+    }
     // Blur before aria-hidden: Chrome logs a warning (and QA fails) when an
     // aria-hidden ancestor still contains the focused element.
     this.blurActive();
@@ -1154,11 +1199,27 @@ export class Menus {
     if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
     this.renderGarage();
     this.showView('garage');
+    this.cb.onGarageViewChange?.(true, this.previousView);
   }
 
   private backFromGarage(): void {
     if (this.current !== 'garage') return;
-    this.showView(this.previousView);
+    const from = this.previousView;
+    this.cb.onGarageViewChange?.(false, from);
+    this.showView(from);
+  }
+
+  /** True while the garage sub-view is the visible view. */
+  isGarageOpen(): boolean {
+    return this.open && this.current === 'garage';
+  }
+
+  /** Visible stage rectangle (CSS px) for the live showroom preview framing. */
+  garageStageRect(): { x: number; y: number; width: number; height: number } | null {
+    if (!this.open || this.current !== 'garage') return null;
+    const r = this.garageStageEl.getBoundingClientRect();
+    if (!(r.width > 2) || !(r.height > 2)) return null;
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
   }
 
   private chooseGarageVehicle(id: string | undefined): void {

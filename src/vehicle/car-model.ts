@@ -121,12 +121,22 @@ function asMaterial(material: THREE.Material | THREE.Material[]): THREE.Material
   return Array.isArray(material) ? material : [material];
 }
 
-function cloneMaterials(mesh: THREE.Mesh): void {
-  if (Array.isArray(mesh.material)) {
-    mesh.material = mesh.material.map((m) => m.clone());
-  } else {
-    mesh.material = mesh.material.clone();
-  }
+/** Materials whose state is mutated per car instance (paint, lamps, boosts). */
+const MUTABLE_MATERIAL_NAMES = new Set([
+  'Paint',
+  'Taillight',
+  'ReverseLight',
+  'Headlight',
+  'BoostGlow',
+]);
+
+/** Mark a material as shared across instances so dispose() never frees it. */
+function markSharedMaterial(material: THREE.Material): void {
+  material.userData.hdCarShared = true;
+}
+
+function isSharedMaterial(material: THREE.Material): boolean {
+  return material.userData?.hdCarShared === true;
 }
 
 function tuneMaterial(material: THREE.Material): void {
@@ -150,62 +160,61 @@ function tuneMaterial(material: THREE.Material): void {
 }
 
 /**
- * Load (and cache) the car GLB, returning an independent instance.
- * Safe to call repeatedly; geometry is shared, mutable materials are cloned.
+ * Prepared (URL-keyed) model cache: one rebuilt hierarchy, one tuned material
+ * library and computed bounds per vehicle GLB. Instances are cheap clones
+ * that share static materials/geometry and clone only per-instance mutable
+ * materials (paint + lamps), so live garage swaps never re-parse, re-tune or
+ * recompile the shared material set.
  */
-export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
-  const tpl = await loadTemplate(url);
+interface PreparedCarModel {
+  url: string;
+  root: THREE.Group;
+  info: CarModelInfo;
+  /** Template materials that each instance must clone. */
+  mutableMaterials: Set<THREE.Material>;
+  wheelSpins: string[];
+  hasInterior: boolean;
+}
+
+const preparedCache = new Map<string, Promise<PreparedCarModel>>();
+const preparedReady = new Map<string, PreparedCarModel>();
+
+const WHEEL_NODE_NAMES = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'] as const;
+const WHEEL_SPIN_NAMES = ['CarWheelSpin_0', 'CarWheelSpin_1', 'CarWheelSpin_2', 'CarWheelSpin_3'] as const;
+
+function buildPreparedModel(url: string, tpl: LoadedTemplate): PreparedCarModel {
   const root = tpl.scene.clone(true);
 
   const body = requireNode(root, 'Body') as THREE.Group;
-  const wheelNodes = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'].map((name) =>
-    requireNode(root, name),
-  );
+  const wheelNodes = WHEEL_NODE_NAMES.map((name) => requireNode(root, name));
 
-  const paintMaterials: THREE.MeshPhysicalMaterial[] = [];
-  const brakeMaterials: THREE.MeshStandardMaterial[] = [];
-  const reverseMaterials: THREE.MeshStandardMaterial[] = [];
-  const headlightMaterials: THREE.MeshStandardMaterial[] = [];
-  const boostMaterials: THREE.MeshStandardMaterial[] = [];
-  const glassMeshes: THREE.Mesh[] = [];
+  const mutableMaterials = new Set<THREE.Material>();
+  const seenMaterials = new Set<THREE.Material>();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    cloneMaterials(mesh);
     for (const material of asMaterial(mesh.material)) {
+      if (seenMaterials.has(material)) continue;
+      seenMaterials.add(material);
       tuneMaterial(material);
-      switch (material.name) {
-        case 'Paint':
-          paintMaterials.push(material as THREE.MeshPhysicalMaterial);
-          break;
-        case 'Taillight':
-          brakeMaterials.push(material as THREE.MeshStandardMaterial);
-          break;
-        case 'ReverseLight':
-          reverseMaterials.push(material as THREE.MeshStandardMaterial);
-          break;
-        case 'Headlight':
-          headlightMaterials.push(material as THREE.MeshStandardMaterial);
-          break;
-        case 'BoostGlow':
-          boostMaterials.push(material as THREE.MeshStandardMaterial);
-          break;
-        case 'Glass':
-          glassMeshes.push(mesh);
-          break;
+      if (MUTABLE_MATERIAL_NAMES.has(material.name)) {
+        mutableMaterials.add(material);
+      } else {
+        markSharedMaterial(material);
       }
     }
   });
 
   // Rebuild a clean hierarchy: body + four spin groups at the wheel centres.
-  const wheels = wheelNodes.map((node) => {
+  const wheels = wheelNodes.map((node, i) => {
     const centre = new THREE.Vector3();
     node.getWorldPosition(centre);
     root.worldToLocal(centre);
     const spin = new THREE.Group();
+    spin.name = WHEEL_SPIN_NAMES[i];
     spin.position.copy(centre);
     spin.add(node);
     node.position.set(0, 0, 0);
@@ -220,13 +229,24 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
   cleanRoot.add(body);
   for (const wheel of wheels) cleanRoot.add(wheel);
 
-  const basePaint = paintMaterials[0]?.color.clone() ?? new THREE.Color(0xc4121f);
-  // Look the cockpit nodes up on the rebuilt hierarchy: `body` (and its
-  // Interior / Steer_Wheel subtrees) was re-parented out of `root` above.
   const interior = cleanRoot.getObjectByName('Interior') ?? null;
   const steerWheel = cleanRoot.getObjectByName('Steer_Wheel') ?? null;
   const driverEye = cleanRoot.getObjectByName('DriverEye') ?? null;
   const hasInterior = interior !== null || steerWheel !== null;
+
+  // Keep the optional cockpit cheap and hidden in exterior chase views.
+  if (interior) interior.visible = false;
+  if (steerWheel && !interior) steerWheel.visible = false;
+  const noShadow = (obj: THREE.Object3D): void => {
+    obj.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+    });
+  };
+  if (interior) noShadow(interior);
+  if (steerWheel) noShadow(steerWheel);
 
   cleanRoot.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(body);
@@ -247,14 +267,143 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
     hasSteerWheel: steerWheel !== null,
     hasDriverEye: driverEye !== null,
   };
-  // Exterior shell panels parented directly to Body (paint, trim, glass,
-  // lamps...). The hull's inner deck runs through the cabin, so in driver
-  // view it would block the dashboard and show the body paint where the
-  // lower dash should be. The cockpit mesh carries its own dash, pillars,
-  // headliner and door cards, so the shell is hidden while inside.
-  // Walk the whole Body subtree (not just direct children) so exterior
-  // accessories under helper empties (roof racks, bull bars, mirrors) are
-  // hidden too while in driver view.
+
+  return {
+    url,
+    root: cleanRoot,
+    info,
+    mutableMaterials,
+    wheelSpins: [...WHEEL_SPIN_NAMES],
+    hasInterior,
+  };
+}
+
+function loadPreparedModel(url: string): Promise<PreparedCarModel> {
+  let pending = preparedCache.get(url);
+  if (!pending) {
+    pending = loadTemplate(url)
+      .then((tpl) => {
+        const prepared = buildPreparedModel(url, tpl);
+        preparedReady.set(url, prepared);
+        return prepared;
+      })
+      .catch((err) => {
+        preparedCache.delete(url);
+        preparedReady.delete(url);
+        throw err;
+      });
+    preparedCache.set(url, pending);
+  }
+  return pending;
+}
+
+/** True once the vehicle GLB template has been parsed and cached. */
+export function isCarModelPrepared(url = 'models/car.glb'): boolean {
+  return preparedReady.has(url);
+}
+
+/**
+ * Warm the URL-keyed model cache (template parse, hierarchy and material
+ * tuning) without allocating a rendered instance. Safe to call repeatedly.
+ */
+export function prewarmCarModel(url = 'models/car.glb'): Promise<void> {
+  return loadPreparedModel(url).then(() => undefined);
+}
+
+/** Warm several vehicle models in parallel; failures are swallowed per URL. */
+export function prewarmCarModels(urls: readonly string[]): Promise<void> {
+  return Promise.all(
+    urls.map((url) => prewarmCarModel(url).catch(() => undefined)),
+  ).then(() => undefined);
+}
+
+/** Synchronous instance allocation from a warm cache (null when not ready). */
+export function instantiateCarModel(url = 'models/car.glb'): CarModel | null {
+  const prepared = preparedReady.get(url);
+  return prepared ? instantiatePrepared(prepared) : null;
+}
+
+function instantiatePrepared(prepared: PreparedCarModel): CarModel {
+  const root = prepared.root.clone(true);
+  const ownedMaterials: THREE.Material[] = [];
+  const clonedByTemplate = new Map<THREE.Material, THREE.Material>();
+  const paintMaterials: THREE.MeshPhysicalMaterial[] = [];
+  const brakeMaterials: THREE.MeshStandardMaterial[] = [];
+  const reverseMaterials: THREE.MeshStandardMaterial[] = [];
+  const headlightMaterials: THREE.MeshStandardMaterial[] = [];
+  const boostMaterials: THREE.MeshStandardMaterial[] = [];
+  const glassMeshes: THREE.Mesh[] = [];
+
+  const instanceMaterial = (template: THREE.Material): THREE.Material => {
+    if (!prepared.mutableMaterials.has(template)) return template;
+    let cloned = clonedByTemplate.get(template);
+    if (!cloned) {
+      cloned = template.clone();
+      clonedByTemplate.set(template, cloned);
+      ownedMaterials.push(cloned);
+    }
+    return cloned;
+  };
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (Array.isArray(mesh.material)) {
+      const next = mesh.material.map((m) => instanceMaterial(m) as typeof m);
+      mesh.material = next;
+    } else {
+      mesh.material = instanceMaterial(mesh.material) as typeof mesh.material;
+    }
+    const mats = asMaterial(mesh.material);
+    let hasGlass = false;
+    for (const material of mats) {
+      switch (material.name) {
+        case 'Paint':
+          if (!paintMaterials.includes(material as THREE.MeshPhysicalMaterial)) {
+            paintMaterials.push(material as THREE.MeshPhysicalMaterial);
+          }
+          break;
+        case 'Taillight':
+          if (!brakeMaterials.includes(material as THREE.MeshStandardMaterial)) {
+            brakeMaterials.push(material as THREE.MeshStandardMaterial);
+          }
+          break;
+        case 'ReverseLight':
+          if (!reverseMaterials.includes(material as THREE.MeshStandardMaterial)) {
+            reverseMaterials.push(material as THREE.MeshStandardMaterial);
+          }
+          break;
+        case 'Headlight':
+          if (!headlightMaterials.includes(material as THREE.MeshStandardMaterial)) {
+            headlightMaterials.push(material as THREE.MeshStandardMaterial);
+          }
+          break;
+        case 'BoostGlow':
+          if (!boostMaterials.includes(material as THREE.MeshStandardMaterial)) {
+            boostMaterials.push(material as THREE.MeshStandardMaterial);
+          }
+          break;
+        case 'Glass':
+          hasGlass = true;
+          break;
+      }
+    }
+    if (hasGlass) glassMeshes.push(mesh);
+  });
+
+  const body = requireNode(root, 'Body') as THREE.Group;
+  const wheels: THREE.Group[] = [];
+  for (const name of prepared.wheelSpins) {
+    const spin = root.getObjectByName(name);
+    if (!spin) throw new Error(`car.glb: missing rebuilt node "${name}"`);
+    wheels.push(spin as THREE.Group);
+  }
+  const interior = root.getObjectByName('Interior') ?? null;
+  const steerWheel = root.getObjectByName('Steer_Wheel') ?? null;
+  const driverEye = root.getObjectByName('DriverEye') ?? null;
+  const hasInterior = prepared.hasInterior;
+
+  // Exterior shell panels parented under Body (excluding cockpit subtrees).
   const exteriorMeshes: THREE.Object3D[] = [];
   const collectExterior = (node: THREE.Object3D): void => {
     if (node === interior || node === steerWheel || node === driverEye) return;
@@ -266,6 +415,7 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
   };
   for (const child of body.children) collectExterior(child);
 
+  const basePaint = paintMaterials[0]?.color.clone() ?? new THREE.Color(0xc4121f);
   let driverView = false;
   let interiorShown = false;
   let steerApplied = 0;
@@ -278,33 +428,17 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
       exteriorMeshes[i].visible = !driverView;
     }
   };
-  if (hasInterior) {
-    // Keep the optional cockpit cheap and hidden in exterior chase views.
-    if (interior) interior.visible = false;
-    if (steerWheel && !interior) steerWheel.visible = false;
-    // The whole cockpit subtree is hidden behind the opaque glass in
-    // exterior views; skip it in the shadow pass entirely.
-    const noShadow = (obj: THREE.Object3D): void => {
-      obj.traverse((node) => {
-        const mesh = node as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        mesh.castShadow = false;
-        mesh.receiveShadow = false;
-      });
-    };
-    if (interior) noShadow(interior);
-    if (steerWheel) noShadow(steerWheel);
-  }
 
+  let disposed = false;
   return {
-    root: cleanRoot,
+    root,
     body,
     wheels,
     interior,
     steerWheel,
     driverEye,
     hasInterior,
-    info,
+    info: prepared.info,
     setInteriorVisible(visible: boolean): void {
       interiorShown = visible;
       syncInterior();
@@ -319,10 +453,6 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
       return false;
     },
     setSteerAngle(rad: number): void {
-      // Steer_Wheel's local +Y is the column axis, pointing up and back
-      // toward the driver (the rim lies in the node's XZ plane). Viewed from
-      // the driver a positive rotation about +Y is counter-clockwise, which
-      // is a left turn — the same sign as Car.steerAngle.
       const angle = clampNum(finiteNum(rad), -1, 1) * STEER_WHEEL_RATIO;
       steerApplied = angle;
       if (steerWheel) steerWheel.rotation.y = angle;
@@ -363,15 +493,29 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
       }
     },
     dispose(): void {
-      // Geometry is shared through the cached template; only cloned
-      // per-instance materials are owned by this model.
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        for (const m of asMaterial(mesh.material)) m.dispose();
-      });
+      // Geometry and static materials are shared through the cached
+      // template; only per-instance mutable material clones are owned here.
+      if (disposed) return;
+      disposed = true;
+      for (const m of ownedMaterials) m.dispose();
+      ownedMaterials.length = 0;
     },
   };
+}
+
+/**
+ * Load (and cache) the car GLB, returning an independent instance.
+ * Safe to call repeatedly; geometry is shared and static materials are
+ * reused across instances, while Paint/light materials are cloned per car.
+ */
+export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
+  const prepared = await loadPreparedModel(url);
+  return instantiatePrepared(prepared);
+}
+
+/** Dispose only per-instance materials; shared template materials survive. */
+export function disposeCarModelInstance(model: CarModel): void {
+  model.dispose();
 }
 
 function finiteNum(v: number): number {

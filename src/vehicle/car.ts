@@ -12,7 +12,7 @@ import type {
   SurfaceType,
   WorldSampler,
 } from '../core/types';
-import { loadCarModel, STEER_WHEEL_RATIO } from './car-model';
+import { instantiateCarModel, loadCarModel, STEER_WHEEL_RATIO } from './car-model';
 import type { CarModel, CarModelInfo } from './car-model';
 import {
   clampVehicleId,
@@ -273,8 +273,10 @@ function makeParticleMaterial(color: number, additive = false): THREE.ShaderMate
 
 function disposeMaterial(mat: THREE.Material | THREE.Material[]): void {
   if (Array.isArray(mat)) {
-    for (let i = 0; i < mat.length; i++) mat[i].dispose();
-  } else {
+    for (let i = 0; i < mat.length; i++) {
+      if (mat[i].userData?.hdCarShared !== true) mat[i].dispose();
+    }
+  } else if (mat.userData?.hdCarShared !== true) {
     mat.dispose();
   }
 }
@@ -591,6 +593,18 @@ export class Car {
     } catch {
       /* Keep the procedural fallback; never throw or log. */
     }
+  }
+
+  /**
+   * Attach a pre-warmed model instance synchronously (garage live swaps).
+   * Returns false when the URL-keyed cache is not ready yet.
+   */
+  private attachCachedModel(url: string): boolean {
+    const ready = instantiateCarModel(url);
+    if (!ready) return false;
+    this.modelToken++;
+    this.attachModel(ready, url);
+    return true;
   }
 
   private detachModel(): void {
@@ -1091,7 +1105,9 @@ export class Car {
       this.detachModel();
       this.applySpecVisuals();
       this.syncCockpitVisibility();
-      void this.loadModel(spec.modelUrl);
+      if (!this.attachCachedModel(spec.modelUrl)) {
+        void this.loadModel(spec.modelUrl);
+      }
     } else if (this.model) {
       this.model.setPaint(this.paintColor);
       this.model.setDamage(this.damage);

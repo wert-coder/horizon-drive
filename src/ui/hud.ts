@@ -1,5 +1,6 @@
 import './ui.css';
-import type { HudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
+import type { HudData, RaceHudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
+import { formatRaceTime } from '../shared/race-rules';
 import {
   barrierOffset,
   medianHalfWidth,
@@ -70,6 +71,13 @@ export interface EndlessMapSource {
   fillMapTraffic(out: number[]): void;
   /** Optional road profile; falls back to the 20 m 3+3 highway profile. */
   profile?: RoadProfile;
+  /** Additive v0.7: closed circuit outline + gate points (Horizon Ring map). */
+  fillMapOutline?(out: number[]): void;
+  fillMapGates?(out: number[]): void;
+  /** True when the map should draw the whole closed loop, not a local ribbon. */
+  closedLoop?: boolean;
+  /** Pill label shown above the minimap ("ENDLESS" / "HORIZON RING"). */
+  label?: string;
 }
 
 /** QA readback of the minimap: scale bar, focus, cache state and road detail. */
@@ -96,6 +104,8 @@ export interface MapDebug {
   profileKinds: string[];
   /** Junction openings whose road detail was masked in the cached image. */
   junctionCount: number;
+  /** Additive v0.7: true while the closed Horizon Ring loop map is active. */
+  circuit: boolean;
 }
 
 /**
@@ -839,6 +849,34 @@ export class HUD {
   private readonly gaugeCanvas: HTMLCanvasElement;
   private readonly mapCanvas: HTMLCanvasElement;
   private readonly mapEl: HTMLElement;
+  private readonly mapModeEl: HTMLElement;
+
+  // Race overlay (v0.7 Time Trial)
+  private readonly raceEl: HTMLElement;
+  private readonly raceLapEl: HTMLElement;
+  private readonly raceLapTimeEl: HTMLElement;
+  private readonly raceTotalEl: HTMLElement;
+  private readonly raceLastEl: HTMLElement;
+  private readonly raceBestEl: HTMLElement;
+  private readonly raceRecordEl: HTMLElement;
+  private readonly raceSectorEls: HTMLElement[];
+  private readonly raceCountWrap: HTMLElement;
+  private readonly raceCountEl: HTMLElement;
+  private readonly raceWrongEl: HTMLElement;
+  private readonly raceFinishEl: HTMLElement;
+  private readonly raceFinishTotalEl: HTMLElement;
+  private readonly raceFinishBestEl: HTMLElement;
+  private readonly raceFinishNoteEl: HTMLElement;
+  private raceShown = false;
+  private lastRaceLapKey = '';
+  private lastRaceLapTime = '';
+  private lastRaceTotal = '';
+  private lastRaceLast = '';
+  private lastRaceBest = '';
+  private lastRaceRecord = '';
+  private lastRaceSecKey = '';
+  private lastCountKey = '';
+  private lastFinishKey = '';
 
   // Speedometer state
   private gaugeCtx: CanvasRenderingContext2D | null = null;
@@ -942,6 +980,45 @@ export class HUD {
         <div class="hd-drift-bar"><i></i></div>
       </aside>
 
+      <section class="hd-race" aria-hidden="true">
+        <header class="hd-race-head">
+          <span class="hd-race-mode">TIME TRIAL</span>
+          <span class="hd-race-track">HORIZON RING</span>
+        </header>
+        <div class="hd-race-grid">
+          <div class="hd-race-cell">
+            <span class="hd-race-label">LAP</span>
+            <span class="hd-race-lap" data-race="lap">1/3</span>
+          </div>
+          <div class="hd-race-cell hd-race-time-cell">
+            <span class="hd-race-label">LAP TIME</span>
+            <span class="hd-race-time" data-race="laptime">0:00.000</span>
+          </div>
+          <div class="hd-race-cell">
+            <span class="hd-race-label">TOTAL</span>
+            <span class="hd-race-total" data-race="total">0:00.000</span>
+          </div>
+        </div>
+        <div class="hd-race-sub">
+          <span class="hd-race-stat">LAST <b data-race="last">--:--.---</b></span>
+          <span class="hd-race-stat">BEST <b data-race="best">--:--.---</b></span>
+          <span class="hd-race-sectors" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+        <div class="hd-race-record" data-race="record">RECORD LAP --:--.---</div>
+      </section>
+      <div class="hd-race-count" aria-hidden="true"><span data-race="count"></span></div>
+      <div class="hd-race-wrong" aria-hidden="true">WRONG WAY</div>
+      <div class="hd-race-finish" aria-hidden="true">
+        <div class="hd-kicker">HORIZON RING &middot; TIME TRIAL</div>
+        <h3>FINISHED</h3>
+        <div class="hd-race-finish-rows">
+          <div><span>TOTAL TIME</span><b data-race="finish-total">0:00.000</b></div>
+          <div><span>BEST LAP</span><b data-race="finish-best">0:00.000</b></div>
+        </div>
+        <p class="hd-race-finish-note" data-race="finish-note"></p>
+        <p class="hd-race-finish-hint"><kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE</p>
+      </div>
+
       <div class="hd-corner hd-bl">
         <div class="hd-map">
           <span class="hd-map-mode" aria-hidden="true">ENDLESS</span>
@@ -1011,6 +1088,24 @@ export class HUD {
     this.gaugeCanvas = this.must<HTMLCanvasElement>('.hd-speedo-canvas');
     this.mapCanvas = this.must<HTMLCanvasElement>('.hd-map-canvas');
     this.mapEl = this.must<HTMLElement>('.hd-map');
+    this.mapModeEl = this.must<HTMLElement>('.hd-map-mode');
+    this.raceEl = this.must<HTMLElement>('.hd-race');
+    this.raceLapEl = this.must<HTMLElement>('[data-race="lap"]');
+    this.raceLapTimeEl = this.must<HTMLElement>('[data-race="laptime"]');
+    this.raceTotalEl = this.must<HTMLElement>('[data-race="total"]');
+    this.raceLastEl = this.must<HTMLElement>('[data-race="last"]');
+    this.raceBestEl = this.must<HTMLElement>('[data-race="best"]');
+    this.raceRecordEl = this.must<HTMLElement>('[data-race="record"]');
+    this.raceSectorEls = Array.from(
+      this.root.querySelectorAll<HTMLElement>('.hd-race-sectors i'),
+    );
+    this.raceCountWrap = this.must<HTMLElement>('.hd-race-count');
+    this.raceCountEl = this.must<HTMLElement>('[data-race="count"]');
+    this.raceWrongEl = this.must<HTMLElement>('.hd-race-wrong');
+    this.raceFinishEl = this.must<HTMLElement>('.hd-race-finish');
+    this.raceFinishTotalEl = this.must<HTMLElement>('[data-race="finish-total"]');
+    this.raceFinishBestEl = this.must<HTMLElement>('[data-race="finish-best"]');
+    this.raceFinishNoteEl = this.must<HTMLElement>('[data-race="finish-note"]');
 
     this.gaugeCtx = this.gaugeCanvas.getContext('2d');
     this.mapCtx = this.mapCanvas.getContext('2d');
@@ -1031,6 +1126,8 @@ export class HUD {
   setEndlessMap(source: EndlessMapSource | null): void {
     this.endlessMap = source;
     this.mapEl.classList.toggle('is-endless', source !== null);
+    this.mapEl.classList.toggle('is-circuit', source?.closedLoop === true);
+    this.mapModeEl.textContent = source?.label ?? 'ENDLESS';
   }
 
   /**
@@ -1054,6 +1151,7 @@ export class HUD {
       roadCount: this.mapRoadCount,
       profileKinds: [...this.mapProfileKinds],
       junctionCount: this.mapJunctionCount,
+      circuit: this.endlessMap?.closedLoop === true,
     };
   }
 
@@ -1094,6 +1192,7 @@ export class HUD {
       this.root.classList.remove('hd-boosting');
       this.driftHideAt = 0;
       this.driftEl.classList.remove('hd-active', 'hd-hot');
+      this.updateRace(null);
     }
   }
 
@@ -1171,6 +1270,8 @@ export class HUD {
     // value still restores the "hot" glow removed when the panel hid.
     this.driftEl.classList.toggle('hd-hot', slipPct >= 60);
 
+    this.updateRace(data.race ?? null);
+
     if (now - this.lastTextUpdate >= TEXT_INTERVAL_MS) {
       this.lastTextUpdate = now;
       this.updateTexts(data);
@@ -1189,6 +1290,128 @@ export class HUD {
       const fz = finiteOr(telemetry.forward?.z, 1);
       this.drawMinimap(px, pz, fx, fz, this.drifting);
     }
+  }
+
+  /**
+   * Time Trial / race overlay (v0.7): lap counter, live lap/total clocks,
+   * last/best lap, sector pips, saved records, start countdown, wrong-way
+   * warning and the finish summary. Writes only changed text nodes.
+   */
+  private updateRace(race: RaceHudData | null): void {
+    const on = race !== null && race.mode === 'time-trial';
+    if (on !== this.raceShown) {
+      this.raceShown = on;
+      this.raceEl.classList.toggle('hd-active', on);
+      this.root.classList.toggle('hd-race-active', on);
+    }
+    if (!on || !race) {
+      this.raceCountWrap.classList.remove('hd-show', 'hd-go');
+      this.raceWrongEl.classList.remove('hd-show');
+      this.raceFinishEl.classList.remove('hd-show');
+      this.lastCountKey = '';
+      this.lastFinishKey = '';
+      this.lastRaceLapKey = '';
+      this.lastRaceLapTime = '';
+      this.lastRaceTotal = '';
+      this.lastRaceLast = '';
+      this.lastRaceBest = '';
+      this.lastRaceRecord = '';
+      this.lastRaceSecKey = '';
+      return;
+    }
+
+    const total = Math.max(1, Math.round(finiteOr(race.totalLaps, 3)));
+    const lap = Math.max(1, Math.min(total, Math.round(finiteOr(race.lap, 1))));
+    const lapKey = `${lap}/${total}`;
+    if (lapKey !== this.lastRaceLapKey) {
+      this.lastRaceLapKey = lapKey;
+      this.raceLapEl.textContent = lapKey;
+    }
+
+    const lapT = formatRaceTime(race.lapTime);
+    if (lapT !== this.lastRaceLapTime) {
+      this.lastRaceLapTime = lapT;
+      this.raceLapTimeEl.textContent = lapT;
+    }
+    const totalT = formatRaceTime(race.raceTime);
+    if (totalT !== this.lastRaceTotal) {
+      this.lastRaceTotal = totalT;
+      this.raceTotalEl.textContent = totalT;
+    }
+    const lastT = race.lastLap == null ? '--:--.---' : formatRaceTime(race.lastLap);
+    if (lastT !== this.lastRaceLast) {
+      this.lastRaceLast = lastT;
+      this.raceLastEl.textContent = lastT;
+    }
+    const bestT = race.bestLap == null ? '--:--.---' : formatRaceTime(race.bestLap);
+    if (bestT !== this.lastRaceBest) {
+      this.lastRaceBest = bestT;
+      this.raceBestEl.textContent = bestT;
+    }
+
+    const sec = Math.max(0, Math.min(2, Math.floor(finiteOr(race.sector, 0))));
+    const secKey = `${sec}|${lap}|${race.phase}`;
+    if (secKey !== this.lastRaceSecKey) {
+      this.lastRaceSecKey = secKey;
+      for (let i = 0; i < this.raceSectorEls.length; i++) {
+        this.raceSectorEls[i].classList.toggle('hd-done', i < sec);
+        this.raceSectorEls[i].classList.toggle('hd-current', i === sec);
+      }
+    }
+
+    const recLap =
+      race.recordBestLap == null ? '--:--.---' : formatRaceTime(race.recordBestLap);
+    const recTotal =
+      race.recordBestTotal == null ? '' : `  ·  TOTAL ${formatRaceTime(race.recordBestTotal)}`;
+    const recKey = `RECORD LAP ${recLap}${recTotal}`;
+    if (recKey !== this.lastRaceRecord) {
+      this.lastRaceRecord = recKey;
+      this.raceRecordEl.textContent = recKey;
+    }
+
+    let countKey = '';
+    let countText = '';
+    if (race.phase === 'countdown') {
+      countKey = `n${Math.max(1, Math.min(5, Math.ceil(finiteOr(race.countdown, 0))))}`;
+      countText = countKey.slice(1);
+    } else if (
+      race.phase === 'racing' &&
+      race.raceTime >= 0 &&
+      race.raceTime < 0.9 &&
+      !race.finished
+    ) {
+      countKey = 'go';
+      countText = 'GO';
+    }
+    if (countKey !== this.lastCountKey) {
+      this.lastCountKey = countKey;
+      this.raceCountEl.textContent = countText;
+      this.raceCountWrap.classList.toggle('hd-show', countKey !== '');
+      this.raceCountWrap.classList.toggle('hd-go', countKey === 'go');
+    }
+
+    this.raceWrongEl.classList.toggle(
+      'hd-show',
+      race.wrongWay === true && race.phase === 'racing',
+    );
+
+    const fin = race.finished === true || race.phase === 'finished';
+    if (fin) {
+      const notes: string[] = [];
+      if (race.newBestTotal) notes.push('NEW BEST TOTAL');
+      if (race.newBestLap) notes.push('NEW BEST LAP');
+      const finKey = `${race.finishTime}|${race.bestLap ?? ''}|${notes.join('|')}`;
+      if (finKey !== this.lastFinishKey) {
+        this.lastFinishKey = finKey;
+        this.raceFinishTotalEl.textContent = formatRaceTime(race.finishTime);
+        this.raceFinishBestEl.textContent =
+          race.bestLap == null ? '--:--.---' : formatRaceTime(race.bestLap);
+        this.raceFinishNoteEl.textContent = notes.length
+          ? notes.join(' · ')
+          : 'TIME TRIAL COMPLETE';
+      }
+    }
+    this.raceFinishEl.classList.toggle('hd-show', fin);
   }
 
   toast(message: string): void {
@@ -2162,6 +2385,11 @@ export class HUD {
     ctx.fillStyle = '#070c14';
     ctx.fillRect(0, 0, w, h);
 
+    if (endless && endless.closedLoop && endless.fillMapOutline) {
+      this.drawCircuitMap(ctx, endless, px, pz, fx, fz, w, h);
+      ctx.restore();
+      return;
+    }
     if (endless) {
       this.drawEndlessMap(ctx, endless, px, pz, w, h);
     } else {
@@ -2231,6 +2459,149 @@ export class HUD {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.drawImage(this.mapChrome, 0, 0, w, h);
     }
+  }
+
+  /**
+   * Whole-loop Horizon Ring minimap (v0.7): closed circuit outline fitted to
+   * the round map, sector gate markers + start/finish bar, and the racer
+   * arrow at its actual position on the loop. No world raster is built.
+   */
+  private drawCircuitMap(
+    ctx: CanvasRenderingContext2D,
+    source: EndlessMapSource,
+    px: number,
+    pz: number,
+    fx: number,
+    fz: number,
+    w: number,
+    h: number,
+  ): void {
+    const pts = this.endlessRoad;
+    ctx.fillStyle = '#070c14';
+    ctx.fillRect(0, 0, w, h);
+    if (!source.fillMapOutline) return;
+    source.fillMapOutline(pts);
+    const n = pts.length >> 1;
+    if (n < 3) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < n; i += 1) {
+      const x = pts[i * 2];
+      const z = pts[i * 2 + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const cx = w / 2;
+    const cy = h / 2;
+    const radius = Math.min(w, h) / 2;
+    const midX = (minX + maxX) / 2;
+    const midZ = (minZ + maxZ) / 2;
+    const halfDiag = Math.max(1, Math.hypot(maxX - minX, maxZ - minZ) / 2);
+    const scale = (radius * 0.74) / halfDiag;
+    const toX = (x: number): number => cx + (x - midX) * scale;
+    const toY = (z: number): number => cy + (z - midZ) * scale;
+    this.mapFocusX = midX;
+    this.mapFocusZ = midZ;
+
+    // Ground dots: subtle 200 m world grid anchored to the loop centre.
+    const grid = 200 * scale;
+    if (grid > 6) {
+      ctx.fillStyle = 'rgba(120, 190, 220, 0.16)';
+      const gx0 = Math.floor(minX / 200) * 200;
+      const gz0 = Math.floor(minZ / 200) * 200;
+      for (let gx = gx0; gx <= maxX + 200; gx += 200) {
+        for (let gz = gz0; gz <= maxZ + 200; gz += 200) {
+          const x = toX(gx);
+          const y = toY(gz);
+          if (Math.hypot(x - cx, y - cy) > radius * 0.9) continue;
+          ctx.beginPath();
+          ctx.arc(x, y, 0.9, 0, TAU);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Track ribbon: dark casing, young asphalt body, faint centre line.
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < n; i += 1) {
+      const x = toX(pts[i * 2]);
+      const y = toY(pts[i * 2 + 1]);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(2, 5, 10, 0.85)';
+    ctx.lineWidth = Math.max(6, 14 * scale + 3.5);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(164, 178, 198, 0.9)';
+    ctx.lineWidth = Math.max(3, 14 * scale);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([Math.max(2, 6 * scale), Math.max(2, 8 * scale)]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Sector gates + start/finish bar (outline, sector gates, sector gates,
+    // start/finish — source supplies the gate centre points in that order).
+    const gates: number[] = [];
+    if (source.fillMapGates) source.fillMapGates(gates);
+    const gateCount = gates.length >> 1;
+    for (let g = 0; g < gateCount; g += 1) {
+      const gx = toX(gates[g * 2]);
+      const gy = toY(gates[g * 2 + 1]);
+      if (g === 0) {
+        ctx.save();
+        ctx.translate(gx, gy);
+        ctx.fillStyle = '#ff6a3d';
+        ctx.shadowColor = 'rgba(255, 106, 61, 0.8)';
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(2.6, 14 * scale * 0.42), 0, TAU);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#070c14';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1, 14 * scale * 0.18), 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = 'rgba(77, 216, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(gx, gy, Math.max(1.6, 3.2), 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    // Racer arrow (north = -Z, screen up = -Z).
+    const ax = toX(px);
+    const ay = toY(pz);
+    const heading = Math.atan2(fx, -fz);
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(heading);
+    ctx.shadowColor = 'rgba(77, 216, 255, 0.95)';
+    ctx.shadowBlur = 9;
+    ctx.beginPath();
+    ctx.moveTo(0, -7.5);
+    ctx.lineTo(5, 5);
+    ctx.lineTo(0, 2.4);
+    ctx.lineTo(-5, 5);
+    ctx.closePath();
+    ctx.fillStyle = '#f8faff';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = ACCENT_2;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.restore();
   }
 
   /**

@@ -114,6 +114,157 @@ check(
     (await page.locator('.hd-garage-stat').count()) === 4,
 );
 
+// W19b: dedicated live 3D showroom stage, beside the card (never covered),
+// with the no-blur scrim so the rendered vehicle stays visible.
+await page.waitForFunction(
+  () => {
+    const p = window.__HD__?.garagePreviewState();
+    return p && p.models === 4 && p.pending === 0;
+  },
+  null,
+  { timeout: 12000 },
+);
+const stage = await page.evaluate(() => {
+  const active = document.querySelector('.hd-garage.hd-active');
+  const sr = active.querySelector('.hd-garage-stage').getBoundingClientRect();
+  const cr = active.querySelector('.hd-garage-card').getBoundingClientRect();
+  const scrim = getComputedStyle(active.querySelector('.hd-garage-scrim'));
+  const ix = Math.max(0, Math.min(sr.right, cr.right) - Math.max(sr.left, cr.left));
+  const iy = Math.max(0, Math.min(sr.bottom, cr.bottom) - Math.max(sr.top, cr.top));
+  return {
+    preview: window.__HD__.garagePreviewState(),
+    stageArea: sr.width * sr.height,
+    viewportArea: innerWidth * innerHeight,
+    overlap: ix * iy,
+    inView: sr.left >= -0.5 && sr.top >= -0.5 && sr.right <= innerWidth + 0.5 && sr.bottom <= innerHeight + 0.5,
+    backdrop: scrim.backdropFilter || scrim.webkitBackdropFilter || 'none',
+  };
+});
+check(
+  'title garage shows the live 3D showroom car beside the card',
+  stage.preview.activeScene === 'showroom' &&
+    stage.preview.enabled === true &&
+    stage.preview.visible === true &&
+    stage.preview.modelLoaded === true &&
+    stage.preview.vehicleId === await page.evaluate(() => window.__HD__.snapshot().vehicleId) &&
+    stage.preview.stageRect !== null &&
+    stage.preview.models === 4 &&
+    stage.preview.pending === 0 &&
+    stage.inView &&
+    stage.overlap < 1 &&
+    stage.stageArea > stage.viewportArea * 0.16 &&
+    stage.backdrop === 'none',
+  JSON.stringify({
+    scene: stage.preview.activeScene,
+    visible: stage.preview.visible,
+    stage: stage.preview.stageRect && [
+      Math.round(stage.preview.stageRect.width),
+      Math.round(stage.preview.stageRect.height),
+    ],
+    overlap: Math.round(stage.overlap),
+  }),
+);
+
+// Frame-time budget in the showroom scene + renderer.info audit bounds.
+const showPerf = await page.evaluate(
+  () =>
+    new Promise((resolve) => {
+      const deltas = [];
+      let last = performance.now();
+      const start = last;
+      const tick = (now) => {
+        deltas.push(now - last);
+        last = now;
+        if (now - start < 1400) {
+          requestAnimationFrame(tick);
+          return;
+        }
+        const sorted = deltas.slice(1).sort((a, b) => a - b);
+        const sum = sorted.reduce((a, b) => a + b, 0);
+        const avg = sum / Math.max(1, sorted.length);
+        resolve({
+          frames: sorted.length,
+          avgMs: +avg.toFixed(2),
+          p95Ms: +sorted[Math.floor(sorted.length * 0.95)].toFixed(2),
+          fps: +(1000 / avg).toFixed(1),
+          info: window.__HD__.garagePreviewState(),
+        });
+      };
+      requestAnimationFrame(tick);
+    }),
+);
+check(
+  'showroom holds frame budget and renderer.info bounds',
+  showPerf.fps >= 45 &&
+    showPerf.p95Ms <= 40 &&
+    showPerf.info.calls > 0 &&
+    showPerf.info.calls <= 120 &&
+    showPerf.info.triangles <= 160000 &&
+    showPerf.info.programs <= 48 &&
+    showPerf.info.textures <= 48 &&
+    showPerf.info.geometries <= 260,
+  JSON.stringify({
+    fps: showPerf.fps,
+    p95Ms: showPerf.p95Ms,
+    calls: showPerf.info.calls,
+    triangles: showPerf.info.triangles,
+    programs: showPerf.info.programs,
+    textures: showPerf.info.textures,
+    geometries: showPerf.info.geometries,
+  }),
+);
+
+// Open/close cycles must not leak GPU resources or leave the showroom scene
+// active behind a closed garage.
+let cyclesOk = true;
+let cycleBase = null;
+let lastOpen = null;
+for (let i = 0; i < 4; i++) {
+  await page.locator('.hd-garage.hd-active [data-action="garage-back"]').first().click();
+  await page.waitForSelector('.hd-title.hd-active', { timeout: 5000 });
+  await sleep(140);
+  const closed = await page.evaluate(() => window.__HD__.garagePreviewState());
+  await page.locator('.hd-title.hd-active button[data-action="garage"]').click();
+  await page.waitForSelector('.hd-garage.hd-active', { timeout: 5000 });
+  await page.waitForFunction(() => window.__HD__.garagePreviewState().visible === true, null, {
+    timeout: 5000,
+  });
+  await sleep(180);
+  const open = await page.evaluate(() => window.__HD__.garagePreviewState());
+  if (i === 0) cycleBase = open;
+  lastOpen = open;
+  if (
+    closed.activeScene !== 'game' ||
+    closed.visible !== false ||
+    open.activeScene !== 'showroom' ||
+    open.visible !== true ||
+    open.models !== 4 ||
+    open.geometries > cycleBase.geometries + 1 ||
+    open.textures > cycleBase.textures + 1 ||
+    open.programs > cycleBase.programs + 1
+  ) {
+    cyclesOk = false;
+  }
+}
+check(
+  'garage open/close cycles restore the game view and leak no GPU resources',
+  cyclesOk,
+  JSON.stringify({
+    models: lastOpen?.models,
+    geometries: `${cycleBase?.geometries}->${lastOpen?.geometries}`,
+    textures: `${cycleBase?.textures}->${lastOpen?.textures}`,
+    programs: `${cycleBase?.programs}->${lastOpen?.programs}`,
+  }),
+);
+
+// Remember the card DOM node: live swaps must never remount the garage UI.
+await page.evaluate(() => {
+  window.__garageCardRef = document.querySelector('.hd-garage-card');
+});
+const previewPrograms = new Set();
+let previewSwapsOk = true;
+let lastPreview = null;
+
 const seen = { caps: new Set(), hp: new Set(), mass: new Set(), paint: new Set() };
 const rows = [];
 let allOk = true;
@@ -133,6 +284,26 @@ for (const id of IDS) {
     .catch(() => false);
   await sleep(350);
   const s = await snap();
+  const pv = await page.evaluate(() => window.__HD__.garagePreviewState());
+  const sameCard = await page.evaluate(
+    () => window.__garageCardRef === document.querySelector('.hd-garage-card'),
+  );
+  previewPrograms.add(pv.programs);
+  lastPreview = pv;
+  if (
+    pv.activeScene !== 'showroom' ||
+    pv.enabled !== true ||
+    pv.visible !== true ||
+    pv.modelLoaded !== true ||
+    pv.vehicleId !== id ||
+    pv.models !== 4 ||
+    !sameCard ||
+    pv.calls <= 0 ||
+    pv.calls > 120 ||
+    pv.triangles > 160000
+  ) {
+    previewSwapsOk = false;
+  }
   const mi = s.modelInfo;
   const cardSel = await page.locator(`.hd-car-card[data-vehicle="${id}"]`).getAttribute('aria-selected');
   const stats = await page.evaluate(() =>
@@ -183,6 +354,19 @@ check(
   seen.caps.size === 4 && seen.hp.size === 4 && seen.mass.size === 4 && seen.paint.size === 4,
   `caps=${[...seen.caps].join('/')} hp=${[...seen.hp].join('/')} mass=${[...seen.mass].join('/')}`,
 );
+check(
+  'vehicle swaps update the live preview without remounting UI or recompiling shaders',
+  previewSwapsOk && previewPrograms.size === 1,
+  JSON.stringify({
+    last: lastPreview && {
+      id: lastPreview.vehicleId,
+      visible: lastPreview.visible,
+      calls: lastPreview.calls,
+      triangles: lastPreview.triangles,
+    },
+    programSets: [...previewPrograms].join('/'),
+  }),
+);
 
 // Paint: choose the third swatch on the muscle car.
 await page.locator('.hd-car-card[data-vehicle="muscle"]').click();
@@ -193,14 +377,47 @@ const swatchVal = Number(swatchAttr);
 await swatches.nth(2).click();
 await sleep(350);
 let s = await snap();
+const pvPaint = await page.evaluate(() => window.__HD__.garagePreviewState());
+const sameCardPaint = await page.evaluate(
+  () => window.__garageCardRef === document.querySelector('.hd-garage-card'),
+);
 check(
   'paint swatch applies live and updates the garage selection',
   s.paint === swatchVal &&
     s.vehicleId === 'muscle' &&
+    pvPaint.vehicleId === 'muscle' &&
+    pvPaint.paint === swatchVal &&
+    pvPaint.visible === true &&
+    pvPaint.modelLoaded === true &&
+    pvPaint.activeScene === 'showroom' &&
+    sameCardPaint &&
     (await swatches.nth(2).getAttribute('aria-checked')) === 'true' &&
     (await page.locator('.hd-car-card[data-vehicle="muscle"] .hd-car-card-swatch').evaluate((el) => el.style.getPropertyValue('--swatch'))).toLowerCase() ===
       `#${swatchVal.toString(16).padStart(6, '0')}`,
-  `paint ${s.paint.toString(16)}`,
+  `paint ${s.paint.toString(16)} preview=${pvPaint.paint.toString(16)}`,
+);
+// __HD__.garageSelect hook drives the showroom too (trail -> back to muscle).
+const hookPreview = await page.evaluate((paint) => {
+  window.__HD__.garageSelect('trail', 0x14493c);
+  const trail = window.__HD__.garagePreviewState();
+  const trailSnap = window.__HD__.snapshot();
+  window.__HD__.garageSelect('muscle', paint);
+  const back = window.__HD__.garagePreviewState();
+  return { trail, trailVeh: trailSnap.vehicleId, back };
+}, swatchVal);
+check(
+  '__HD__.garageSelect updates the live preview and parked car together',
+  hookPreview.trail.vehicleId === 'trail' &&
+    hookPreview.trail.paint === 0x14493c &&
+    hookPreview.trail.visible === true &&
+    hookPreview.trailVeh === 'trail' &&
+    hookPreview.back.vehicleId === 'muscle' &&
+    hookPreview.back.paint === swatchVal,
+  JSON.stringify({
+    trail: hookPreview.trail.vehicleId,
+    trailPaint: hookPreview.trail.paint.toString(16),
+    back: hookPreview.back.vehicleId,
+  }),
 );
 
 // Leave the garage, start a drive and save+quit so the choice persists.
@@ -240,6 +457,95 @@ check(
   'Continue resumes in the saved vehicle',
   s.vehicleId === 'muscle' && s.paint === swatchVal && s.carModel === true,
   JSON.stringify({ vehicleId: s.vehicleId, paint: s.paint }),
+);
+
+// W19b pause preview: pending selection never mutates the active run; exiting
+// restores the exact paused game view; restart applies the pending choice.
+await page.keyboard.press('Escape');
+await page.waitForSelector('.hd-pause.hd-active', { timeout: 5000 });
+await sleep(450);
+const camBefore = await page.evaluate(() => JSON.stringify(window.__HD__.snapshot().camera));
+await page.locator('.hd-pause button[data-action="garage"]:visible').first().click();
+await page.waitForSelector('.hd-garage.hd-active', { timeout: 5000 });
+await page.waitForFunction(() => window.__HD__.garagePreviewState().visible === true, null, {
+  timeout: 5000,
+});
+await sleep(300);
+const pauseOpen = await page.evaluate(() => ({
+  preview: window.__HD__.garagePreviewState(),
+  snap: window.__HD__.snapshot(),
+  hud: document.querySelector('.hd-root')?.classList.contains('visible'),
+}));
+await page.locator('.hd-car-card[data-vehicle="hatch"]').click();
+await sleep(250);
+const hatchPaint = Number(await page.locator('.hd-paint-swatch').nth(0).getAttribute('data-paint'));
+await page.locator('.hd-paint-swatch').nth(0).click();
+await sleep(350);
+const pausePick = await page.evaluate(() => ({
+  preview: window.__HD__.garagePreviewState(),
+  snap: window.__HD__.snapshot(),
+}));
+check(
+  'pause garage previews the pending vehicle without mutating the run',
+  pauseOpen.preview.activeScene === 'showroom' &&
+    pauseOpen.preview.visible === true &&
+    pauseOpen.preview.vehicleId === 'muscle' &&
+    pauseOpen.preview.paint === swatchVal &&
+    pauseOpen.snap.mode === 'paused' &&
+    pauseOpen.hud === false &&
+    pausePick.preview.vehicleId === 'hatch' &&
+    pausePick.preview.paint === hatchPaint &&
+    pausePick.preview.modelLoaded === true &&
+    pausePick.preview.visible === true &&
+    pausePick.snap.vehicleId === 'muscle' &&
+    pausePick.snap.paint === swatchVal &&
+    pausePick.snap.mode === 'paused',
+  JSON.stringify({
+    open: `${pauseOpen.preview.vehicleId}/${pauseOpen.preview.paint.toString(16)}`,
+    pick: `${pausePick.preview.vehicleId}/${pausePick.preview.paint.toString(16)}`,
+    active: `${pausePick.snap.vehicleId}/${pausePick.snap.paint.toString(16)}`,
+  }),
+);
+await page.locator('.hd-garage.hd-active [data-action="garage-back"]').first().click();
+await page.waitForSelector('.hd-pause.hd-active', { timeout: 5000 });
+await sleep(450);
+const pauseClosed = await page.evaluate(() => ({
+  preview: window.__HD__.garagePreviewState(),
+  snap: window.__HD__.snapshot(),
+  camera: JSON.stringify(window.__HD__.snapshot().camera),
+  hud: document.querySelector('.hd-root')?.classList.contains('visible'),
+}));
+await page.locator('.hd-pause button[data-action="resume"]:visible').first().click();
+await sleep(400);
+const afterResume = await snap();
+check(
+  'closing the pause garage restores the game view and camera; selection stays pending',
+  pauseClosed.preview.activeScene === 'game' &&
+    pauseClosed.preview.enabled === false &&
+    pauseClosed.preview.visible === false &&
+    pauseClosed.snap.mode === 'paused' &&
+    pauseClosed.camera === camBefore &&
+    pauseClosed.hud === true &&
+    afterResume.mode === 'playing' &&
+    afterResume.vehicleId === 'muscle' &&
+    afterResume.paint === swatchVal,
+  JSON.stringify({
+    closedScene: pauseClosed.preview.activeScene,
+    cameraRestored: pauseClosed.camera === camBefore,
+    resumed: `${afterResume.mode}/${afterResume.vehicleId}`,
+  }),
+);
+await page.keyboard.press('Escape');
+await page.waitForSelector('.hd-pause.hd-active', { timeout: 5000 });
+await sleep(350);
+await page.locator('.hd-pause button[data-action="restart"]:visible').first().click();
+await page.waitForFunction(() => window.__HD__.snapshot().mode === 'playing', null, { timeout: 8000 });
+await sleep(600);
+const afterRestart = await snap();
+check(
+  'restart applies the pending vehicle selected in the pause garage',
+  afterRestart.vehicleId === 'hatch' && afterRestart.paint === hatchPaint && afterRestart.carModel === true,
+  JSON.stringify({ vehicleId: afterRestart.vehicleId, paint: afterRestart.paint }),
 );
 await page.close();
 await context.close();
@@ -316,6 +622,12 @@ const fit = await mp.evaluate(() => {
   const cards = vis('.hd-garage.hd-active .hd-car-card');
   const swat = vis('.hd-garage.hd-active .hd-paint-swatch');
   const back = vis('.hd-garage.hd-active .hd-garage-done');
+  const stageEl = document.querySelector('.hd-garage.hd-active .hd-garage-stage');
+  const cardEl = document.querySelector('.hd-garage.hd-active .hd-garage-card');
+  const stageR = stageEl?.getBoundingClientRect();
+  const cardR = cardEl?.getBoundingClientRect();
+  const ix = stageR && cardR ? Math.max(0, Math.min(stageR.right, cardR.right) - Math.max(stageR.left, cardR.left)) : 0;
+  const iy = stageR && cardR ? Math.max(0, Math.min(stageR.bottom, cardR.bottom) - Math.max(stageR.top, cardR.top)) : 0;
   return {
     active: !!document.querySelector('.hd-garage.hd-active'),
     cards: cards.length,
@@ -324,15 +636,100 @@ const fit = await mp.evaluate(() => {
     swatchesIn: swat.every(inView),
     back: back.length > 0 && back.every(inView),
     overflowX: document.documentElement.scrollWidth <= window.innerWidth + 1,
+    preview: window.__HD__.garagePreviewState(),
+    stageW: stageR ? stageR.width : 0,
+    stageH: stageR ? stageR.height : 0,
+    overlap: ix * iy,
+    inView: stageR ? stageR.left >= -0.5 && stageR.top >= -0.5 && stageR.right <= innerWidth + 0.5 && stageR.bottom <= innerHeight + 0.5 : false,
   };
 });
 check(
   'phone garage fits: 4 cards + 8 swatches + SELECT inside 844x390',
   fit.active && fit.cards === 4 && fit.cardsIn && fit.swatches === 8 && fit.swatchesIn && fit.back && fit.overflowX,
-  JSON.stringify(fit),
+  JSON.stringify({ active: fit.active, cards: fit.cards, cardsIn: fit.cardsIn, swatches: fit.swatches, swatchesIn: fit.swatchesIn, back: fit.back, overflowX: fit.overflowX }),
+);
+check(
+  'phone garage keeps the live preview car visible beside the card',
+  fit.preview.activeScene === 'showroom' &&
+    fit.preview.enabled === true &&
+    fit.preview.visible === true &&
+    fit.preview.modelLoaded === true &&
+    fit.stageW >= 844 * 0.2 &&
+    fit.stageH >= 390 * 0.5 &&
+    fit.overlap < 1 &&
+    fit.inView &&
+    fit.preview.stageRect !== null,
+  JSON.stringify({
+    scene: fit.preview.activeScene,
+    visible: fit.preview.visible,
+    stage: [Math.round(fit.stageW), Math.round(fit.stageH)],
+    overlap: Math.round(fit.overlap),
+    inView: fit.inView,
+  }),
 );
 await mp.close();
 await mContext.close();
+
+// Portrait phone: stacked stage above the card, all controls still visible.
+const pContext = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 2,
+  isMobile: true,
+  hasTouch: true,
+});
+const pp = await openPage(pContext);
+await pp.goto(url, { waitUntil: 'load' });
+await pp.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 20000 });
+await pp.waitForTimeout(1300);
+await pp.locator('.hd-title button[data-action="garage"]:visible').first().click();
+await pp.waitForSelector('.hd-garage.hd-active', { timeout: 5000 });
+await pp.waitForFunction(() => window.__HD__.garagePreviewState().visible === true, null, { timeout: 8000 });
+await pp.waitForTimeout(400);
+const pfit = await pp.evaluate(() => {
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5;
+  };
+  const cards = Array.from(document.querySelectorAll('.hd-garage.hd-active .hd-car-card'));
+  const swat = Array.from(document.querySelectorAll('.hd-garage.hd-active .hd-paint-swatch'));
+  const done = document.querySelector('.hd-garage.hd-active .hd-garage-done');
+  const stageR = document.querySelector('.hd-garage.hd-active .hd-garage-stage')?.getBoundingClientRect();
+  const cardR = document.querySelector('.hd-garage.hd-active .hd-garage-card')?.getBoundingClientRect();
+  return {
+    cards: cards.length,
+    cardsIn: cards.every(inView),
+    swatches: swat.length,
+    swatchesIn: swat.every(inView),
+    done: !!done && inView(done),
+    stageAboveCard: !!stageR && !!cardR && stageR.bottom <= cardR.top + 1,
+    stageW: stageR?.width ?? 0,
+    stageH: stageR?.height ?? 0,
+    preview: window.__HD__.garagePreviewState(),
+    overflowX: document.documentElement.scrollWidth <= innerWidth + 1,
+  };
+});
+check(
+  'portrait phone garage stacks the preview above a fitting card',
+  pfit.cards === 4 &&
+    pfit.cardsIn &&
+    pfit.swatches === 8 &&
+    pfit.swatchesIn &&
+    pfit.done &&
+    pfit.stageAboveCard &&
+    pfit.stageW >= 390 * 0.8 &&
+    pfit.stageH >= 844 * 0.2 &&
+    pfit.preview.activeScene === 'showroom' &&
+    pfit.preview.visible === true &&
+    pfit.overflowX,
+  JSON.stringify({
+    stage: [Math.round(pfit.stageW), Math.round(pfit.stageH)],
+    cardsIn: pfit.cardsIn,
+    swatchesIn: pfit.swatchesIn,
+    done: pfit.done,
+  }),
+);
+await pp.close();
+await pContext.close();
 
 await browser.close();
 

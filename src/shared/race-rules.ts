@@ -18,12 +18,38 @@ import {
   CIRCUIT_SECTOR_LENGTH,
   CIRCUIT_TRACK_WIDTH,
   offsetPose,
-  poseAt,
-  progressAt,
+  poseAtInto,
+  progressAtInto,
   sectorAt,
   sectorStartS,
   wrapCircuitS,
 } from './circuit-path';
+
+import type { CircuitPose, CircuitProgress } from './circuit-path';
+
+/* Reusable scratch targets: hot-path progress/heading updates stay allocation-free. */
+const scratchProgress: CircuitProgress = {
+  s: 0,
+  x: 0,
+  z: 0,
+  yaw: 0,
+  tangentX: 0,
+  tangentZ: 1,
+  rightX: 1,
+  rightZ: 0,
+  lateral: 0,
+  distance: 0,
+};
+const scratchPose: CircuitPose = {
+  s: 0,
+  x: 0,
+  z: 0,
+  yaw: 0,
+  tangentX: 0,
+  tangentZ: 1,
+  rightX: 1,
+  rightZ: 0,
+};
 
 export const RACE_RULES = {
   minLaps: 2,
@@ -182,7 +208,7 @@ export function advanceRacerProgress(
   p.lastEventLapTime = 0;
   if (p.finished) return p;
 
-  const pr = progressAt(poseX, poseZ);
+  const pr = progressAtInto(poseX, poseZ, scratchProgress);
   const sNew = pr.s;
   p.sector = sectorAt(sNew);
   const delta = forwardDelta(p.prevS, sNew);
@@ -282,7 +308,7 @@ export function updateWrongWay(
   forwardZ: number,
   now: number,
 ): boolean {
-  const pose = poseAt(p.s);
+  const pose = poseAtInto(p.s, scratchPose);
   const len = Math.hypot(forwardX, forwardZ);
   const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
   if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
@@ -302,7 +328,7 @@ export function updateWrongWayDt(
   forwardZ: number,
   dt: number,
 ): boolean {
-  const pose = poseAt(p.s);
+  const pose = poseAtInto(p.s, scratchPose);
   const len = Math.hypot(forwardX, forwardZ);
   const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
   if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
@@ -383,7 +409,7 @@ export function selectRespawnPose(
 
 /** True when a point is on the racing surface/corridor (for validation/off-track). */
 export function withinRaceCorridor(x: number, z: number, padding = RACE_RULES.corridorPadding): boolean {
-  const pr = progressAt(x, z);
+  const pr = progressAtInto(x, z, scratchProgress);
   return pr.distance <= CIRCUIT_CORRIDOR_HALF_WIDTH + CIRCUIT_RUNOFF_WIDTH + padding;
 }
 

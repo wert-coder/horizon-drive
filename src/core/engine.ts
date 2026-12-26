@@ -79,6 +79,18 @@ export class Engine {
   private last = performance.now();
   private quality: 'low' | 'high' = 'high';
 
+  /* Dedicated garage showroom (W19b): a separate scene/camera/lighting rig
+   * that reuses the main PMREM environment and renders instead of the game
+   * world while a garage view is open — the paused game scene is untouched. */
+  private readonly showroomScene = new THREE.Scene();
+  private readonly showroomCamera: THREE.PerspectiveCamera;
+  private readonly showroomTurntable = new THREE.Group();
+  private readonly showroomLights: THREE.Object3D[] = [];
+  private showroomActive = false;
+  private showroomAngle = 0;
+  private showroomRect: { cx: number; cy: number; w: number; h: number } | null = null;
+  private static readonly SHOWROOM_BASE_ANGLE = 0.55;
+
   /* Adaptive resolution (high quality only): step the pixel ratio down when
    * the GPU cannot hold a smooth frame rate, so driving stays fluid. */
   private static readonly SCALES = [1, 0.85, 0.75] as const;
@@ -126,7 +138,193 @@ export class Engine {
     this.scene.environment = this.buildEnvironment();
     this.scene.environmentIntensity = 0.85;
 
+    this.showroomCamera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 120);
+    this.showroomCamera.position.set(5.4, 2.35, 6.6);
+    this.showroomCamera.lookAt(0, 0.62, 0);
+    this.buildShowroom();
+
     addEventListener('resize', () => this.resize());
+  }
+
+  /** Build the garage studio once: dark floor, gradient backdrop, key lights. */
+  private buildShowroom(): void {
+    const scene = this.showroomScene;
+    scene.background = new THREE.Color(0x05070c);
+    scene.environment = this.scene.environment;
+    scene.environmentIntensity = 1.0;
+
+    // Backdrop dome (cheap gradient shader; no textures or network assets).
+    const domeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {},
+      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        varying vec3 vDir;
+        void main(){
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 low = vec3(0.012, 0.018, 0.032);
+          vec3 mid = vec3(0.035, 0.06, 0.105);
+          vec3 high = vec3(0.015, 0.025, 0.048);
+          vec3 col = mix(low, mid, smoothstep(0.28, 0.52, h));
+          col = mix(col, high, smoothstep(0.55, 0.95, h));
+          float glow = pow(max(0.0, 1.0 - abs(d.y + 0.02) * 4.5), 3.0);
+          float side = smoothstep(-0.2, 0.9, dot(normalize(d.xz + vec2(1e-4)), normalize(vec2(-0.55, -1.0))));
+          col += vec3(0.24, 0.075, 0.02) * glow * side;
+          col += vec3(0.01, 0.045, 0.07) * glow * (1.0 - side);
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(42, 24, 12), domeMat);
+    dome.name = 'showroom-dome';
+    dome.renderOrder = -2;
+    scene.add(dome);
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0x0c1017,
+      roughness: 0.36,
+      metalness: 0.55,
+      envMapIntensity: 0.7,
+    });
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(15, 48), floorMat);
+    floor.name = 'showroom-floor';
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.012;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    // Turntable plinth + accent rings.
+    this.showroomTurntable.name = 'showroom-turntable';
+    this.showroomTurntable.position.y = 0.012;
+    scene.add(this.showroomTurntable);
+
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x151a22,
+      roughness: 0.32,
+      metalness: 0.72,
+      envMapIntensity: 0.8,
+    });
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.35, 3.45, 0.08, 64), plinthMat);
+    plinth.position.y = -0.05;
+    plinth.receiveShadow = true;
+    this.showroomTurntable.add(plinth);
+
+    const ringWarm = new THREE.Mesh(
+      new THREE.TorusGeometry(3.42, 0.022, 6, 96),
+      new THREE.MeshBasicMaterial({ color: 0xff6a3d, toneMapped: false }),
+    );
+    ringWarm.rotation.x = Math.PI / 2;
+    ringWarm.position.y = 0.002;
+    this.showroomTurntable.add(ringWarm);
+
+    const ringCool = new THREE.Mesh(
+      new THREE.TorusGeometry(4.9, 0.012, 6, 96),
+      new THREE.MeshBasicMaterial({ color: 0x4dd8ff, transparent: true, opacity: 0.45, toneMapped: false }),
+    );
+    ringCool.rotation.x = Math.PI / 2;
+    ringCool.position.y = -0.006;
+    scene.add(ringCool);
+
+    // Lights: cool hemisphere + warm key (shadows) + cool fill + warm rim.
+    const hemi = new THREE.HemisphereLight(0xb9d2ff, 0x17110c, 1.15);
+    scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xfff0dc, 2.5);
+    key.position.set(5.2, 7.6, 5.4);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 24;
+    key.shadow.camera.left = -5;
+    key.shadow.camera.right = 5;
+    key.shadow.camera.top = 5;
+    key.shadow.camera.bottom = -5;
+    key.shadow.bias = -0.0006;
+    key.shadow.normalBias = 0.02;
+    scene.add(key);
+    scene.add(key.target);
+
+    const fill = new THREE.DirectionalLight(0x6fb4ff, 1.05);
+    fill.position.set(-6, 3.4, 3.6);
+    scene.add(fill);
+
+    const rim = new THREE.PointLight(0xff7a3d, 38, 24, 1.9);
+    rim.position.set(-2.8, 2.4, -5.6);
+    scene.add(rim);
+
+    this.showroomLights.push(hemi, key, fill, rim);
+  }
+
+  /** Attach preview car groups here (children rotate on the turntable). */
+  get showroomRoot(): THREE.Group {
+    return this.showroomTurntable;
+  }
+
+  /** Toggle rendering between the game world and the garage showroom. */
+  setShowroomActive(active: boolean): void {
+    const next = active === true;
+    if (next === this.showroomActive) return;
+    this.showroomActive = next;
+    if (next) this.applyShowroomProjection();
+  }
+
+  isShowroomActive(): boolean {
+    return this.showroomActive;
+  }
+
+  /** Advance the showroom turntable (call once per frame while title/paused). */
+  advanceShowroom(dt: number): void {
+    if (!this.showroomActive) return;
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
+    this.showroomAngle = (this.showroomAngle + step * 0.32) % (Math.PI * 2);
+    this.showroomTurntable.rotation.y = Engine.SHOWROOM_BASE_ANGLE + this.showroomAngle;
+  }
+
+  /**
+   * Position/fit the showroom camera for a visible stage rectangle (CSS px):
+   * the turntable stays centered inside that rect so the garage card never
+   * covers the car. Pass null for full-viewport framing.
+   */
+  setShowroomRect(rect: { x: number; y: number; width: number; height: number } | null): void {
+    if (!rect || !(rect.width > 1) || !(rect.height > 1)) {
+      this.showroomRect = null;
+    } else {
+      this.showroomRect = {
+        cx: rect.x + rect.width * 0.5,
+        cy: rect.y + rect.height * 0.5,
+        w: rect.width,
+        h: rect.height,
+      };
+    }
+    if (this.showroomActive) this.applyShowroomProjection();
+  }
+
+  private applyShowroomProjection(): void {
+    const cam = this.showroomCamera;
+    const W = Math.max(1, innerWidth);
+    const H = Math.max(1, innerHeight);
+    cam.aspect = W / H;
+    cam.clearViewOffset();
+    const rect = this.showroomRect;
+    if (rect) {
+      /* Shift the optical center to the visible stage rect. */
+      const offX = W * 0.5 - rect.cx;
+      const offY = H * 0.5 - rect.cy;
+      cam.setViewOffset(W, H, offX, offY, W, H);
+      /* Fit the ~5 m framed car to the smaller of the rect dimensions. */
+      const fit = Math.min(1, rect.w / (W * 0.56), rect.h / (H * 0.86));
+      const scale = Math.max(0.32, fit);
+      cam.fov = 30 / Math.max(0.55, scale);
+    } else {
+      cam.fov = 30;
+    }
+    cam.updateProjectionMatrix();
+  }
+
+  /** Pre-compile showroom materials (programs) so swaps never hitch. */
+  compileShowroom(): void {
+    this.renderer.compile(this.showroomScene, this.showroomCamera);
   }
 
   /**
@@ -267,6 +465,10 @@ export class Engine {
 
   render(): void {
     this.renderer.info.reset();
+    if (this.showroomActive) {
+      this.renderer.render(this.showroomScene, this.showroomCamera);
+      return;
+    }
     if (this.quality === 'high') {
       this.composer.render();
     } else {
@@ -274,10 +476,25 @@ export class Engine {
     }
   }
 
-  /** Draw calls + triangles submitted by the most recent frame (all passes). */
-  getRenderInfo(): { calls: number; triangles: number } {
-    const r = this.renderer.info.render;
-    return { calls: r.calls, triangles: r.triangles };
+  /**
+   * Draw calls, triangles, compiled programs and GPU resource counts from
+   * the most recent frame (all composer passes; showroom when active).
+   */
+  getRenderInfo(): {
+    calls: number;
+    triangles: number;
+    programs: number;
+    textures: number;
+    geometries: number;
+  } {
+    const info = this.renderer.info;
+    return {
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      programs: info.programs?.length ?? 0,
+      textures: info.memory.textures,
+      geometries: info.memory.geometries,
+    };
   }
 
   setQuality(quality: 'low' | 'high'): void {
@@ -303,5 +520,6 @@ export class Engine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(innerWidth, innerHeight);
     this.composer.setSize(innerWidth, innerHeight);
+    if (this.showroomActive) this.applyShowroomProjection();
   }
 }

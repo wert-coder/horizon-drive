@@ -264,6 +264,11 @@ export interface RaceHudData {
   /** True while waiting to auto-respawn after a multiplayer wreck. */
   respawning?: boolean;
   standings?: readonly RaceStandingHud[];
+  /** Additive v0.7: saved time-trial records + new-record flags for the HUD. */
+  recordBestLap?: number | null;
+  recordBestTotal?: number | null;
+  newBestLap?: boolean;
+  newBestTotal?: boolean;
 }
 
 export interface GameSettings {
@@ -304,6 +309,8 @@ export interface MenuCallbacks {
   onLeaveRace?(): void;
   /** Additive v0.6 garage: vehicle or paint selection changed (live preview). */
   onVehicleChange?(vehicleId: string, paint: number): void;
+  /** Additive v0.7 garage: the garage sub-view opened/closed over a root view. */
+  onGarageViewChange?(open: boolean, from: 'title' | 'pause'): void;
   /** Additive v0.6 camera settings: 4-mode selector. */
   onCameraModeChange?(mode: CameraMode): void;
   /** Additive v0.7 multiplayer: quick/create/join request from the lobby UI. */

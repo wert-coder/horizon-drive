@@ -22,6 +22,7 @@
     "og": "node scripts/og-image.mjs",
     "qa:preview": "node scripts/qa-preview.mjs",
     "qa:garage": "node scripts/qa-garage.mjs",
+    "qa:circuit": "node scripts/qa-circuit.mjs",
     "qa:damage": "node scripts/qa-damage.mjs",
     "qa:pov": "node scripts/qa-pov.mjs",
     "qa:solid": "node scripts/qa-solid.mjs",

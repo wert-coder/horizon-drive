@@ -1399,6 +1399,14 @@ export class Roads implements RoadBlendQuery {
     return this.asphaltMaterial(profileFor('highway', width));
   }
 
+  /**
+   * Shared circuit asphalt material (cached per width) for the Horizon Ring
+   * world built outside the static road network.
+   */
+  circuitAsphaltMaterial(width: number): THREE.MeshStandardMaterial {
+    return this.asphaltMaterial(profileFor('circuit', width));
+  }
+
   /** Shared profile for a spline in this network. */
   profileOf(spline: RoadSpline): RoadProfile {
     const known = this.profileBySpline.get(spline);
