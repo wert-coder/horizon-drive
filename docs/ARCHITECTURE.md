@@ -4,6 +4,9 @@
 
 Vite + TypeScript (strict) + three.js r170. No runtime dependencies beyond
 three. No external assets: all geometry, textures and audio are procedural.
+Single-player stays local; the only runtime network path is the same-origin
+`/ws` multiplayer WebSocket, `/api/health`, and Worker-internal Durable
+Object routing (W20+).
 
 ## Module map
 
@@ -18,6 +21,10 @@ src/
     collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
     circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
     race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
+    protocol.ts         (W20) multiplayer wire types, 14-number snapshot tuples, room code/name/config validation
+  net/
+    protocol.ts         (W20) browser encode/decode helpers + hello builder
+    room-client.ts      (W20) WebSocket transport, reconnect token grace, ping/latency; feature flag off
   core/
     engine.ts           renderer, camera, composer/bloom, RAF loop
     input.ts            keyboard + gamepad → CarControls
@@ -42,9 +49,74 @@ src/
     menus.ts            title/pause/settings/garage
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
+worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
+  index.ts              fetch entry: /ws upgrade (room/quick) -> RaceRoom, /api/health, else ASSETS
+  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, 30 Hz tick + 20 Hz snapshots
+  matchmaker.ts         Matchmaker singleton DO: quick-race open room list/allocation
+  types.d.ts            minimal ambient Cloudflare runtime declarations (no workers-types dependency)
+  tsconfig.json         strict worker + src/shared typecheck (`npm run check:worker`)
+scripts/qa-race.mjs     W20 raw WebSocket QA: wrangler dev --local, health/assets, join/roster/reconnect/limits/quick/cadence
 tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
+
+## Multiplayer backend skeleton (W20)
+
+Feature flag `MULTIPLAYER_FEATURE_ENABLED = false`; nothing imports
+`src/net/` from `main.ts` and no UI is exposed in W20. The production game
+bundle is byte-identical to v0.7.0 until W21 wires the UI.
+
+- **Worker routing** (`worker/index.ts`, `wrangler.jsonc`): Cloudflare
+  Worker with `assets.binding: "ASSETS"` and `run_worker_first` for `/ws`
+  and `/api/*`; static `/`, `/assets/*`, `/models/*`, `/og.jpg` keep routing
+  through `ASSETS.fetch(request)`. `GET /api/health` returns service/protocol
+  metadata with `cache-control: no-store`; unknown `/api/*` is JSON 404.
+  `GET /ws?room=CODE` maps to `RACE_ROOM.idFromName('room:' + CODE)`,
+  `GET /ws?quick=1` allocates via `MATCHMAKER.idFromName('matchmaker')`,
+  and `room`+`quick` together or an invalid 5-char code returns JSON 400;
+  non-upgrade requests get 426. Worker/WS responses set their own no-cache
+  headers; static `public/_headers` still applies to assets.
+- **Durable Objects** (`worker/race-room.ts`, `worker/matchmaker.ts`):
+  SQLite-backed DO classes `RaceRoom` and `Matchmaker` declared with
+  `migrations: [{ tag: "v1", new_sqlite_classes: [...] }]` and bindings
+  `RACE_ROOM`, `MATCHMAKER`. `RaceRoom` uses the WebSocket Hibernation API
+  (`state.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
+  `getWebSockets`) with serialized player/token/rate-limit attachments.
+  Max 8 players, 5-character room codes from the unambiguous alphabet
+  (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, no 0/O/1/I), host = first player with
+  migration on disconnect/leave, 15 s reconnect-token grace, explicit
+  `leave` frees the seat immediately, empty/expired rooms clear storage and
+  alarms. 30 Hz alarm tick with 20 Hz placeholder snapshots (1/2 alternating
+  tick gaps); `Matchmaker` serializes `/quick` allocations, checks existing
+  lobby status via internal DO fetch, prunes stale/full rooms and creates a
+  fresh code.
+- **Protocol** (`src/shared/protocol.ts`, pure/no DOM/three; re-exported by
+  `src/net/protocol.ts`): protocol version 1, 4 KB message cap, 120
+  messages/s per connection, message types for hello/lobby/start/
+  returnLobby/input/state/hit/wreck/respawnAck/finish/leave/ping and
+  welcome/lobby/countdown/go/snapshot/event/respawn/results/error/pong.
+  Snapshot cars are fixed 14-number tuples `[id, seq, x, y, z, yaw, vx, vz,
+  steer, flags, hp, lap, sector, progress]` quantized by `toSnapshotTuple`;
+  config whitelists: laps 2–5, `VehicleId` roster, paint palette, names
+  sanitized to 1–14 code points. W20 validates/routes only hello, lobby
+  state updates, leave, ping/pong; start/input/state/hit/wreck/finish/
+  returnLobby handlers, damage/respawn authority, results and rematch are
+  W21/W22.
+- **Client transport** (`src/net/room-client.ts`): thin browser WebSocket
+  client with injectable base URL, message/status callbacks, token resume,
+  15 s reconnect window (fresh grace after a seated drop; pre-welcome
+  failures retry only inside the connect window), exponential retry backoff
+  (250 ms → 2 s) and 5 s ping/latency tracking. No gameplay state or UI yet.
+- **Local dev / QA**: `worker/tsconfig.json` typechecks `worker/**/*.ts` and
+  `src/shared/**/*.ts` with no `@cloudflare/workers-types` dependency
+  (`npm run check:worker`). Vite `server.proxy` forwards `/ws` (ws: true)
+  and `/api` to `http://127.0.0.1:8787`; preview inherits it. `qa:race`
+  starts `npx --yes wrangler@4 dev --local --port 8787 --persist-to <temp>`
+  after a build and drives raw WebSocket clients; it can also target a
+  running Worker/preview URL. `.wrangler/` and `.dev.vars` stay gitignored.
+- **DO eligibility**: confirmed before W20 (SQLite-backed DO migration probe
+  deployed and removed; account limits intact), recorded in
+  `docs/handoffs/W20.md`.
 
 ## Frame order
 
@@ -542,7 +614,9 @@ in `src/core/types.ts` are additive and optional.
   ±10,000 km of arc length.
 - Y up. Car forward is local **+Z**. Yaw = `atan2(forward.x, forward.z)`.
 - Strict TypeScript; no `any` unless unavoidable.
-- No new npm dependencies, no external assets, no network calls at runtime.
+- No new npm dependencies, no external assets. Runtime network calls are
+  limited to same-origin multiplayer `/ws` and `/api/health` (plus
+  Worker-internal Durable Object bindings); single-player remains local.
   The fleet GLBs in `public/models/` are the only shipped art assets, built
   in Blender by `tools/blender/build_fleet.py` (`docs/handoffs/W13.md`).
 - Hot paths avoid allocations (reuse scratch vectors).
@@ -612,6 +686,9 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   and materials are shared across cars and only mutable paint/light materials
   are cloned, so showroom swaps avoid shader recompilation and no GPU
   resources accumulate over open/close cycles.
-- Deploy: fully static `dist/` on Cloudflare Workers Static Assets
-  (`wrangler.jsonc`), cache rules in `public/_headers`; `npm run deploy`
-  builds and publishes. No server code, no runtime network calls.
+- Deploy (v0.7.0 live): static `dist/` served through Cloudflare Workers
+  Static Assets (`wrangler.jsonc`), cache rules in `public/_headers`;
+  `npm run deploy` builds, runs `check:worker`, and publishes. W20 adds
+  Worker `/ws` + `/api/health` + Durable Object room bindings in the repo
+  config, but production remains v0.7.0 until the v0.8.0 release. The game
+  bundle is unchanged by W20; only same-origin multiplayer routes exist.

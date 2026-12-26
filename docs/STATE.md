@@ -1,11 +1,16 @@
 # State — resume here
 
-**Phase:** **v0.7.0 released** on `main` and live — W19 (Horizon Ring circuit
-+ solo Time Trial) and W19b (garage live showroom + rendering/performance
-pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73` wave docs, `8c94f03`
-release prep = release commit + annotated tag `v0.7.0`; post-release docs +
-live-QA harness latency fixes follow on `main`).
-Last live release: **v0.7.0** (`8c94f03`), site
+**Phase:** **v0.7.0 released** on `main` and live; **W20 (v0.8.0 Worker +
+Durable Object room skeleton) done** on `feat/v0.8-mp` at `5312f43`
+(`docs/handoffs/W20.md`), awaiting approval to land — W21 next. W19
+(Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
+rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
+wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
+post-release docs + live-QA harness latency fixes `4689859` on `main`).
+W20 adds the Worker `/ws` + `/api/health` routing, SQLite-backed RaceRoom +
+Matchmaker DO skeleton, protocol v1, reconnect-grace room client, Vite proxy
+and `qa:race` with the feature flag off, no UI exposure and no production
+deploy. Last live release: **v0.7.0** (`8c94f03`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production (0 console issues), live game bundle `assets/index-BsVTjM0d.js` +
 `assets/index-mhEZ1Ohd.css`, Worker version
@@ -25,9 +30,12 @@ train (2026-12-26):** `v0.6.0` = W12–W18 + W18b–W18d polish + W18e/W18f harn
 2026-12-26, tag `v0.6.0`, `main` + live),
 `v0.7.0` = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage live
 preview, rendering/perf pass; shipped 2026-12-26, tag `v0.7.0`, `main` +
-live), `v0.8.0` = W20–W23 (live multiplayer; DO eligibility gate before
-W20). Process: `docs/RELEASES.md`, history: `CHANGELOG.md`. Work happens on
-feature branches; `main` holds the latest released tag (`v0.7.0`).
+live), `v0.8.0` = W20–W23 (live multiplayer; **DO eligibility confirmed
+2026-12-26** with a SQLite-backed `new_sqlite_classes` migration probe that
+deployed and was removed cleanly). Process: `docs/RELEASES.md`, history:
+`CHANGELOG.md`. Work happens on feature branches; `main` holds the latest
+released tag (`v0.7.0`, head `4689859`). W20 is done on `feat/v0.8-mp`
+(branched from `4689859`), not merged/deployed pending approval; W21 is next.
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -249,16 +257,47 @@ feature branches; `main` holds the latest released tag (`v0.7.0`).
     the parallel live-QA swarm and passed on serial rerun; post-tag harness
     waits added for remote GLB/model attach in `qa:garage` phone landscape
     and `qa:lanes` static fleet, harness-only, app bundle unchanged).
-- **v0.8.0** = W20–W23 multiplayer (confirm Durable Object eligibility before
-  W20). Next: W20–W23 → v0.8.0.
+- **W20 done** on `feat/v0.8-mp` (`docs/handoffs/W20.md`, code commit
+  `5312f43`; docs commit follows): Worker + DO backend skeleton with feature
+  flag off and no UI exposure. `wrangler.jsonc` adds `main:
+  worker/index.ts`, `assets.binding: ASSETS`, `run_worker_first: ["/ws",
+  "/api/*"]`, `RACE_ROOM`/`MATCHMAKER` bindings and `migrations: [{ tag:
+  "v1", new_sqlite_classes: ["RaceRoom", "Matchmaker"] }]`; `worker/index.ts`
+  routes `/ws?room=CODE` / `/ws?quick=1` to DO rooms (400 invalid room,
+  426 upgrade required, 405 method, JSON 404 unknown `/api/*`), serves
+  `/api/health` with `cache-control: no-store`, else `ASSETS.fetch`; local
+  `qa:race` confirms `/`, `/og.jpg`, assets and full UI QA still pass through
+  Worker assets routing. `RaceRoom` (SQLite DO, Hibernation WebSockets via
+  `acceptWebSocket`/`webSocketMessage`/`webSocketClose`) supports 8 players,
+  5-char unambiguous room codes, hello/roster/welcome, lobby ready/vehicle/
+  paint broadcast, host migration, 15 s reconnect-token grace, explicit
+  leave, 4 KB/120 msg-per-s guards, duplicate-hello rejection and 30 Hz
+  tick / 20 Hz placeholder snapshots (1/2 alternating tick gaps, 504 B
+  8-car snapshot). `Matchmaker` serializes `/quick` allocations, checks
+  `RaceRoom` status, prunes stale/full rooms and mints fresh codes.
+  `src/shared/protocol.ts` defines protocol v1 wire types, 14-number
+  snapshot tuples, sanitization/clamps (laps 2–5, vehicle/paint whitelists,
+  1–14-char names); `src/net/protocol.ts` adds encode/decode helpers and
+  `src/net/room-client.ts` the WebSocket transport with token resume, fresh
+  15 s grace after a seated drop, retry backoff and ping/latency.
+  `worker/tsconfig.json` + `worker/types.d.ts` give strict typechecking with
+  no `@cloudflare/workers-types`/new npm deps (`npm run check:worker`);
+  Vite proxies `/ws` + `/api` to `127.0.0.1:8787`; `scripts/qa-race.mjs`
+  bootstraps `wrangler@4 dev --local` and passes 31/31 checks. Full serial
+  local QA matrix (all 17 suites) green against Worker routing with 0 console
+  issues. Not deployed; production stays v0.7.0.
+- **v0.8.0** = W20–W23 multiplayer: W20 done; next W21–W23 → v0.8.0
+  (on branch approval).
 
 ## How to resume in a fresh session
 
 1. `cd horizon-drive && npm install`
 2. Read `docs/STATE.md` (this file), then `docs/TASKS.md`, then `docs/SWARM.md`.
 3. Run `./scripts/resume.sh` — prints git log, dirty files, open tasks, state.
-4. Run `npm run check`; fix any red before new work.
-5. Claim open tasks in `docs/TASKS.md` (`[>]`), implement, verify, update state.
+4. Run `npm run check` (+ `npm run check:worker` from W20); fix any red
+   before new work. Claim open tasks in `docs/TASKS.md` (`[>]`), implement,
+   verify (`npm run check`, `npm run check:worker`, `npm run build`, relevant
+   QA + serial full local QA matrix), update state.
 
 ## Current status
 
@@ -501,7 +540,9 @@ feature branches; `main` holds the latest released tag (`v0.7.0`).
   1200×630 `public/og.jpg`
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
-- QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (22 checks),
+- QA: `npm run check`, `check:worker`, `build`, `qa`, `qa:race` (31 checks,
+  W20 raw WS Worker/DO transport: health/assets, join/roster, cadence,
+  reconnect, limits, quick matchmaking), `qa:sprint`, `qa:aaa` (22 checks),
   `qa:endless` (19 checks), `qa:mobile` (20 checks, incl. real hit-tested
   touch input, closed-menu/active-view assertions, layout overlap / target
   size / speedo clearance / menu hint swaps), `qa:crash` (11 deterministic
@@ -532,10 +573,12 @@ feature branches; `main` holds the latest released tag (`v0.7.0`).
   `qa:preview` (21 checks), `qa:visual` (18 shots)
   all pass with 0 console issues; screenshots
   refreshed in `docs/screenshots/` (incl. `mobile.jpg`); log in `docs/QA.md`.
-- Deploy: Cloudflare Workers Static Assets (`wrangler.jsonc`, `dist/`,
-  cache rules in `public/_headers`); `npm run deploy` builds and publishes;
-  `qa:aaa` passes against the live URL. Keep the deploy in sync after every
-  user-visible change (rule in `AGENTS.md`).
+- Deploy (v0.7.0 live): Cloudflare Worker + Static Assets (`wrangler.jsonc`,
+  `dist/`, cache rules in `public/_headers`); `npm run deploy` builds, runs
+  `check:worker` and publishes. W20 Worker `/ws` + `/api/health` + DO room
+  config/bindings are committed only on `feat/v0.8-mp` and not yet deployed;
+  production stays v0.7.0 until the approved v0.8.0 release. Keep the deploy
+  in sync after every user-visible change (rule in `AGENTS.md`).
 
 ## Completed wave 3
 
@@ -607,9 +650,11 @@ integration, QA and commits.
    version `bad093f9-7be2-4b6c-ab30-0605dbb51325`, live QA green; recorded in
    `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.7.0.md`). Post-release
    docs + live-QA harness latency fixes (`qa:garage` phone-landscape wait,
-   `qa:lanes` GLB attach wait) follow on `main`; app bundle unchanged.
-   **v0.6.0** was released at `94e68f2`. Next: confirm Durable Object
-   eligibility before W20 → W20–W23 → v0.8.0.
+   `qa:lanes` GLB attach wait) are on `main` at `4689859`; app bundle
+   unchanged. **W20 is done on `feat/v0.8-mp`** (commit `5312f43`,
+   `docs/handoffs/W20.md`, `qa:race` 31/31, full local matrix green via
+   Worker routes; DO eligibility confirmed). Branch is not merged or
+   deployed — awaiting approval; then W21–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -622,6 +667,12 @@ integration, QA and commits.
 
 ## Known issues
 
+- Multiplayer W20 is backend/transport only (`MULTIPLAYER_FEATURE_ENABLED =
+  false`, no UI import): snapshots are placeholder grid poses/tick
+  heartbeats; start/countdown, input/state sync, contact damage, respawn,
+  results, rematch and race-phase host migration are W21/W22. Not deployed to
+  production (remains v0.7.0). `qa:race` bootstraps local `wrangler@4` via
+  npx; `npx wrangler@4 deploy --dry-run` validated the bundle/config offline.
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
@@ -670,8 +721,10 @@ integration, QA and commits.
 npm install
 npm run dev       # local play
 npm run check     # typecheck
+npm run check:worker # strict Worker + shared protocol typecheck (W20+)
 npm run build     # production build
-npm run preview   # serve dist on :4173
+npm run qa:race   # local Worker/DO raw WebSocket QA (after build; W20+)
+npm run preview   # serve dist on :4173 (proxies /ws + /api to :8787)
 npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint

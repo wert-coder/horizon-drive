@@ -271,9 +271,10 @@ task changes state. Keep IDs stable.
 Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 `docs/RELEASES.md`; history: `CHANGELOG.md`.
 **v0.6.0 and v0.7.0 are released** (`v0.6.0` tag `94e68f2`; `v0.7.0` tag
-`8c94f03`; `main` + production synced, live QA green). Next work (v0.8.0 =
-W20–W23) starts on a fresh feature branch from `main` once Cloudflare
-Durable Object eligibility is confirmed.
+`8c94f03`; `main` + production synced, live QA green). Cloudflare Durable
+Object eligibility is confirmed (SQLite-backed migration probe deployed and
+removed). W20 is done on `feat/v0.8-mp` (commit `5312f43`, awaiting approval
+to land; no production deploy — backend/flagged only). Next: W21 on approval.
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
@@ -313,8 +314,15 @@ Release train (2026-12-26):
       see `docs/plans/multiplayer-v2.md` §5.4/§11.5) — done on
       `feat/v0.7-ring` (`docs/handoffs/W19b.md`); released 2026-12-26
       (tag `v0.7.0`, `8c94f03`)
-- [ ] W20 (v0.8.0) Worker + Durable Object room skeleton, protocol, local
-      dev proxy (requires DO eligibility)
+- [x] W20 (v0.8.0) Worker + Durable Object room skeleton, protocol, local
+      dev proxy — done on `feat/v0.8-mp` (`docs/handoffs/W20.md`, commit
+      `5312f43`; DO eligibility confirmed): Worker `/ws` + `/api/health` +
+      assets routing, `RaceRoom` + `Matchmaker` SQLite DO classes/bindings/
+      migration, Hibernation WebSockets, 8-player rooms, 5-char codes,
+      host migration, 15 s reconnect tokens, 30 Hz tick / 20 Hz placeholder
+      snapshots, protocol v1 + `src/net/protocol.ts` + `room-client.ts`,
+      Vite `/ws` + `/api` proxy, `check:worker`, `qa:race` 31/31; feature
+      flag off, no UI exposure, no production deploy.
 - [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
 - [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
       results/rematch/reconnect/host migration

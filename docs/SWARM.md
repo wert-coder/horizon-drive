@@ -13,6 +13,22 @@ contracts, commits and docs.
 | interface | `src/ui/hud.ts`, `src/ui/menus.ts`, `src/ui/ui.css` | `docs/handoffs/ui.md` |
 | systems | `src/audio/engine-audio.ts`, `src/save/save.ts` | `docs/handoffs/systems.md` |
 
+## v0.8.0 multiplayer ownership (W20–W23)
+
+| Agent | Files (exclusive unless noted) | Handoff |
+|-------|-------------------------------|---------|
+| backend | `worker/index.ts`, `worker/race-room.ts`, `worker/matchmaker.ts`, `worker/types.d.ts`, `worker/tsconfig.json` | `docs/handoffs/W20.md` → W22 |
+| net | `src/shared/protocol.ts`, `src/net/protocol.ts`, `src/net/room-client.ts`, `src/net/race-client.ts` (W21+) | W20 handoff |
+| vehicle | `src/vehicle/*` race hooks + `src/shared/damage-rules.ts` read-only use | W22 |
+| interface | `src/ui/menus.ts`, `src/ui/hud.ts`, `src/ui/ui.css` multiplayer/lobby/race views (W21+) | W21/W23 |
+| orchestrator | `src/main.ts`, `src/core/*`, `wrangler.jsonc`, `vite.config.ts`, `package.json`, `index.html`, `scripts/qa-race.mjs`, `docs/*` | all waves |
+
+W20 ownership: backend owns `worker/**`; net owns `src/shared/protocol.ts`
+and `src/net/**`; orchestrator owns `wrangler.jsonc`, `vite.config.ts`,
+`package.json`, `scripts/qa-race.mjs`, `AGENTS.md` and `docs/**`. No UI
+exposure in W20 (`MULTIPLAYER_FEATURE_ENABLED = false`); W21 starts the
+lobby/race UI wiring.
+
 ## Rules
 
 1. **Read first:** `AGENTS.md`, `docs/ARCHITECTURE.md`, `src/core/types.ts`,
@@ -21,14 +37,24 @@ contracts, commits and docs.
    `index.html`, `style.css` or other agents' files.
 3. **Contracts are frozen.** Keep exported class names, constructor
    signatures and public members used by `main.ts`. Add members freely.
-4. **No new dependencies, no external assets, no network at runtime.**
-   Everything procedural, except the Blender-built hero car
-   (`public/models/car.glb`, source in `tools/blender/`).
-5. **Typecheck before handoff:** `npm run check` must pass.
-6. **Do not git commit.** The orchestrator commits.
+4. **No new dependencies, no external assets, no third-party runtime
+   network calls.** The only runtime network exception is same-origin
+   multiplayer `/ws` (+ `/api/health` and Worker-internal Durable Object
+   routing). Everything else procedural, except the Blender-built fleet
+   (`public/models/*.glb`, source in `tools/blender/`). `wrangler` stays an
+   npx tool, never an npm dependency.
+5. **Typecheck before handoff:** `npm run check` must pass; from W20,
+   backend/net changes must also pass `npm run check:worker` (worker +
+   `src/shared`).
+6. **Do not git commit.** The orchestrator commits. Do not push/merge
+   `main` without explicit user approval; work stays on the feature branch.
 7. **Write your handoff** (`docs/handoffs/<agent>.md`): what you built, key
    constants, public API, known issues, suggested tuning.
-8. **Resume-safe:** if interrupted, leave the file compiling and the handoff
+8. **QA discipline:** `qa:race` is the W20+ Worker/DO transport harness;
+   timing-sensitive gameplay suites must run serially on an idle machine,
+   never as a parallel swarm. Full local matrix runs from a clean build
+   against the Worker routes (or preview) before handoff.
+9. **Resume-safe:** if interrupted, leave the tree compiling and the handoff
    accurate. Update `docs/STATE.md` only if you are the orchestrator.
 
 ## Quality bar per module
