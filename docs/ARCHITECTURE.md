@@ -199,7 +199,12 @@ in `src/core/types.ts` are additive and optional.
   gt,hatch] [--render <dir>]` builds all four cars from station profiles +
   canopy curves + detail builders + the shared cockpit builder; `gt.glb` is
   copied to `car.glb`. `--render` writes exterior 3/4 studio previews and a
-  driver-eye cockpit preview per vehicle. Each GLB is 0.9–1.4 MB.
+  driver-eye cockpit preview per vehicle (game FOV 68/66 and 2.0° down
+  pitch). Each GLB is 0.9–1.4 MB. Cockpit framing (`resolve_cockpit` +
+  `build_interior`): forward-set driver eye (`driverEye` z 0.05/0.18/0.18/
+  0.20), thin flush roof header, slim A-pillars (0.040 × 0.034), tucked
+  visors, and rear-view mirror off by default (`mirror_show` false) so the
+  windscreen stays clear from top to cowl.
 
 ## Damage 2.0, wear and Game Over (W14)
 
@@ -245,7 +250,7 @@ in `src/core/types.ts` are additive and optional.
   'driver')`. Near plane 0.1 for exterior, spec `nearPlane` 0.05 in driver.
   - Driver branch: camera locked to `car.getDriverEyeWorld()` (DriverEye
     anchor on the chassis, `eyeDistance` 0 in steady state), resting pitch
-    down `0.075 rad`, follows 0.85 of suspension pitch / 0.8 of body roll,
+    down `0.035 rad` (~2.0°), follows 0.85 of suspension pitch / 0.8 of body roll,
     look-into-corner yaw `steer × 0.08` (+ small slip hint, clamp ±0.12),
     lateral-g head lean (gain `0.0012`, clamp ±0.035), FOV = spec
     `cockpitFov` (68/68/66/68) + 0.5× slider delta + speed kick ≤ `+4°`,
@@ -271,8 +276,8 @@ in `src/core/types.ts` are additive and optional.
   about local Z. `Car.syncCockpitVisibility()` hides the exterior shell +
   glass and shows `Interior` in driver view, and reverses it in exterior
   views; `source` is `'glb' | 'fallback' | 'none'`. Fallback cockpit (dark
-  dash + amber dials + torus wheel/rim/column + mirror) renders at the spec
-  eye when the GLB fails. `getCockpitState()` reports the full state.
+  dash + amber dials + torus wheel/rim/column; no overhead header, headliner
+  or mirror slab) renders at the spec eye when the GLB fails. `getCockpitState()` reports the full state.
   `getBodyPitch()`, `getBodyRoll()`, `getDriverEyeWorld(out)` feed the rig.
   Only the local player car shows an interior.
 - **Speed FX**: `SpeedWind.setSuppressed(true)` in driver (streaks muted,

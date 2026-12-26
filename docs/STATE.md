@@ -1,8 +1,10 @@
 # State — resume here
 
-**Phase:** **v0.7.0 released** on `main` and live; **W20 (v0.8.0 Worker +
-Durable Object room skeleton) done** on `feat/v0.8-mp` at `5312f43`
-(`docs/handoffs/W20.md`), awaiting approval to land — W21 next. W19
+**Phase:** **v0.7.0 released** on `main` and live; **W20 (Worker +
+Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
+windscreen view fix done** on `fix/driver-view` at `88a7b50`
+(`docs/handoffs/cockpit-view-fix.md`), awaiting approval to land/deploy —
+W21 next (`feat/v0.8-w21` created from `a5147d9`, no code yet). W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
@@ -10,7 +12,12 @@ post-release docs + live-QA harness latency fixes `4689859` on `main`).
 W20 adds the Worker `/ws` + `/api/health` routing, SQLite-backed RaceRoom +
 Matchmaker DO skeleton, protocol v1, reconnect-grace room client, Vite proxy
 and `qa:race` with the feature flag off, no UI exposure and no production
-deploy. Last live release: **v0.7.0** (`8c94f03`), site
+deploy. Follow-up `fix/driver-view` (`88a7b50`) fixes the lingering driver
+windscreen blockage on GT/Muscle: driver eye moved forward
+(`driverEye` z 0.05/0.18/0.18/0.20), resting pitch 4.3° → 2.0°, thinner
+flush roof header/A-pillars, tucked visors, mirror off by default, all four
+cockpit GLBs rebuilt, fallback cockpit overhead slab removed, `qa:pov`
+106/106 + all 17 local suites green. Last live release: **v0.7.0** (`8c94f03`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production (0 console issues), live game bundle `assets/index-BsVTjM0d.js` +
 `assets/index-mhEZ1Ohd.css`, Worker version
@@ -34,8 +41,10 @@ live), `v0.8.0` = W20–W23 (live multiplayer; **DO eligibility confirmed
 2026-12-26** with a SQLite-backed `new_sqlite_classes` migration probe that
 deployed and was removed cleanly). Process: `docs/RELEASES.md`, history:
 `CHANGELOG.md`. Work happens on feature branches; `main` holds the latest
-released tag (`v0.7.0`, head `4689859`). W20 is done on `feat/v0.8-mp`
-(branched from `4689859`), not merged/deployed pending approval; W21 is next.
+released tag (`v0.7.0`, head `a5147d9`). W20 is merged to `main` (`a5147d9`)
+and not deployed to production. The driver windscreen view fix is done on
+`fix/driver-view` (`88a7b50`, not merged/deployed — awaiting approval). W21
+is next on `feat/v0.8-w21` (created from `a5147d9`, no code yet).
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -285,9 +294,18 @@ released tag (`v0.7.0`, head `4689859`). W20 is done on `feat/v0.8-mp`
   Vite proxies `/ws` + `/api` to `127.0.0.1:8787`; `scripts/qa-race.mjs`
   bootstraps `wrangler@4 dev --local` and passes 31/31 checks. Full serial
   local QA matrix (all 17 suites) green against Worker routing with 0 console
-  issues. Not deployed; production stays v0.7.0.
-- **v0.8.0** = W20–W23 multiplayer: W20 done; next W21–W23 → v0.8.0
-  (on branch approval).
+  issues. Not deployed; production stays v0.7.0. W20 merged to `main`
+  (`a5147d9`).
+- **Cockpit windscreen fix** (`fix/driver-view`, commit `88a7b50`,
+  `docs/handoffs/cockpit-view-fix.md`): driver view on GT and Muscle still
+  had the roof header, visors and mirror cutting across the top of the
+  frame. Moved driver eye forward per vehicle, lowered resting pitch to
+  2.0°, thinned header/A-pillars, tucked visors, turned mirror off by
+  default, rebuilt `gt/car/hatch/muscle/trail` GLBs, updated `driverEye`
+  specs + `qa:pov`, removed the fallback overhead slab. `check`,
+  `check:worker`, `build`, `qa:pov` 106/106 and all 17 local suites green.
+  Awaiting approval to merge/deploy.
+- **v0.8.0** = W20–W23 multiplayer: W20 merged; W21–W23 next → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -653,8 +671,13 @@ integration, QA and commits.
    `qa:lanes` GLB attach wait) are on `main` at `4689859`; app bundle
    unchanged. **W20 is done on `feat/v0.8-mp`** (commit `5312f43`,
    `docs/handoffs/W20.md`, `qa:race` 31/31, full local matrix green via
-   Worker routes; DO eligibility confirmed). Branch is not merged or
-   deployed — awaiting approval; then W21–W23 → v0.8.0.
+   Worker routes; DO eligibility confirmed). W20 is merged to `main` at
+   `a5147d9` (not yet deployed; production stays v0.7.0). **Cockpit
+   windscreen fix** is on `fix/driver-view` (`88a7b50`,
+   `docs/handoffs/cockpit-view-fix.md`): driver view on GT/Muscle now has an
+   open windscreen (moved eye, 2.0° pitch, thin header/A-pillars, no mirror
+   slab), `qa:pov` 106/106 + 17/17 local suites green; awaiting approval to
+   merge/deploy. Then W21–W23 → v0.8.0 on `feat/v0.8-w21`.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -667,6 +690,9 @@ integration, QA and commits.
 
 ## Known issues
 
+- Live production is still v0.7.0, which includes W18c cockpit geometry but
+  not the `fix/driver-view` windscreen fix (GT/Muscle header/visor/mirror
+  still intrude in the driver camera live until the fix branch is deployed).
 - Multiplayer W20 is backend/transport only (`MULTIPLAYER_FEATURE_ENABLED =
   false`, no UI import): snapshots are placeholder grid poses/tick
   heartbeats; start/countdown, input/state sync, contact damage, respawn,

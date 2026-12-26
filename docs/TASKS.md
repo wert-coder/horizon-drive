@@ -273,8 +273,10 @@ Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 **v0.6.0 and v0.7.0 are released** (`v0.6.0` tag `94e68f2`; `v0.7.0` tag
 `8c94f03`; `main` + production synced, live QA green). Cloudflare Durable
 Object eligibility is confirmed (SQLite-backed migration probe deployed and
-removed). W20 is done on `feat/v0.8-mp` (commit `5312f43`, awaiting approval
-to land; no production deploy — backend/flagged only). Next: W21 on approval.
+removed). W20 is merged to `main` (`a5147d9`; no production deploy —
+backend/flagged only). Follow-up cockpit windscreen view fix is done on
+`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). Next: W21
+on `feat/v0.8-w21` (created from `a5147d9`).
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
@@ -322,7 +324,15 @@ Release train (2026-12-26):
       host migration, 15 s reconnect tokens, 30 Hz tick / 20 Hz placeholder
       snapshots, protocol v1 + `src/net/protocol.ts` + `room-client.ts`,
       Vite `/ws` + `/api` proxy, `check:worker`, `qa:race` 31/31; feature
-      flag off, no UI exposure, no production deploy.
+      flag off, no UI exposure, no production deploy. Merged to `main`
+      (`a5147d9`).
+- [x] Cockpit windscreen view fix (user report 2026-12-26, branch
+      `fix/driver-view`, commit `88a7b50`): move driver eye forward
+      (`driverEye` z 0.05/0.18/0.18/0.20), resting pitch 4.3° → 2.0°,
+      thinner flush header + A-pillars, tucked visors, mirror off by
+      default, rebuild `gt/car/hatch/muscle/trail` GLBs, drop fallback
+      overhead slab, sync specs + `qa:pov`; 106/106 + full local matrix
+      green; awaiting approval to merge/deploy.
 - [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
 - [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
       results/rematch/reconnect/host migration
