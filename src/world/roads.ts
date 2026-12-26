@@ -197,6 +197,29 @@ const JUNCTION_COLUMN_DROP =
   ASPHALT_LIFT - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE;
 /** Distance over which junction cross-slope matching fades out (m). */
 const JUNCTION_WARP_FADE = 12;
+/**
+ * How far outside a host loop's pavement edge the connector apron clamp keeps
+ * conforming to the loop edge height (m). Connector quads are ~3 m long and up
+ * to 11 m wide across the mouth, so their off-pavement vertices still shape the
+ * triangles that span the loop edge.
+ */
+const JUNCTION_APRON_REACH = 9;
+/**
+ * Extra under-loop depth per metre of penetration into host pavement (m/m),
+ * capped at JUNCTION_UNDERLAY_MAX. Completely hidden under the opaque host
+ * pavement; keeps the coarse 3 m connector quads from interpolating back up
+ * through the loop surface between columns.
+ */
+const JUNCTION_UNDERLAY_SLOPE = 0.08;
+const JUNCTION_UNDERLAY_MAX = 0.15;
+/** Safety inset on the exact trim crossing so measured overlap clears 3 m (m). */
+const JUNCTION_TRIM_INSET = 0.02;
+/** Lateral segments across a connector's asphalt in the junction apron zone. */
+const JUNCTION_ASPHALT_ACROSS = 6;
+/** Extra column spacing inside the junction apron zone (m). */
+const JUNCTION_COLUMN_STEP = 0.8;
+/** Distance from a connector's trimmed end that uses the fine column grid (m). */
+const JUNCTION_FINE_ZONE = 52;
 
 // -------------------------------------------------------------------- helpers
 
@@ -1242,6 +1265,13 @@ interface RibbonPoint {
   /** Outer shoulder-edge centerline heights (left/right, before lift). */
   yOL: number;
   yOR: number;
+  /**
+   * Open connectors only: asphalt vertex heights (before lift) across the
+   * width, left edge to right edge at JUNCTION_ASPHALT_ACROSS segments. Each
+   * vertex is clamped to the host loop's surface field so the junction apron
+   * conforms to the loop pavement. Closed loops keep null (flat cross-section).
+   */
+  across: Float64Array | null;
 }
 
 interface Trim {
@@ -1672,6 +1702,39 @@ export class Roads implements RoadBlendQuery {
       if (q < 0 || q + 1 >= pts.length) return null;
       const q0 = pts[q];
       const q1 = pts[q + 1];
+      const a0 = q0.across;
+      const a1 = q1.across;
+      if (a0 !== null && a1 !== null) {
+        // Subdivided connector ribbon: test every lateral quad strip with the
+        // exact same triangles as buildAsphaltMesh.
+        const an = a0.length - 1;
+        let best: number | null = null;
+        for (let k = 0; k < an; k++) {
+          const u0 = -hw + (2 * hw * k) / an;
+          const u1 = -hw + (2 * hw * (k + 1)) / an;
+          const alx = q0.x + q0.rx * u0;
+          const alz = q0.z + q0.rz * u0;
+          const arx = q0.x + q0.rx * u1;
+          const arz = q0.z + q0.rz * u1;
+          const blx = q1.x + q1.rx * u0;
+          const blz = q1.z + q1.rz * u0;
+          const brx = q1.x + q1.rx * u1;
+          const brz = q1.z + q1.rz * u1;
+          const hit1 = tri(
+            alx, a0[k] + lift, alz,
+            blx, a1[k] + lift, blz,
+            arx, a0[k + 1] + lift, arz,
+          );
+          const hit2 = tri(
+            arx, a0[k + 1] + lift, arz,
+            blx, a1[k] + lift, blz,
+            brx, a1[k + 1] + lift, brz,
+          );
+          if (hit1 !== null && (best === null || hit1 > best)) best = hit1;
+          if (hit2 !== null && (best === null || hit2 > best)) best = hit2;
+        }
+        return best;
+      }
       const alx = q0.x - q0.rx * hw;
       const alz = q0.z - q0.rz * hw;
       const arx = q0.x + q0.rx * hw;
@@ -1700,11 +1763,11 @@ export class Roads implements RoadBlendQuery {
       const hit = quad(q);
       if (hit !== null && (top === null || hit > top)) top = hit;
     }
-    if (top !== null) return top;
-    // Last resort: interpolate the centerline so queries never jump to zero.
-    let t = (arc - p0.dist) / span;
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    return p0.yL + (p1.yL - p0.yL) * t + lift;
+    // No triangle covers (x, z): the point lies outside the drawn ribbon (past
+    // the edge or between rotated columns), so it is not pavement. Never
+    // invent a surface here: a phantom apron would mark the verge as asphalt
+    // and mask connector poke-through under host loops.
+    return top;
   }
 
   /**
@@ -2028,24 +2091,31 @@ export class Roads implements RoadBlendQuery {
     const samples = spline.samples;
     const n = samples.length;
     if (n < 2) return 0;
-    const inner = Math.max(0, host.width * 0.5 - JUNCTION_OVERLAP);
-    let trim = inner;
-    if (fromStart) {
-      for (let i = 0; i < n; i++) {
-        const s = samples[i];
-        const q = nearestOnSpline(host, s.point.x, s.point.z);
-        trim = s.distance;
-        if (Math.sqrt(q.d2) >= inner) break;
+    const half = host.width * 0.5;
+    // Trim where the connector centerline leaves the band that must stay
+    // buried under the host: |lateral from host centerline| < half - overlap.
+    // Interpolate the exact crossing between the bracketing 3 m samples so the
+    // drawn connector overlaps the host pavement by a full JUNCTION_OVERLAP.
+    const inner = Math.max(0, half - JUNCTION_OVERLAP - JUNCTION_TRIM_INSET);
+    let prevArc = 0;
+    let prevDist = 0;
+    const count = n;
+    for (let k = 0; k < count; k++) {
+      const i = fromStart ? k : n - 1 - k;
+      const s = samples[i];
+      const arc = fromStart ? s.distance : spline.length - s.distance;
+      const q = nearestOnSpline(host, s.point.x, s.point.z);
+      const dist = Math.sqrt(q.d2);
+      if (dist >= inner) {
+        const span = dist - prevDist;
+        const t = k === 0 || span <= 1e-9 ? 0 : clamp((inner - prevDist) / span, 0, 1);
+        const trim = prevArc + (arc - prevArc) * t;
+        return clamp(trim, 0, spline.length * 0.5);
       }
-    } else {
-      for (let i = n - 1; i >= 0; i--) {
-        const s = samples[i];
-        const q = nearestOnSpline(host, s.point.x, s.point.z);
-        trim = spline.length - s.distance;
-        if (Math.sqrt(q.d2) >= inner) break;
-      }
+      prevArc = arc;
+      prevDist = dist;
     }
-    return clamp(trim, 0, spline.length * 0.5);
+    return clamp(prevArc, 0, spline.length * 0.5);
   }
 
   private buildConnector(
@@ -2683,6 +2753,59 @@ export class Roads implements RoadBlendQuery {
   }
 
   /**
+   * Host-loop apron field used to keep connector pavement under the loop.
+   * Returns the drawn host top height at (x, z) when on the loop pavement, or
+   * the loop's asphalt edge top at its nearest arc when outside the pavement
+   * (still within `JUNCTION_APRON_REACH`); null when out of range. `penetration`
+   * is positive inside the host pavement footprint and negative outside.
+   */
+  private hostApronField(
+    loop: RoadSpline,
+    index: number,
+    x: number,
+    z: number,
+  ): { top: number; penetration: number } | null {
+    const hw = loop.width * 0.5;
+    const q = nearestOnSpline(loop, x, z);
+    const dist = Math.sqrt(q.d2);
+    if (dist > hw + JUNCTION_APRON_REACH) return null;
+    if (dist <= hw) {
+      const top = this.ribbonSurfaceAt(index, q.index, q.t, x, z, ASPHALT_LIFT);
+      if (top !== null) return { top, penetration: hw - dist };
+    }
+    const p = poseAtArc(loop, q.arc, this.arcPose);
+    const rx = p.tz;
+    const rz = -p.tx;
+    const signed = (x - q.x) * rx + (z - q.z) * rz;
+    const edgeTop = this.ribbonEdgeTopAt(index, q.arc, signed >= 0 ? 1 : -1);
+    if (edgeTop === null) return null;
+    return { top: edgeTop, penetration: hw - dist };
+  }
+
+  /** Drawn asphalt top height on one loop edge (side -1 left / +1 right) at arc. */
+  private ribbonEdgeTopAt(index: number, arc: number, side: number): number | null {
+    const pts = this.ribbons[index];
+    if (!pts || pts.length < 2) return null;
+    const first = pts[0].dist;
+    const last = pts[pts.length - 1].dist;
+    if (arc < first - 0.01 || arc > last + 0.01) return null;
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].dist <= arc) lo = mid;
+      else hi = mid;
+    }
+    const a = pts[lo];
+    const b = pts[hi];
+    const span = b.dist - a.dist;
+    const t = span > 1e-9 ? clamp((arc - a.dist) / span, 0, 1) : 0;
+    const base =
+      side < 0 ? a.yL + (b.yL - a.yL) * t : a.yR + (b.yR - a.yR) * t;
+    return base + ASPHALT_LIFT;
+  }
+
+  /**
    * Produce ordered ribbon columns: all samples plus a duplicated wrap column
    * for closed loops (so V never jumps at the seam), or the exact arc-length
    * trimmed range for open connectors with boundary columns emitted at
@@ -2699,6 +2822,7 @@ export class Roads implements RoadBlendQuery {
     const samples = spline.samples;
     const hw = spline.width * 0.5;
     const outerOff = hw + shoulderWidthOf(profile);
+    const acrossN = spline.closed ? 0 : JUNCTION_ASPHALT_ACROSS;
     const cols: Array<{ x: number; y: number; z: number; tx: number; tz: number; dist: number }> = [];
     if (spline.closed) {
       for (let i = 0; i < samples.length; i++) {
@@ -2724,30 +2848,52 @@ export class Roads implements RoadBlendQuery {
         });
       }
     } else {
-      // Exact arc-length trim: boundary columns at trim.start / trim.end with
-      // the interior samples between them. No sample filtering gaps.
+      // Exact arc-length trim: boundary columns at trim.start / trim.end, the
+      // interior samples between them, and a finer column grid near each loop
+      // junction so the apron conforms tightly to the host surface. No
+      // sample-filtering gaps.
       const a = trim.start;
       const b = spline.length - trim.end;
       if (!(b > a + 1e-4)) return out;
-      const pushAt = (arc: number): void => {
-        const p = this.poseAtArc(spline, arc);
-        cols.push({ x: p.x, y: p.y, z: p.z, tx: p.tx, tz: p.tz, dist: arc });
-      };
-      pushAt(a);
+      const arcs: Array<{ arc: number; sample: (typeof samples)[number] | null }> = [];
       for (let i = 0; i < samples.length; i++) {
         const s = samples[i];
         if (s.distance > a + 1e-3 && s.distance < b - 1e-3) {
-          cols.push({
-            x: s.point.x,
-            y: s.point.y,
-            z: s.point.z,
-            tx: s.tangent.x,
-            tz: s.tangent.z,
-            dist: s.distance,
-          });
+          arcs.push({ arc: s.distance, sample: s });
         }
       }
-      pushAt(b);
+      const fineHi = Math.min(b, a + JUNCTION_FINE_ZONE);
+      for (let arc = a + JUNCTION_COLUMN_STEP; arc < fineHi - 1e-3; arc += JUNCTION_COLUMN_STEP) {
+        arcs.push({ arc, sample: null });
+      }
+      const fineLo = Math.max(a, b - JUNCTION_FINE_ZONE);
+      for (let arc = fineLo + JUNCTION_COLUMN_STEP; arc < b - 1e-3; arc += JUNCTION_COLUMN_STEP) {
+        arcs.push({ arc, sample: null });
+      }
+      arcs.sort((p, q) => p.arc - q.arc);
+      const pushCol = (arc: number, sample: (typeof samples)[number] | null): void => {
+        if (sample) {
+          cols.push({
+            x: sample.point.x,
+            y: sample.point.y,
+            z: sample.point.z,
+            tx: sample.tangent.x,
+            tz: sample.tangent.z,
+            dist: arc,
+          });
+        } else {
+          const p = this.poseAtArc(spline, arc);
+          cols.push({ x: p.x, y: p.y, z: p.z, tx: p.tx, tz: p.tz, dist: arc });
+        }
+      };
+      pushCol(a, null);
+      for (let i = 0; i < arcs.length; i++) {
+        const c = arcs[i];
+        if (c.arc - cols[cols.length - 1].dist > 0.1 && b - c.arc > 0.1) {
+          pushCol(c.arc, c.sample);
+        }
+      }
+      pushCol(b, null);
     }
 
     for (let ci = 0; ci < cols.length; ci++) {
@@ -2760,6 +2906,7 @@ export class Roads implements RoadBlendQuery {
       let yR = baseY;
       let yOL = baseY;
       let yOR = baseY;
+      let across: Float64Array | null = null;
 
       if (!spline.closed) {
         const dStart = col.dist;
@@ -2782,75 +2929,65 @@ export class Roads implements RoadBlendQuery {
                 dEnd,
               )
             : 0;
-        if (startW > 0 || endW > 0) {
-          // Warp the whole cross-section to the loop's local height field near
-          // a junction. The loop can be sloping along its length, so its two
-          // shoulders sit at different elevations; using one centerline height
-          // for the connector buries the uphill shoulder under the verge.
-          const edgeY = (ox: number, oz: number, asphaltColumn: boolean): number => {
-            let y = baseY;
-            const loopTarget = (loop: RoadSpline): number => {
-              if (asphaltColumn) {
-                // Use the loop's drawn surface so cross-slope and junction
-                // edge clamps can never sit below the connector edge.
-                const top = this.loopAsphaltSurface(loop, ox, oz);
-                if (top !== null) {
-                  return top - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE;
-                }
-              }
-              return nearestOnSpline(loop, ox, oz).y + JUNCTION_COLUMN_DROP;
-            };
-            if (startW > 0 && trim.startLoop !== null) {
-              y += (loopTarget(trim.startLoop) - y) * startW;
-            }
-            if (endW > 0 && trim.endLoop !== null) {
-              y += (loopTarget(trim.endLoop) - y) * endW;
-            }
-            return y;
-          };
-          yL = edgeY(col.x - rx * hw, col.z - rz * hw, true);
-          yR = edgeY(col.x + rx * hw, col.z + rz * hw, true);
-          yOL = edgeY(col.x - rx * outerOff, col.z - rz * outerOff, false);
-          yOR = edgeY(col.x + rx * outerOff, col.z + rz * outerOff, false);
-        }
-
-        // Wherever the connector actually overlaps loop pavement, clamp the
-        // asphalt edges below the drawn loop triangles. The connector can run
-        // alongside a loop well past the junction warp zone, and the loop's
-        // cross-slope makes its edge lower than its centerline.
-        const clampAsphalt = (loop: RoadSpline, ox: number, oz: number, y: number): number => {
-          const top = this.loopAsphaltSurface(loop, ox, oz);
-          if (top === null) return y;
-          return Math.min(y, top - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE);
+        const startIdx = trim.startLoop !== null ? this.splines.indexOf(trim.startLoop) : -1;
+        const endIdx = trim.endLoop !== null ? this.splines.indexOf(trim.endLoop) : -1;
+        // Smoothly bias the cross-section toward the loop centerline height
+        // near each junction; the exact surface clamp below then pins every
+        // asphalt vertex to the drawn loop surface field.
+        const warpY = (ox: number, oz: number): number => {
+          let y = baseY;
+          if (startW > 0 && trim.startLoop !== null) {
+            const target = nearestOnSpline(trim.startLoop, ox, oz).y + JUNCTION_COLUMN_DROP;
+            y += (target - y) * startW;
+          }
+          if (endW > 0 && trim.endLoop !== null) {
+            const target = nearestOnSpline(trim.endLoop, ox, oz).y + JUNCTION_COLUMN_DROP;
+            y += (target - y) * endW;
+          }
+          return y;
         };
-        if (trim.startLoop !== null) {
-          yL = clampAsphalt(
-            trim.startLoop,
-            col.x - rx * hw,
-            col.z - rz * hw,
-            yL,
-          );
-          yR = clampAsphalt(
-            trim.startLoop,
-            col.x + rx * hw,
-            col.z + rz * hw,
-            yR,
-          );
+        // Wherever the connector overlaps (or its quads span across) loop
+        // pavement, clamp the vertex below the drawn loop field: its exact
+        // surface on the pavement, and its edge height in a band just outside.
+        // Hidden vertices inside the footprint get extra depth so the finer
+        // connector triangles can never interpolate back up through the loop.
+        const clampY = (ox: number, oz: number, y: number): number => {
+          let outY = y;
+          if (startIdx >= 0 && trim.startLoop !== null) {
+            const field = this.hostApronField(trim.startLoop, startIdx, ox, oz);
+            if (field !== null) {
+              const depth = Math.max(0, field.penetration);
+              const extra = Math.min(JUNCTION_UNDERLAY_MAX, depth * JUNCTION_UNDERLAY_SLOPE);
+              outY = Math.min(
+                outY,
+                field.top - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE - extra,
+              );
+            }
+          }
+          if (endIdx >= 0 && trim.endLoop !== null) {
+            const field = this.hostApronField(trim.endLoop, endIdx, ox, oz);
+            if (field !== null) {
+              const depth = Math.max(0, field.penetration);
+              const extra = Math.min(JUNCTION_UNDERLAY_MAX, depth * JUNCTION_UNDERLAY_SLOPE);
+              outY = Math.min(
+                outY,
+                field.top - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE - extra,
+              );
+            }
+          }
+          return outY;
+        };
+        across = new Float64Array(acrossN + 1);
+        for (let k = 0; k <= acrossN; k++) {
+          const u = -hw + (2 * hw * k) / acrossN;
+          const ox = col.x + rx * u;
+          const oz = col.z + rz * u;
+          across[k] = clampY(ox, oz, warpY(ox, oz));
         }
-        if (trim.endLoop !== null) {
-          yL = clampAsphalt(
-            trim.endLoop,
-            col.x - rx * hw,
-            col.z - rz * hw,
-            yL,
-          );
-          yR = clampAsphalt(
-            trim.endLoop,
-            col.x + rx * hw,
-            col.z + rz * hw,
-            yR,
-          );
-        }
+        yL = across[0];
+        yR = across[acrossN];
+        yOL = warpY(col.x - rx * outerOff, col.z - rz * outerOff);
+        yOR = warpY(col.x + rx * outerOff, col.z + rz * outerOff);
       }
 
       // Never mutate the spline sample: the ribbon column carries its own
@@ -2866,6 +3003,7 @@ export class Roads implements RoadBlendQuery {
         yR,
         yOL,
         yOR,
+        across,
       });
     }
     return out;
@@ -2879,39 +3017,57 @@ export class Roads implements RoadBlendQuery {
     const n = pts.length;
     const hw = spline.width * 0.5;
     const lift = spline.closed ? ASPHALT_LIFT : CONNECTOR_ASPHALT_LIFT;
-    const positions = new Float32Array(n * 2 * 3);
-    const uvs = new Float32Array(n * 2 * 2);
+    const acrossN = pts.length > 0 && pts[0].across !== null ? (pts[0].across!.length - 1) : 1;
+    const vpc = acrossN + 1;
+    const positions = new Float32Array(n * vpc * 3);
+    const uvs = new Float32Array(n * vpc * 2);
     for (let i = 0; i < n; i++) {
       const p = pts[i];
-      const o3 = i * 6;
-      const o2 = i * 4;
-      positions[o3] = p.x - p.rx * hw;
-      positions[o3 + 1] = p.yL + lift;
-      positions[o3 + 2] = p.z - p.rz * hw;
-      positions[o3 + 3] = p.x + p.rx * hw;
-      positions[o3 + 4] = p.yR + lift;
-      positions[o3 + 5] = p.z + p.rz * hw;
-      // Arc-length V keeps dashes and wear bands physically sized; U spans the
-      // exact road width so the baked markings stay on the pavement.
       const v = p.dist / LANE_TILE_LENGTH;
-      uvs[o2] = 0;
-      uvs[o2 + 1] = v;
-      uvs[o2 + 2] = 1;
-      uvs[o2 + 3] = v;
+      if (p.across !== null) {
+        for (let k = 0; k <= acrossN; k++) {
+          const u = -hw + (2 * hw * k) / acrossN;
+          const o3 = (i * vpc + k) * 3;
+          const o2 = (i * vpc + k) * 2;
+          positions[o3] = p.x + p.rx * u;
+          positions[o3 + 1] = p.across[k] + lift;
+          positions[o3 + 2] = p.z + p.rz * u;
+          // Arc-length V keeps dashes and wear bands physically sized; U spans
+          // the exact road width so the baked markings stay on the pavement.
+          uvs[o2] = k / acrossN;
+          uvs[o2 + 1] = v;
+        }
+      } else {
+        const o3 = i * 6;
+        const o2 = i * 4;
+        positions[o3] = p.x - p.rx * hw;
+        positions[o3 + 1] = p.yL + lift;
+        positions[o3 + 2] = p.z - p.rz * hw;
+        positions[o3 + 3] = p.x + p.rx * hw;
+        positions[o3 + 4] = p.yR + lift;
+        positions[o3 + 5] = p.z + p.rz * hw;
+        uvs[o2] = 0;
+        uvs[o2 + 1] = v;
+        uvs[o2 + 2] = 1;
+        uvs[o2 + 3] = v;
+      }
     }
-    const indices = new Uint32Array((n - 1) * 6);
+    const indices = new Uint32Array((n - 1) * acrossN * 6);
+    let o = 0;
     for (let i = 0; i < n - 1; i++) {
-      const a = i * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      const o = i * 6;
-      indices[o] = a;
-      indices[o + 1] = c;
-      indices[o + 2] = b;
-      indices[o + 3] = b;
-      indices[o + 4] = c;
-      indices[o + 5] = d;
+      for (let k = 0; k < acrossN; k++) {
+        const a = i * vpc + k;
+        const b = a + 1;
+        const c = (i + 1) * vpc + k;
+        const d = c + 1;
+        indices[o] = a;
+        indices[o + 1] = c;
+        indices[o + 2] = b;
+        indices[o + 3] = b;
+        indices[o + 4] = c;
+        indices[o + 5] = d;
+        o += 6;
+      }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
