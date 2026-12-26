@@ -108,10 +108,19 @@ check(
 
 const lx = Math.cos(arc.yaw);
 const lz = -Math.sin(arc.yaw);
+/* Highway W18 profile: 3+3 lanes with a raised median barrier at the
+ * centreline and guardrails at +/-12.3 m. Driving straight along the chord
+ * drifts left of the centreline by up to `arc.offset`, so offset the spawn to
+ * put the car at LANE_START (+7.2 m, outer lane) at the start. Steering probes
+ * turn outward (KeyA, positive lateral) with room to the guardrail; the
+ * high-speed probe starts nearer the pavement edge and the drift starts
+ * inboard so the slide stays on the carriageway. */
+const LANE_START = 7.2;
+const LANE_LAT = LANE_START - arc.offset;
 const reset = () =>
   page.evaluate(
     ([x, z, yaw]) => window.__HD__.teleport(x, z, yaw),
-    [arc.a[0] + lx * arc.offset, arc.a[1] + lz * arc.offset, arc.yaw],
+    [arc.a[0] + lx * (arc.offset + LANE_LAT), arc.a[1] + lz * (arc.offset + LANE_LAT), arc.yaw],
   );
 
 // Accelerate from rest and time 0–100 km/h. The default GT is the handling
@@ -135,7 +144,7 @@ async function run({ speed, steerMs, key = 'KeyA', postMs = 1000, handbrake = fa
   await keysUp();
   await page.evaluate(
     ([x, z, yaw]) => window.__HD__.teleport(x, z, yaw),
-    [arc.a[0] + lx * (arc.offset + bias), arc.a[1] + lz * (arc.offset + bias), arc.yaw],
+    [arc.a[0] + lx * (arc.offset + LANE_LAT + bias), arc.a[1] + lz * (arc.offset + LANE_LAT + bias), arc.yaw],
   );
   await sleep(250);
   await page.keyboard.down('KeyW');
@@ -238,7 +247,7 @@ check(
 );
 
 // High-speed lane change (top speed − 10 km/h): planted, no snap or slide.
-r = await run({ speed: highKph, steerMs: 200, postMs: 900 });
+r = await run({ speed: highKph, steerMs: 200, postMs: 900, bias: 2.1 });
 settle = r.at(0.5) ?? r.samples[r.samples.length - 1];
 heading = r.unwrap(settle.h);
 check(
@@ -279,7 +288,7 @@ check(
 // Handbrake drift: it should rotate, then catch again when X is released.
 // The window stops at 0.8 s: the car is left pointing at the corner exit and
 // reaches the guardrail if held straight any longer.
-r = await run({ speed: 70, steerMs: 300, postMs: 800, handbrake: true, bias: -2 });
+r = await run({ speed: 70, steerMs: 300, postMs: 800, handbrake: true, bias: 4.0 - LANE_START });
 const driftSeen = r.driftSeen;
 const caught = r.at(0.7);
 check(

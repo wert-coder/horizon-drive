@@ -238,7 +238,13 @@ const i = Math.floor(hw.pts.length * 0.45);
 const a = hw.pts[i];
 const b = hw.pts[i + 1];
 const roadYaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
-await page.evaluate(([x, z, y]) => window.__HD__.teleport(x, z, y), [a[0], a[1], roadYaw + Math.PI / 2]);
+/* W18 highway: 3+3 lanes split by a raised solid median at the centreline,
+ * so start in the middle lane of the travel carriageway (+4.75 m) facing the
+ * outer guardrail instead of spawning on top of the median barrier. */
+const laneOff = (hw.width ?? 20) >= 20 ? 4.75 : 0;
+const laneX = a[0] + Math.cos(roadYaw) * laneOff;
+const laneZ = a[1] - Math.sin(roadYaw) * laneOff;
+await page.evaluate(([x, z, y]) => window.__HD__.teleport(x, z, y), [laneX, laneZ, roadYaw + Math.PI / 2]);
 await sleep(400);
 await page.keyboard.down('KeyW');
 await page.keyboard.down('ShiftLeft');
