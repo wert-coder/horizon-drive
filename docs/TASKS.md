@@ -270,11 +270,13 @@ task changes state. Keep IDs stable.
 
 Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 `docs/RELEASES.md`; history: `CHANGELOG.md`.
-Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
-(v0.5.5) until v0.6.0 is approved and tagged.
+Implementation shipped on `feat/v0.6-foundation`; **v0.6.0 is released**
+(tag `v0.6.0`, release commit `94e68f2`, `main` + production synced, live QA
+green). Next work (v0.7.0) starts on a fresh feature branch from `main`.
 
 Release train (2026-12-26):
-- **v0.6.0** = W12–W18 (single-player foundation)
+- **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
+  W18e/W18f `qa:lanes` harness fixes — released
 - **v0.7.0** = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage
   live preview, rendering/performance pass)
 - **v0.8.0** = W20–W23 (live multiplayer race; DO eligibility gate)
@@ -455,8 +457,12 @@ Release train (2026-12-26):
       `qa:handling`/`qa:aaa` highway lane spawns
 - [x] W18-08 Full serial local QA matrix green (0 console issues), W18
       handoff (`docs/handoffs/W18.md`), QA/STATE/TASKS/CHANGELOG updated
-- [ ] W18-09 Release **v0.6.0**: approval → merge/tag/deploy/live QA
-      (release prep commit on `feat/v0.6-foundation` ready)
+- [x] W18-09 Release **v0.6.0**: merged `feat/v0.6-foundation` → `main`
+      (`94e68f2`), annotated tag `v0.6.0`, pushed `main` + tag, deployed
+      Worker `94de786c-e64c-42db-965b-3dbc97574568` (bundle
+      `assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`), live QA
+      matrix green with 0 console issues (recorded in `docs/QA.md`,
+      `docs/STATE.md`, `docs/handoffs/v0.6.0.md`)
 
 ## Wave 18b — single-player release polish (v0.6.0)
 
@@ -477,6 +483,9 @@ Release train (2026-12-26):
       1440×900 / 1280×720 / 390×844 / 844×390 (`ef2df64`)
 - [x] W18e `qa:lanes` backward-traffic lane-change sweep bounds on the
       own-side frame (`f78c43f`); natural soak 27/27
+- [x] W18f `qa:lanes` staged recycle/blind snapshots read synchronously at
+      stage time and guarantee 10 blind-spot samples under remote latency
+      (`4c6560d`); local + live 27/27
 - [x] W18b-05 Release-prep docs (W18b/v0.6.0 handoffs, CHANGELOG, STATE, QA,
       ARCHITECTURE, TASKS, RELEASES), fresh release build and full serial QA
       matrix green (0 console issues)

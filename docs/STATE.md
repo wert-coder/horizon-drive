@@ -1,29 +1,31 @@
 # State — resume here
 
-**Phase:** v0.6.0 release-prep on `feat/v0.6-foundation` — W12–W18
-complete (single-player foundation). `main` remains at v0.5.5 (`47df423`)
-until release approval, merge, tag `v0.6.0`, deploy and live verification.
-Last live release: v0.5.5 (`836bf4b`), site
+**Phase:** **v0.6.0 released** (2026-12-26) on `main` and live — W12–W18
+single-player foundation + W18b–W18d release polish + W18e/W18f QA harness
+fixes. Tag `v0.6.0` on release commit `94e68f2` (`8a052d5` release prep,
+`4c6560d` W18f + post-release docs commits follow on `main`). Next: v0.7.0
+(W19 + W19b) on a fresh feature branch from `main`.
+Last live release: **v0.6.0** (`94e68f2`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production, live game bundle `assets/index-BvL1GYGt.js` +
+production (0 console issues), live game bundle `assets/index-B8rQEWnG.js` +
+`assets/index-CMdAqdHp.css`, Worker version
+`94de786c-e64c-42db-965b-3dbc97574568`. Previous release `v0.5.5`
+(`836bf4b`), live bundle `assets/index-BvL1GYGt.js` +
 `assets/index-C4xuPU-M.css`, Worker version
-`676f43ef-69b7-4139-a9ac-388bec650b8a`. Release-prep local build bundle
-`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`. Previous release
-`v0.5.4` (`955c926`), live bundle `assets/index-CrN-GfFp.js` +
-`assets/index-CXd47ovG.css`, Worker version
-`70dabb7f-30ab-4f83-afbf-3f82566165c1`. Core `v0.5.0` (`e04bc37`).
-**Last updated:** 2026-12-26.
+`676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-26.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
 Master plan: `docs/plans/multiplayer-v2.md` (defaults approved: roster/caps,
 damage/respawn tuning, circuit-only MP, curbs/foliage exception). **Release
-train (2026-12-26):** `v0.6.0` = W12–W18 (single-player foundation),
+train (2026-12-26):** `v0.6.0` = W12–W18 + W18b–W18d polish + W18e/W18f harness fixes (shipped
+2026-12-26, tag `v0.6.0`, `main` + live),
 `v0.7.0` = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage live
 preview, rendering/perf pass), `v0.8.0` = W20–W23 (live multiplayer; DO
 eligibility gate before W20). Process: `docs/RELEASES.md`, history:
-`CHANGELOG.md`. Work happens on feature branches; `main` stays at v0.5.5
-(`47df423`) until each release is approved.
+`CHANGELOG.md`. Work happens on feature branches; `main` holds the latest
+released tag (`v0.6.0`).
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -171,18 +173,29 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   `docs/handoffs/W18b.md`): `qa:lanes` natural-soak lane-change sweep now
   validates backward traffic on the own-side frame (`dir * lateral` vs
   own-side lane offsets, catching signed-centre mismatch); rerun 27/27.
-- **Release prep v0.6.0** pending approval on `feat/v0.6-foundation`
-  (`package.json` 0.6.0; release build `assets/index-B8rQEWnG.js` +
-  `assets/index-CMdAqdHp.css`; full serial matrix green with 0 console
-  issues): merge into `main`, annotated tag `v0.6.0`, `npm run deploy`, live
-  QA matrix.
+- **W18f done** (`4c6560d`, post-tag harness fix on `main`):
+  `qa:lanes` reads recycle blockers and blind-spot initial deficits from the
+  synchronous post-stage fleet snapshot and keeps sampling the blind-spot hold
+  until 10 samples; fixes two remote-latency staging flakes. Local and live
+  `qa:lanes` 27/27.
+- **v0.6.0 released** (2026-12-26): release prep `8a052d5`, README/link-copy
+  refresh `94e68f2` = release commit + annotated tag `v0.6.0`; fast-forward
+  merged to `main` and pushed with tag + feature branch. Deployed Worker
+  version `94de786c-e64c-42db-965b-3dbc97574568`, bundle
+  `assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`; live QA matrix
+  green (0 console issues): smoke PASS, mobile 20/20, garage 10/10, visual
+  PASS, pov 106/106 + 65 shots, preview 21/21, crash 11/11, aaa 22/22,
+  handling 9/9, lanes 27/27 (after W18f harness fix), solid 79/79, roads
+  97/97, damage 43/43, endless 19/19, sprint PASS; recorded in `docs/QA.md`
+  and `docs/handoffs/v0.6.0.md`.
 - **v0.7.0** = **W19** (Horizon Ring circuit + solo Time Trial) +
   **W19b** (garage live 3D preview on every vehicle/paint change + rendering/
   performance pass). Plan: `docs/plans/multiplayer-v2.md` §5.4/§11.5,
   `docs/TASKS.md`. **v0.8.0** = W20–W23 multiplayer (confirm Durable Object
   eligibility before W20).
-- Next: get approval for v0.6.0 landing → merge/tag/deploy/live QA →
-  W19 + W19b (**v0.7.0**) → confirm DO eligibility → W20–W23 (**v0.8.0**).
+- Next: start v0.7.0 (W19 Horizon Ring + solo Time Trial; W19b garage live
+  preview + performance pass) on a fresh feature branch from updated `main` →
+  confirm DO eligibility → W20–W23 (**v0.8.0**).
 
 ## How to resume in a fresh session
 
@@ -522,12 +535,12 @@ integration, QA and commits.
 
 ## Next actions
 
-0. Release **v0.6.0**: get user approval → merge `feat/v0.6-foundation`
-   into `main`, annotated tag `v0.6.0`, push, `npm run deploy`, run the live
-   QA matrix against production and record Worker version/assets in
-   `docs/STATE.md` + `docs/QA.md` (post-release docs commit). Then implement
-   W19 Horizon Ring circuit + Time Trial and W19b garage live preview +
-   performance pass → v0.7.0; confirm Durable Object eligibility before
+0. **v0.6.0 is released** (tag `v0.6.0`, release commit `94e68f2`, Worker
+   version `94de786c-e64c-42db-965b-3dbc97574568`, live QA green; recorded
+   in `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`). Next:
+   start W19 Horizon Ring circuit + Time Trial and W19b garage live preview +
+   performance pass on a fresh feature branch from `main` → v0.7.0; confirm
+   Durable Object eligibility before
    W20 → W20–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
