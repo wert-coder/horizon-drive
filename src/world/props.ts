@@ -21,6 +21,7 @@ import {
   type SweepHit,
 } from '../shared/collision';
 import { environmentState, registerWorldTick, type EnvironmentState } from './sky';
+import type { Roads } from './roads';
 
 /**
  * World dressing: layered instanced forests and shrubs, boulder outcrops,
@@ -1356,7 +1357,7 @@ export class PropSystem implements ColliderWorld {
   readonly boundaryLimit = BOUNDARY_LIMIT;
 
   private readonly world: WorldSampler;
-  private readonly roads: RoadQuery;
+  private readonly roads: Roads;
   private readonly cells = new Map<number, ColliderRec[]>();
   /** Every registered collider once, in construction order (QA readback). */
   private readonly records: ColliderRec[] = [];
@@ -1420,7 +1421,7 @@ export class PropSystem implements ColliderWorld {
   private readonly colorScratch = new THREE.Color();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene, world: WorldSampler, roads: RoadQuery) {
+  constructor(scene: THREE.Scene, world: WorldSampler, roads: Roads) {
     this.world = world;
     this.roads = roads;
     this.group.name = 'props';
@@ -1449,6 +1450,7 @@ export class PropSystem implements ColliderWorld {
     this.buildTown();
     this.buildValleyLookout();
     this.buildGuardrails();
+    this.buildMedianBarriers();
     this.buildPowerLines();
     this.buildGantries();
     this.buildBillboards();
@@ -1550,19 +1552,39 @@ export class PropSystem implements ColliderWorld {
     const step = 0.75;
     for (const spline of this.roads.splines) {
       if (!spline.samples || spline.samples.length === 0 || spline.length <= 0) continue;
+      const profile = this.roads.profileOf(spline);
       const half = spline.width * 0.5;
-      const probe = Math.max(0.05, half - 0.05);
-      const last = spline.closed ? spline.length - 1e-3 : spline.length;
-      for (let d = 0; d <= last + 1e-6; d += step) {
-        const dd = d > last ? last : d;
-        this.sampleSpline(spline, dd, p, t);
-        this.queryNear(p.x, p.z, probe, out);
-        for (let i = 0; i < out.length; i++) seen.add(out[i]);
+      // Drivable lane spans from the shared profile. The painted median
+      // buffer (profile.median) is excluded, so the raised median barrier is
+      // not misreported as a lane blocker while open lanes stay scanned.
+      const medianHalf = profile.median ? profile.median.width * 0.5 : 0;
+      const spans: Array<{ lo: number; hi: number }> = [];
+      if (medianHalf > 0) {
+        const edge = half - profile.edgeMargin;
+        const inner = medianHalf + 0.35;
+        if (edge > inner + 0.2) {
+          spans.push({ lo: -edge, hi: -inner });
+          spans.push({ lo: inner, hi: edge });
+        }
       }
-      if (!spline.closed) {
-        this.sampleSpline(spline, spline.length, p, t);
-        this.queryNear(p.x, p.z, probe, out);
-        for (let i = 0; i < out.length; i++) seen.add(out[i]);
+      if (spans.length === 0) {
+        spans.push({ lo: -(half - 0.05), hi: half - 0.05 });
+      }
+      const last = spline.closed ? spline.length - 1e-3 : spline.length;
+      const samples: number[] = [];
+      for (let d = 0; d <= last + 1e-6; d += step) samples.push(Math.min(d, last));
+      if (!spline.closed) samples.push(spline.length);
+      for (const dd of samples) {
+        this.sampleSpline(spline, dd, p, t);
+        const hl = Math.hypot(t.x, t.z);
+        const rx = hl > 1e-5 ? t.z / hl : 1;
+        const rz = hl > 1e-5 ? -t.x / hl : 0;
+        for (const span of spans) {
+          const c = (span.lo + span.hi) * 0.5;
+          const probe = Math.max(0.05, (span.hi - span.lo) * 0.5 - 0.05);
+          this.queryNear(p.x + rx * c, p.z + rz * c, probe, out);
+          for (let i = 0; i < out.length; i++) seen.add(out[i]);
+        }
       }
     }
     return seen.size;
@@ -1767,21 +1789,12 @@ export class PropSystem implements ColliderWorld {
     return true;
   }
 
-  /** True near a connector endpoint, so furniture leaves junction mouths open. */
+  /**
+   * True near a junction mouth, derived from the shared topology openings so
+   * furniture leaves connector mouths open without endpoint-circle guesses.
+   */
   private nearOpenRoadEnd(x: number, z: number, radius: number): boolean {
-    const r2 = radius * radius;
-    for (const s of this.roads.splines) {
-      if (s.closed || s.samples.length === 0) continue;
-      const first = s.samples[0].point;
-      const dx = first.x - x;
-      const dz = first.z - z;
-      if (dx * dx + dz * dz < r2) return true;
-      const last = s.samples[s.samples.length - 1].point;
-      const ex = last.x - x;
-      const ez = last.z - z;
-      if (ex * ex + ez * ez < r2) return true;
-    }
-    return false;
+    return this.roads.nearJunction(x, z, radius);
   }
 
   /**
@@ -3554,21 +3567,35 @@ export class PropSystem implements ColliderWorld {
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3();
     const quat = new THREE.Quaternion();
+    const termScale = new THREE.Vector3(1.45, 1.12, 1.45);
     let guardrailIndex = 0;
 
-    for (const spline of this.roads.splines) {
-      if (spline.id !== 'highway' && spline.id !== 'mountain' && spline.id !== 'valley') {
-        continue;
-      }
+    for (let si = 0; si < this.roads.splines.length; si++) {
+      const spline = this.roads.splines[si];
+      const profile = this.roads.profileOf(spline);
+      const barrier = profile.barrier;
+      // Guardrails follow the shared profile: highway, mountain, valley and
+      // any other profile with a guardrail barrier section.
+      if (!barrier || barrier.kind !== 'guardrail') continue;
       if (!spline.samples || spline.samples.length < 2 || spline.length < 20) continue;
       const halfW = spline.width * 0.5;
-      const lateral = halfW + GUARDRAIL_LATERAL;
+      const lateral = halfW + barrier.offsetFromEdge;
+      const railLift = barrier.height * 0.72;
       const step = GUARDRAIL_STEP;
       const count = Math.floor(spline.length / step);
       for (let side = -1; side <= 1; side += 2) {
+        let lastPostIndex = -1;
+        let prevActive = false;
         for (let i = 0; i < count; i++) {
           const d0 = i * step;
           const d1 = Math.min((i + 1) * step, spline.length);
+          const midArc = (d0 + d1) * 0.5;
+          // Topology openings: break the rail across every connector mouth
+          // (wrapped intervals handled by openingMargin), with a small pad.
+          const open =
+            this.roads.openingMargin(spline, d0) > -0.6 ||
+            this.roads.openingMargin(spline, d1) > -0.6 ||
+            this.roads.openingMargin(spline, midArc) > -0.6;
           this.sampleSpline(spline, d0, p0, t0);
           this.sampleSpline(spline, d1, p1, t1);
           const n0x = -t0.z;
@@ -3579,32 +3606,39 @@ export class PropSystem implements ColliderWorld {
           const az = p0.z + n0z * side * lateral;
           const bx = p1.x + n1x * side * lateral;
           const bz = p1.z + n1z * side * lateral;
-          const yA = this.world.heightAt(ax, az);
-          const yB = this.world.heightAt(bx, bz);
           const mx = (ax + bx) * 0.5;
           const mz = (az + bz) * 0.5;
-          // Leave a real opening at junction mouths (connectors meet the host
-          // road at an angle) and never run a rail across another roadway.
-          if (this.nearOpenRoadEnd(mx, mz, 22)) continue;
-          if (
+          const skip =
+            open ||
+            this.nearOpenRoadEnd(mx, mz, 6) ||
             this.overRoadway(ax, az, 1) ||
             this.overRoadway(bx, bz, 1) ||
-            this.overRoadway(mx, mz, 1)
-          ) {
+            this.overRoadway(mx, mz, 1);
+          if (skip) {
+            // Terminal anchor: thicken the last post before a gap.
+            if (lastPostIndex >= 0) postMatrices[lastPostIndex].scale(termScale);
+            prevActive = false;
+            lastPostIndex = -1;
             continue;
           }
+          const yA = this.world.heightAt(ax, az);
+          const yB = this.world.heightAt(bx, bz);
 
           quat.setFromAxisAngle(this.upAxis, Math.atan2(t0.x, t0.z));
           pos.set(ax, yA, az);
           scl.set(1, 1, 1);
-          postMatrices.push(new THREE.Matrix4().compose(pos, quat, scl));
+          const m = new THREE.Matrix4().compose(pos, quat, scl);
+          if (!prevActive) m.scale(termScale);
+          lastPostIndex = postMatrices.length;
+          postMatrices.push(m);
+          prevActive = true;
 
           dir.set(bx - ax, yB - yA, bz - az);
           const len = dir.length();
           if (len > 0.05) {
             dir.divideScalar(len);
             quat.setFromUnitVectors(zAxis, dir);
-            pos.set((ax + bx) * 0.5, (yA + yB) * 0.5 + 0.62, (az + bz) * 0.5);
+            pos.set((ax + bx) * 0.5, (yA + yB) * 0.5 + railLift, (az + bz) * 0.5);
             scl.set(1, 1, len);
             railMatrices.push(new THREE.Matrix4().compose(pos, quat, scl));
             /* Thin capsule along the visible rail (half-thickness 0.05 m,
@@ -3616,14 +3650,15 @@ export class PropSystem implements ColliderWorld {
               bx,
               bz,
               GUARDRAIL_TUBE,
-              Math.min(yA, yB) + 0.42,
-              Math.max(yA, yB) + 0.82,
+              Math.min(yA, yB) + railLift - 0.2,
+              Math.max(yA, yB) + railLift + 0.2,
               'pole',
               'guardrail',
               `guardrail-${guardrailIndex++}`,
             );
           }
         }
+        if (lastPostIndex >= 0) postMatrices[lastPostIndex].scale(termScale);
       }
     }
 
@@ -3660,6 +3695,36 @@ export class PropSystem implements ColliderWorld {
       railGeo.dispose();
     }
     this.stats.guardrails = postMatrices.length;
+  }
+
+  /**
+   * Solid capsule colliders mirroring the raised highway median barrier runs
+   * generated by `Roads` from the shared profile (tag 'median').
+   */
+  private buildMedianBarriers(): void {
+    let medianIndex = 0;
+    for (const run of this.roads.medianRuns) {
+      const pts = run.points;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        if (dx * dx + dz * dz < 1e-6) continue;
+        this.addCapsule(
+          a.x,
+          a.z,
+          b.x,
+          b.z,
+          run.halfWidth,
+          Math.min(a.y, b.y) + 0.015,
+          Math.max(a.y, b.y) + run.height,
+          'pole',
+          'median',
+          `median-${medianIndex++}`,
+        );
+      }
+    }
   }
 
   private buildPowerLines(): void {

@@ -1,6 +1,19 @@
 import * as THREE from 'three';
 import type { RoadHit, RoadQuery, RoadSample, RoadSpline } from '../core/types';
 import type { Terrain } from './terrain';
+import {
+  arcInOpening,
+  openingInsideMargin,
+  profileFor,
+  profileForRoad,
+  shoulderEdgeOffset,
+  wrapArc,
+  type JunctionLaneLink,
+  type JunctionOpening,
+  type JunctionTopology,
+  type RoadKind,
+  type RoadProfile,
+} from '../shared/road-profile';
 
 /**
  * Result of the terrain-blending query. Weight is 1 on the road and its flat
@@ -26,6 +39,14 @@ export interface RoadHeightSample {
    * under the pavement, easing to 0 by the outer shoulder edge.
    */
   bedCarve: number;
+  /** Profile-driven surface classification at the query point. */
+  surface?: 'asphalt' | 'dirt' | 'grass';
+  /** Gravel shoulder width of the dominant candidate (m). */
+  shoulderWidth?: number;
+  /** Road profile kind of the dominant candidate. */
+  profileKind?: RoadKind;
+  /** True when height came from a junction apron triangle. */
+  onApron?: boolean;
 }
 
 /**
@@ -34,6 +55,48 @@ export interface RoadHeightSample {
  */
 export interface RoadBlendQuery extends RoadQuery {
   roadHeightNear(x: number, z: number, out?: RoadHeightSample): RoadHeightSample | null;
+  /** Monotonic revision of the road topology/profiles (HUD cache key). */
+  readonly revision?: number;
+}
+
+/** One spline evaluated at a point by the multi-spline surface resolver. */
+export interface RoadSurfaceHit {
+  spline: RoadSpline;
+  profile: RoadProfile;
+  /** Horizontal distance from the centerline (m). */
+  distance: number;
+  /** Signed lateral offset (+ right of the spline tangent, m). */
+  lateral: number;
+  /** Nearest arc length along the spline (m). */
+  arc: number;
+  /** Point is over a drawn asphalt ribbon or junction apron triangle. */
+  onPavement: boolean;
+  /** Surface came from a junction apron triangle. */
+  onApron: boolean;
+  /** Exact drawn ribbon top, or the shoulder/verge profile height. */
+  surfaceY: number;
+  /** Render priority (host loops 2, connectors 1). */
+  priority: number;
+}
+
+/** Road query hit returned by `nearbyRoads`. */
+export interface RoadNearbyHit {
+  spline: RoadSpline;
+  profile: RoadProfile;
+  distance: number;
+  lateral: number;
+  arc: number;
+}
+
+/** A contiguous run of raised centre median barrier (visual + collider source). */
+export interface MedianBarrierRun {
+  spline: RoadSpline;
+  profile: RoadProfile;
+  /** Column points along the centreline; y is the pavement top. */
+  points: Array<{ x: number; y: number; z: number; rx: number; rz: number }>;
+  halfWidth: number;
+  height: number;
+  thickness: number;
 }
 
 // ------------------------------------------------------------------ constants
@@ -77,6 +140,7 @@ const BLEND_SHOULDER = 10;
 const ASPHALT_LIFT = 0.06;
 const SHOULDER_INNER_LIFT = 0.04;
 const SHOULDER_OUTER_LIFT = 0.03;
+/** Fallback shoulder width for profiles created without one (m). */
 const SHOULDER_WIDTH = 2.2;
 /** Vertical skirt hanging from the outer shoulder edge to hide terrain gaps. */
 const SHOULDER_SKIRT_DEPTH = 0.45;
@@ -96,9 +160,12 @@ const CONNECTOR_SHOULDER_OUTER_LIFT = SHOULDER_OUTER_LIFT - 0.01;
 const CURB_INSET = 0.02;
 const CURB_WIDTH = 0.28;
 const CURB_HEIGHT = 0.13;
-/** Connectors punch dropped-curb gaps this wide around each junction. */
-const CURB_GAP_RADIUS = 9.5;
+/** Connectors punch dropped-curb gaps this far beyond the mouth opening (m). */
 const CURB_GAP_FADE = 4.5;
+
+/** Median barrier geometry tuning. */
+const MEDIAN_BASE_LIFT = 0.02;
+const MEDIAN_TOP_TAPER = 0.28; // top width as a fraction of the base width
 
 /** Texture tiling along the arc length (meters per V repeat). */
 const LANE_TILE_LENGTH = 12;
@@ -323,65 +390,35 @@ function makeCanvas(width: number, height: number): {
   return { canvas, ctx };
 }
 
-/** Road visual family, chosen from the spline id. */
+/** Road visual family, chosen from the shared profile kind. */
 type RoadStyle = 'highway' | 'mountain' | 'town' | 'rural';
 
-/**
- * Lane marking layout derived from the physical road width. All offsets are
- * meters from the centerline; texture coordinates are baked from these values
- * so the paint never stretches or floats off the pavement.
- */
-interface LaneLayout {
-  edgeOffset: number;
-  laneWidth: number;
-  laneCenters: number[];
-  /** Interior white dashed line offsets (m). */
-  dividers: number[];
-  centerStyle: 'dashed-white' | 'double-yellow';
-}
-
-function roadStyleOf(id: string): RoadStyle {
-  if (id === 'highway') return 'highway';
-  if (id === 'mountain') return 'mountain';
-  if (id === 'town') return 'town';
-  return 'rural';
-}
-
-function laneLayoutOf(style: RoadStyle, width: number): LaneLayout {
-  const half = width * 0.5;
-  if (style === 'highway') {
-    // Four-lane expressway: two lanes each way, 0.5 m paved shoulder outside
-    // the edge lines. Lane count follows the width for future-proofing.
-    const edgeMargin = 0.5;
-    const laneCount = Math.max(4, 2 * Math.round(width / 7));
-    const usable = width - edgeMargin * 2;
-    const laneWidth = usable / laneCount;
-    const laneCenters: number[] = [];
-    const dividers: number[] = [];
-    for (let i = 0; i < laneCount; i++) {
-      laneCenters.push(-half + edgeMargin + (i + 0.5) * laneWidth);
-      if (i > 0) dividers.push(-half + edgeMargin + i * laneWidth);
-    }
-    return {
-      edgeOffset: half - edgeMargin,
-      laneWidth,
-      laneCenters,
-      dividers,
-      centerStyle: 'dashed-white',
-    };
+function styleOfProfile(profile: RoadProfile): RoadStyle {
+  switch (profile.kind) {
+    case 'highway':
+      return 'highway';
+    case 'mountain':
+      return 'mountain';
+    case 'town':
+      return 'town';
+    default:
+      return 'rural';
   }
-  // Two-lane road: one lane each way, dashed white center except the mountain
-  // loop, which gets the classic solid double-yellow.
-  const edgeMargin = style === 'town' ? 0.35 : 0.4;
-  const usable = width - edgeMargin * 2;
-  const laneWidth = usable * 0.5;
-  return {
-    edgeOffset: half - edgeMargin,
-    laneWidth,
-    laneCenters: [-usable * 0.25, usable * 0.25],
-    dividers: [0],
-    centerStyle: style === 'mountain' ? 'double-yellow' : 'dashed-white',
-  };
+}
+
+/**
+ * Effective shoulder width for a profile (falls back to the legacy constant
+ * when a profile omits it).
+ */
+function shoulderWidthOf(profile: RoadProfile): number {
+  const w = profile.shoulderWidth;
+  return Number.isFinite(w) && w > 0.2 ? w : SHOULDER_WIDTH;
+}
+
+/** Half-width of the centre median paint/barrier buffer for a profile. */
+function medianBufferHalf(profile: RoadProfile): number {
+  const m = profile.median;
+  return m ? m.width * 0.5 : 0;
 }
 
 function clampByte(v: number): number {
@@ -499,7 +536,9 @@ const DASH_LENGTH = 3; // meters of paint per 12 m tile
  * per lane and crisp markings baked at the road's real width. U spans the
  * full road width; V spans LANE_TILE_LENGTH meters of arc length.
  */
-function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasTexture {
+function createAsphaltTexture(profile: RoadProfile): THREE.CanvasTexture {
+  const style = styleOfProfile(profile);
+  const width = profile.width;
   const w = ROAD_TEX_WIDTH;
   const h = ROAD_TEX_HEIGHT;
   const { canvas, ctx } = makeCanvas(w, h);
@@ -630,13 +669,12 @@ function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasText
     ctx.fillRect(x, 0, sw, h);
   }
 
-  const layout = laneLayoutOf(style, width);
   const pxPerMeter = w / width;
   const toX = (meters: number): number => (meters + width * 0.5) * pxPerMeter;
 
   // Tire wear: two soft dark bands per lane where the wheels run, with a
   // slightly polished lane center between them.
-  for (const center of layout.laneCenters) {
+  for (const center of profile.laneCenters) {
     for (const side of [-1, 1]) {
       const xm = center + side * 0.78;
       const halfBand = 0.33;
@@ -683,16 +721,35 @@ function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasText
   };
 
   // Solid white edge lines.
-  paintLine(-layout.edgeOffset, LINE_WIDTH, LINE_WHITE, false);
-  paintLine(layout.edgeOffset, LINE_WIDTH, LINE_WHITE, false);
-  // Interior lane dividers (highway) / center line (town, connectors).
-  for (const divider of layout.dividers) {
-    if (layout.centerStyle === 'double-yellow' && divider === 0) continue;
-    paintLine(divider, LINE_WIDTH, LINE_WHITE, true);
+  // Edge lines sit at the profile's paved margin.
+  const edgeOffset = width * 0.5 - profile.edgeMargin;
+  paintLine(-edgeOffset, LINE_WIDTH, LINE_WHITE, false);
+  paintLine(edgeOffset, LINE_WIDTH, LINE_WHITE, false);
+
+  // Interior lane dividers (highway) / centre line (two-lane roads), driven
+  // entirely by the shared RoadProfile paint rules.
+  const centerPaint = profile.paint.center;
+  const dividerPaint = profile.paint.laneDivider;
+  for (const divider of profile.dividers) {
+    const isCenter = Math.abs(divider) < 1e-6;
+    if (isCenter) {
+      if (centerPaint === 'double-yellow' || centerPaint === 'median' || centerPaint === 'none') {
+        continue;
+      }
+      paintLine(divider, LINE_WIDTH, LINE_WHITE, true);
+      continue;
+    }
+    if (dividerPaint === 'none') continue;
+    paintLine(divider, LINE_WIDTH, LINE_WHITE, dividerPaint === 'dashed-white');
   }
-  if (layout.centerStyle === 'double-yellow') {
+  if (centerPaint === 'double-yellow') {
     paintLine(-0.12, 0.11, LINE_YELLOW, false);
     paintLine(0.12, 0.11, LINE_YELLOW, false);
+  } else if (centerPaint === 'median') {
+    // Solid white buffer lines flanking the raised median barrier.
+    const buffer = medianBufferHalf(profile) + 0.34;
+    paintLine(-buffer, LINE_WIDTH, LINE_WHITE, false);
+    paintLine(buffer, LINE_WIDTH, LINE_WHITE, false);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -713,7 +770,9 @@ function createAsphaltTexture(style: RoadStyle, width: number): THREE.CanvasText
  * lower values along the polished wheel tracks give a subtle sunlit sheen.
  * V repeats every LANE_TILE_LENGTH m, matching the colour map.
  */
-function createAsphaltRoughnessTexture(style: RoadStyle, width: number): THREE.CanvasTexture {
+function createAsphaltRoughnessTexture(profile: RoadProfile): THREE.CanvasTexture {
+  const style = styleOfProfile(profile);
+  const width = profile.width;
   const size = 256;
   const { canvas, ctx } = makeCanvas(size, size);
   const seed = STYLE_SEEDS[style] ^ 0x2f6e2b1d;
@@ -726,10 +785,9 @@ function createAsphaltRoughnessTexture(style: RoadStyle, width: number): THREE.C
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
 
-  const layout = laneLayoutOf(style, width);
   const pxPerMeter = size / width;
   const toX = (meters: number): number => (meters + width * 0.5) * pxPerMeter;
-  for (const center of layout.laneCenters) {
+  for (const center of profile.laneCenters) {
     for (const side of [-1, 1]) {
       const xm = center + side * 0.78;
       const x0 = toX(xm - 0.36);
@@ -1034,6 +1092,8 @@ interface NearestAnchor {
   index: number;
   /** Position along that segment (0..1). */
   t: number;
+  /** Arc length from the spline start to the nearest point. */
+  arc: number;
 }
 
 function nearestOnSpline(spline: RoadSpline, x: number, z: number): NearestAnchor {
@@ -1045,6 +1105,7 @@ function nearestOnSpline(spline: RoadSpline, x: number, z: number): NearestAncho
   let bz = 0;
   let bestI = 0;
   let bestT = 0;
+  let bestArc = 0;
   const consider = (ia: number, ib: number): void => {
     const a = samples[ia].point;
     const b = samples[ib].point;
@@ -1065,11 +1126,84 @@ function nearestOnSpline(spline: RoadSpline, x: number, z: number): NearestAncho
       bz = pz;
       bestI = ia;
       bestT = t;
+      bestArc = samples[ia].distance + Math.sqrt(den) * t;
     }
   };
   for (let i = 0; i < n - 1; i++) consider(i, i + 1);
   if (spline.closed && n > 1) consider(n - 1, 0);
-  return { x: bx, y: by, z: bz, d2: best, index: bestI, t: bestT };
+  if (spline.closed && spline.length > 0) bestArc = wrapArc(bestArc, spline.length);
+  return { x: bx, y: by, z: bz, d2: best, index: bestI, t: bestT, arc: bestArc };
+}
+
+/** Interpolated centerline pose at an exact arc length on a spline. */
+interface ArcPose {
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  tz: number;
+  s: number;
+}
+
+function poseAtArc(spline: RoadSpline, s: number, out: ArcPose): ArcPose {
+  const samples = spline.samples;
+  const n = samples.length;
+  const length = spline.length;
+  const target = spline.closed && length > 0 ? wrapArc(s, length) : clamp(s, 0, length);
+  out.s = target;
+  if (n === 0) {
+    out.x = out.y = out.z = 0;
+    out.tx = 0;
+    out.tz = 1;
+    return out;
+  }
+  if (n === 1) {
+    const p = samples[0].point;
+    const t = samples[0].tangent;
+    out.x = p.x;
+    out.y = p.y;
+    out.z = p.z;
+    out.tx = t.x;
+    out.tz = t.z;
+    return out;
+  }
+  // Binary search for the segment containing `target`.
+  let lo = 0;
+  let hi = spline.closed ? n : n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid].distance <= target) lo = mid;
+    else hi = mid;
+  }
+  const ia = Math.min(lo, n - 1);
+  const ib = (ia + 1) % n;
+  const a = samples[ia].point;
+  const b = samples[ib].point;
+  const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+  const segStart = samples[ia].distance;
+  const segSpan = ib === 0 ? Math.max(1e-6, length - segStart) : Math.max(1e-6, samples[ib].distance - segStart);
+  const t = clamp((target - segStart) / segSpan, 0, 1);
+  out.x = a.x + (b.x - a.x) * t;
+  out.y = a.y + (b.y - a.y) * t;
+  out.z = a.z + (b.z - a.z) * t;
+  const a2 = samples[ia].tangent;
+  const b2 = samples[ib].tangent;
+  let tx = a2.x + (b2.x - a2.x) * t;
+  let tz = a2.z + (b2.z - a2.z) * t;
+  const hl = Math.hypot(tx, tz);
+  if (hl > 1e-6) {
+    tx /= hl;
+    tz /= hl;
+  } else if (segLen > 1e-6) {
+    tx = (b.x - a.x) / segLen;
+    tz = (b.z - a.z) / segLen;
+  } else {
+    tx = 0;
+    tz = 1;
+  }
+  out.tx = tx;
+  out.tz = tz;
+  return out;
 }
 
 function densifyPolyline(
@@ -1118,17 +1252,32 @@ interface Trim {
   endLoop: RoadSpline | null;
 }
 
+const EMPTY_OPENINGS: JunctionOpening[] = [];
+const EMPTY_JUNCTIONS: JunctionTopology[] = [];
+
 /**
- * Road network: three closed spline loops, four connectors, ribbon meshes with
- * procedural lane/gravel textures, and a spatial hash for fast nearest queries.
+ * Road network: four closed spline loops, six connectors, ribbon meshes with
+ * profile-driven textures, junction topology, raised highway median barriers
+ * and a spatial hash for fast multi-spline surface queries.
  */
 export class Roads implements RoadBlendQuery {
   readonly splines: RoadSpline[] = [];
+  /** Shared profile for each spline (parallel to `splines`). */
+  readonly profiles: RoadProfile[] = [];
   readonly group = new THREE.Group();
+  /** Monotonic topology/profile revision (HUD cache key + QA). */
+  revision = 1;
+  /** Connector/host junction topology records. */
+  readonly topology: JunctionTopology[] = [];
+  /** Raised median barrier runs (geometry mirrors these; props builds colliders). */
+  readonly medianRuns: MedianBarrierRun[] = [];
 
   private readonly terrain: Terrain;
   private readonly grid = new Map<number, number[]>();
   private readonly trims: Trim[] = [];
+  private readonly profileBySpline = new Map<RoadSpline, RoadProfile>();
+  private readonly openingsBySpline = new Map<RoadSpline, JunctionOpening[]>();
+  private readonly junctionBySpline = new Map<RoadSpline, JunctionTopology[]>();
   private readonly asphaltMaterials = new Map<string, THREE.MeshStandardMaterial>();
   private readonly asphaltTextures = new Map<string, THREE.CanvasTexture>();
   private readonly asphaltRoughness = new Map<string, THREE.CanvasTexture>();
@@ -1136,6 +1285,7 @@ export class Roads implements RoadBlendQuery {
   private readonly concreteTexture: THREE.CanvasTexture;
   private readonly shoulderMat: THREE.MeshStandardMaterial;
   private readonly curbMat: THREE.MeshStandardMaterial;
+  private readonly medianMat: THREE.MeshStandardMaterial;
   private maxBlendDistance = 0;
   /** Ribbon columns per spline, kept so height queries can match the mesh. */
   private readonly ribbons: Array<RibbonPoint[] | null> = [];
@@ -1144,6 +1294,7 @@ export class Roads implements RoadBlendQuery {
   private qSpline = 0;
   private qSegment = 0;
   private qSegT = 0;
+  private qArc = 0;
   private qPx = 0;
   private qPy = 0;
   private qPz = 0;
@@ -1151,6 +1302,29 @@ export class Roads implements RoadBlendQuery {
   private qTy = 0;
   private qTz = 0;
   private qDist = 0;
+
+  // Multi-spline candidate scratch.
+  private candStamp = new Int32Array(16);
+  private candBestI = new Int32Array(16);
+  private candBestD2 = new Float64Array(16);
+  private readonly candTouched: number[] = [];
+  private candStampId = 0;
+  private candN = 0;
+  private readonly candSpline: number[] = [];
+  private readonly candSeg: number[] = [];
+  private readonly candSegT: number[] = [];
+  private readonly candArc: number[] = [];
+  private readonly candDist: number[] = [];
+  private readonly candLateral: number[] = [];
+  private readonly candPx: number[] = [];
+  private readonly candPy: number[] = [];
+  private readonly candPz: number[] = [];
+  private readonly candTx: number[] = [];
+  private readonly candTy: number[] = [];
+  private readonly candTz: number[] = [];
+  private readonly candTop: number[] = [];
+  private readonly candApron: boolean[] = [];
+  private readonly arcPose: ArcPose = { x: 0, y: 0, z: 0, tx: 0, tz: 1, s: 0 };
 
   constructor(scene: THREE.Scene, terrain: Terrain) {
     this.terrain = terrain;
@@ -1168,11 +1342,19 @@ export class Roads implements RoadBlendQuery {
       metalness: 0,
     });
     this.curbMat.name = 'road-curb';
+    this.medianMat = new THREE.MeshStandardMaterial({
+      color: 0xc9c6bd,
+      roughness: 0.86,
+      metalness: 0,
+    });
+    this.medianMat.name = 'road-median';
     this.group.name = 'roads';
 
     this.buildNetwork();
     this.buildGrid();
     this.buildMeshes();
+    this.buildMedianBarriers();
+    this.revision = 1;
     scene.add(this.group);
   }
 
@@ -1183,7 +1365,217 @@ export class Roads implements RoadBlendQuery {
    * roads outside the static network (e.g. the endless highway mode).
    */
   highwayAsphaltMaterial(width: number): THREE.MeshStandardMaterial {
-    return this.asphaltMaterial('highway', width);
+    return this.asphaltMaterial(profileFor('highway', width));
+  }
+
+  /** Shared profile for a spline in this network. */
+  profileOf(spline: RoadSpline): RoadProfile {
+    const known = this.profileBySpline.get(spline);
+    if (known) return known;
+    return profileForRoad(spline.id, spline.width);
+  }
+
+  /** Every spline within `radius` of (x, z), nearest first. */
+  nearbyRoads(x: number, z: number, radius: number): RoadNearbyHit[] {
+    const out: RoadNearbyHit[] = [];
+    this.collectCandidates(x, z, radius);
+    for (let i = 0; i < this.candN; i++) {
+      const si = this.candSpline[i];
+      out.push({
+        spline: this.splines[si],
+        profile: this.profiles[si],
+        distance: this.candDist[i],
+        lateral: this.candLateral[i],
+        arc: this.candArc[i],
+      });
+    }
+    out.sort((a, b) => a.distance - b.distance);
+    return out;
+  }
+
+  /**
+   * Multi-spline surface resolver: every candidate within `radius`, carrying
+   * the exact drawn ribbon height (or apron) where the point is on pavement
+   * and the profile shoulder height otherwise. Sorted by visible priority
+   * (top rendered surface first, then nearest).
+   */
+  querySurfaces(x: number, z: number, radius: number, out: RoadSurfaceHit[] = []): RoadSurfaceHit[] {
+    out.length = 0;
+    this.collectCandidates(x, z, radius);
+    for (let i = 0; i < this.candN; i++) {
+      const si = this.candSpline[i];
+      const spline = this.splines[si];
+      const profile = this.profiles[si];
+      const closed = spline.closed;
+      const lift = closed ? ASPHALT_LIFT : CONNECTOR_ASPHALT_LIFT;
+      const top = this.candTop[i];
+      const onPavement = !Number.isNaN(top);
+      const shoulderW = shoulderWidthOf(profile);
+      const d = this.candDist[i];
+      const surfaceY = onPavement
+        ? top
+        : this.candPy[i] +
+          lift * (1 - smoothstep(spline.width * 0.5 - 0.5, spline.width * 0.5 + shoulderW, d));
+      out.push({
+        spline,
+        profile,
+        distance: d,
+        lateral: this.candLateral[i],
+        arc: this.candArc[i],
+        onPavement,
+        onApron: this.candApron[i],
+        surfaceY,
+        priority: closed ? 2 : 1,
+      });
+    }
+    out.sort((a, b) => {
+      if (a.onPavement !== b.onPavement) return a.onPavement ? -1 : 1;
+      if (a.onPavement && b.onPavement) {
+        const diff = b.surfaceY - a.surfaceY;
+        if (Math.abs(diff) > 1e-4) return diff;
+        if (a.priority !== b.priority) return b.priority - a.priority;
+      }
+      return a.distance - b.distance;
+    });
+    return out;
+  }
+
+  /** First (highest-priority) surface hit at (x, z) within radius, or null. */
+  primarySurface(x: number, z: number, radius: number): RoadSurfaceHit | null {
+    this.collectCandidates(x, z, radius);
+    let best = -1;
+    for (let i = 0; i < this.candN; i++) {
+      if (this.candidateBetter(i, best)) best = i;
+    }
+    if (best < 0) return null;
+    const si = this.candSpline[best];
+    const spline = this.splines[si];
+    const profile = this.profiles[si];
+    const top = this.candTop[best];
+    const onPavement = !Number.isNaN(top);
+    const shoulderW = shoulderWidthOf(profile);
+    const d = this.candDist[best];
+    return {
+      spline,
+      profile,
+      distance: d,
+      lateral: this.candLateral[best],
+      arc: this.candArc[best],
+      onPavement,
+      onApron: this.candApron[best],
+      surfaceY: onPavement
+        ? top
+        : this.candPy[best] +
+          (spline.closed ? ASPHALT_LIFT : CONNECTOR_ASPHALT_LIFT) *
+            (1 - smoothstep(spline.width * 0.5 - 0.5, spline.width * 0.5 + shoulderW, d)),
+      priority: spline.closed ? 2 : 1,
+    };
+  }
+
+  /** True when candidate `i` beats candidate `j` (j may be -1). */
+  private candidateBetter(i: number, j: number): boolean {
+    if (j < 0) return true;
+    const ti = this.candTop[i];
+    const tj = this.candTop[j];
+    const oi = !Number.isNaN(ti);
+    const oj = !Number.isNaN(tj);
+    if (oi !== oj) return oi;
+    if (oi) {
+      if (Math.abs(ti - tj) > 1e-4) return ti > tj;
+      const pi = this.splines[this.candSpline[i]].closed ? 2 : 1;
+      const pj = this.splines[this.candSpline[j]].closed ? 2 : 1;
+      if (pi !== pj) return pi > pj;
+    }
+    return this.candDist[i] < this.candDist[j];
+  }
+
+  /** Openings (host arc intervals) where connectors open through `spline`. */
+  junctionOpenings(spline: RoadSpline): JunctionOpening[] {
+    return this.openingsBySpline.get(spline) ?? EMPTY_OPENINGS;
+  }
+
+  /** Topology records attached to a spline (as host or as connector). */
+  junctionsOf(spline: RoadSpline): JunctionTopology[] {
+    return this.junctionBySpline.get(spline) ?? EMPTY_JUNCTIONS;
+  }
+
+  /** Signed opening margin on `spline` at `arc`: positive inside, negative outside. */
+  openingMargin(spline: RoadSpline, arc: number): number {
+    const ops = this.openingsBySpline.get(spline);
+    if (!ops || ops.length === 0) return -Infinity;
+    let best = -Infinity;
+    for (let i = 0; i < ops.length; i++) {
+      const m = openingInsideMargin(arc, ops[i], spline.length);
+      if (m > best) best = m;
+    }
+    return best;
+  }
+
+  /** True when `arc` on `spline` falls inside a topology opening (plus pad). */
+  isInOpening(spline: RoadSpline, arc: number, pad = 0): boolean {
+    return this.openingMargin(spline, arc) >= -pad;
+  }
+
+  /**
+   * Junction record touching arc length `s` on `spline`: for a host spline
+   * the mouth interval containing `s`; for a connector the end record when `s`
+   * is inside its trimmed mouth zone.
+   */
+  junctionAt(spline: RoadSpline, s: number): JunctionTopology | null {
+    const recs = this.junctionBySpline.get(spline);
+    if (!recs) return null;
+    const a = spline.closed && spline.length > 0 ? wrapArc(s, spline.length) : s;
+    for (let i = 0; i < recs.length; i++) {
+      const rec = recs[i];
+      if (rec.host === spline) {
+        if (openingInsideMargin(a, {
+          junctionId: rec.id,
+          connectorId: rec.connector.id,
+          connectorEnd: rec.connectorEnd,
+          hostArc: rec.hostArc,
+          halfSpan: rec.mouthHalfWidth,
+          start: rec.mouthArcStart,
+          end: rec.mouthArcEnd,
+        }, spline.length) >= 0) return rec;
+      } else if (rec.connector === spline) {
+        if (rec.connectorEnd === 'start') {
+          if (a >= 0 && a <= rec.trimStart + rec.mouthHalfWidth) return rec;
+        } else if (a <= spline.length && a >= spline.length - rec.trimEnd - rec.mouthHalfWidth) {
+          return rec;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** True when (x, z) is near a connector mouth (topology-derived exclusion). */
+  nearJunction(x: number, z: number, margin = 0): boolean {
+    if (this.topology.length === 0) return false;
+    if (!this.nearest(x, z, 46 + margin)) return false;
+    const spline = this.splines[this.qSpline];
+    const profile = this.profiles[this.qSpline];
+    const arc = this.qArc;
+    // Host side: inside (or within margin of) a mouth interval on its shoulder.
+    if (this.openingsBySpline.has(spline)) {
+      const m = this.openingMargin(spline, arc);
+      if (m >= -margin && this.qDist <= spline.width * 0.5 + shoulderWidthOf(profile) + 2 + margin) {
+        return true;
+      }
+    }
+    // Connector side: trimmed mouth band near either host.
+    const recs = this.junctionBySpline.get(spline);
+    if (recs) {
+      for (let i = 0; i < recs.length; i++) {
+        const rec = recs[i];
+        if (rec.connector !== spline) continue;
+        if (rec.connectorEnd === 'start') {
+          if (arc <= rec.trimStart + rec.mouthHalfWidth + margin) return true;
+        } else if (arc >= spline.length - rec.trimEnd - rec.mouthHalfWidth - margin) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Shared gravel shoulder material for procedural road shoulders. */
@@ -1214,21 +1606,9 @@ export class Roads implements RoadBlendQuery {
   }
 
   /**
-   * Exact drawn asphalt height at (x, z) for the current nearest query,
-   * replicating the ribbon's two triangles per quad (including the junction
-   * edge clamps and cross-slope). Null when the point is not over drawn
-   * asphalt.
-   */
-  private ribbonHeightAt(x: number, z: number, lift: number): number | null {
-    const spline = this.splines[this.qSpline];
-    if (this.qDist > spline.width * 0.5 + 0.05) return null;
-    return this.ribbonSurfaceAt(this.qSpline, this.qSegment, this.qSegT, x, z, lift);
-  }
-
-  /**
-   * Highest drawn ribbon triangle containing (x, z) near the given spline
-   * segment. Checks a small window of quads so overlapping inner-curve quads
-   * resolve to the visible top. Returns null if no quad contains the point.
+   * Exact drawn asphalt height at (x, z) for a ribbon column set, replicating
+   * the ribbon's two triangles per quad (including the junction edge clamps
+   * and cross-slope). Null when the point is not over drawn asphalt.
    */
   private ribbonSurfaceAt(
     splineIndex: number,
@@ -1248,7 +1628,8 @@ export class Roads implements RoadBlendQuery {
     const a = samples[ia].point;
     const b = samples[ib].point;
     const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-    const arc = samples[ia].distance + segLen * segT;
+    let arc = samples[ia].distance + segLen * segT;
+    if (spline.closed && spline.length > 0 && arc >= spline.length) arc -= spline.length;
     const first = pts[0].dist;
     const last = pts[pts.length - 1].dist;
     if (arc < first - 0.01 || arc > last + 0.01) return null;
@@ -1327,10 +1708,10 @@ export class Roads implements RoadBlendQuery {
 
   /**
    * Drive-surface height + terrain blend weight near (x, z), or null when the
-   * point is farther than the flat verge + shoulder from every road. `height`
-   * is the top of the asphalt (the car samples it via `Terrain.heightAt`);
-   * `bedCarve` is how far the rendered ground mesh must sit below it.
-   * Pass `out` to avoid allocating.
+   * point is farther than the flat verge + shoulder from every road. Uses the
+   * multi-spline resolver: the highest drawn pavement wins at overlaps, the
+   * profile shoulder eases the drive surface out to natural terrain, and the
+   * returned surface kind is profile/resolver driven.
    */
   roadHeightNear(
     x: number,
@@ -1339,12 +1720,25 @@ export class Roads implements RoadBlendQuery {
   ): RoadHeightSample | null {
     const limit = this.maxBlendDistance;
     if (limit <= 0) return null;
-    if (!this.nearest(x, z, limit)) return null;
+    this.collectCandidates(x, z, limit);
+    if (this.candN === 0) return null;
 
-    const spline = this.splines[this.qSpline];
+    let best = -1;
+    for (let i = 0; i < this.candN; i++) {
+      const si = this.candSpline[i];
+      const hw = this.splines[si].width * 0.5;
+      if (this.candDist[i] > hw + FLAT_VERGE + BLEND_SHOULDER) continue;
+      if (this.candidateBetter(i, best)) best = i;
+    }
+    if (best < 0) return null;
+
+    const si = this.candSpline[best];
+    const spline = this.splines[si];
+    const profile = this.profiles[si];
     const halfWidth = spline.width * 0.5;
+    const shoulderW = shoulderWidthOf(profile);
     const flat = halfWidth + FLAT_VERGE;
-    const d = this.qDist;
+    const d = this.candDist[best];
     let weight: number;
     if (d <= flat) {
       weight = 1;
@@ -1361,56 +1755,28 @@ export class Roads implements RoadBlendQuery {
       bedCarve: 0,
     };
     const lift = spline.closed ? ASPHALT_LIFT : CONNECTOR_ASPHALT_LIFT;
-    const shoulderFade = smoothstep(halfWidth - 0.5, halfWidth + SHOULDER_WIDTH, d);
-    let height = this.qPy + lift * (1 - shoulderFade);
-    let distance = d;
-    let outHalfWidth = halfWidth;
-    let bedCarve =
-      BED_CARVE * (1 - smoothstep(halfWidth - 0.2, halfWidth + SHOULDER_WIDTH, d));
-
-    // Within the drawn asphalt, use the exact ribbon surface so the drive
-    // height matches the visible triangles (connector junction clamps tilt the
-    // cross-section, and the mesh splits each quad along a diagonal).
-    const ribbon = this.ribbonHeightAt(x, z, lift);
-    if (ribbon !== null) height = ribbon;
-
-    // A connector tucked under a loop can be the nearest centerline while the
-    // loop's pavement is the visible top. Inside the loop footprint, adopt the
-    // loop surface so heightAt, surfaceAt and the drawn junction agree.
-    const trim = this.trims[this.qSpline];
-    if (trim !== undefined && (trim.startLoop !== null || trim.endLoop !== null)) {
-      const sampleDist = spline.samples[this.qSegment]?.distance ?? 0;
-      const adoptLoop = (loop: RoadSpline, near: boolean): void => {
-        if (!near) return;
-        const q = nearestOnSpline(loop, x, z);
-        const loopHalf = loop.width * 0.5;
-        const loopDist = Math.sqrt(q.d2);
-        // Only adopt inside the loop's actual pavement. Just outside its edge
-        // the connector (or the loop's own dirt verge) is the visible surface,
-        // so replacing distance/halfWidth would misclassify the connector.
-        if (loopDist > loopHalf) return;
-        const top = q.y + ASPHALT_LIFT;
-        if (top <= height) return;
-        height = top;
-        distance = loopDist;
-        outHalfWidth = loopHalf;
-        bedCarve =
-          BED_CARVE *
-          (1 - smoothstep(loopHalf - 0.2, loopHalf + SHOULDER_WIDTH, loopDist));
-      };
-      if (trim.startLoop !== null) {
-        adoptLoop(trim.startLoop, sampleDist < trim.start + halfWidth + 12);
-      }
-      if (trim.endLoop !== null) {
-        adoptLoop(trim.endLoop, spline.length - sampleDist < trim.end + halfWidth + 12);
-      }
-    }
+    const top = this.candTop[best];
+    const onPavement = !Number.isNaN(top);
+    const shoulderFade = smoothstep(halfWidth - 0.5, halfWidth + shoulderW, d);
+    let height = onPavement
+      ? top
+      : this.candPy[best] + lift * (1 - shoulderFade);
+    const bedCarve =
+      BED_CARVE * (1 - smoothstep(halfWidth - 0.2, halfWidth + shoulderW, d));
 
     res.height = height;
     res.weight = weight;
-    res.distance = distance;
-    res.halfWidth = outHalfWidth;
+    res.distance = d;
+    res.halfWidth = halfWidth;
     res.bedCarve = bedCarve;
+    res.surface = onPavement || d <= halfWidth + 0.05
+      ? 'asphalt'
+      : d <= halfWidth + shoulderW
+        ? 'dirt'
+        : 'grass';
+    res.shoulderWidth = shoulderW;
+    res.profileKind = profile.kind;
+    res.onApron = this.candApron[best];
     return res;
   }
 
@@ -1433,10 +1799,16 @@ export class Roads implements RoadBlendQuery {
     this.asphaltRoughness.clear();
     this.shoulderMat.dispose();
     this.curbMat.dispose();
+    this.medianMat.dispose();
     this.gravelTexture.dispose();
     this.concreteTexture.dispose();
     this.grid.clear();
     this.trims.length = 0;
+    this.topology.length = 0;
+    this.medianRuns.length = 0;
+    this.openingsBySpline.clear();
+    this.junctionBySpline.clear();
+    this.ribbons.length = 0;
   }
 
   // ------------------------------------------------------------ network build
@@ -1458,7 +1830,10 @@ export class Roads implements RoadBlendQuery {
       // grade limit on the actual sampled centerline the car and mesh use.
       limitClosedGrades(spline.samples, spec.maxGrade);
       refreshTangents(true, spline.samples);
+      const profile = profileForRoad(spec.id, spec.width);
       this.splines.push(spline);
+      this.profiles.push(profile);
+      this.profileBySpline.set(spline, profile);
       this.trims.push({ start: 0, end: 0, startLoop: null, endLoop: null });
       loopSplines.push(spline);
     }
@@ -1469,15 +1844,143 @@ export class Roads implements RoadBlendQuery {
         loopSplines[spec.start],
         loopSplines[spec.end],
       );
+      const profile = profileFor('connector', spline.width);
       this.splines.push(spline);
+      this.profiles.push(profile);
+      this.profileBySpline.set(spline, profile);
       this.trims.push(trim);
     }
+
+    this.buildTopology();
 
     let maxBlend = 0;
     for (const spline of this.splines) {
       maxBlend = Math.max(maxBlend, spline.width * 0.5 + FLAT_VERGE + BLEND_SHOULDER);
     }
     this.maxBlendDistance = maxBlend;
+  }
+
+  /** Build junction topology records + host openings from connector anchors. */
+  private buildTopology(): void {
+    this.topology.length = 0;
+    this.openingsBySpline.clear();
+    this.junctionBySpline.clear();
+    const addOpening = (host: RoadSpline, op: JunctionOpening): void => {
+      let list = this.openingsBySpline.get(host);
+      if (!list) {
+        list = [];
+        this.openingsBySpline.set(host, list);
+      }
+      list.push(op);
+    };
+    const addJunction = (spline: RoadSpline, rec: JunctionTopology): void => {
+      let list = this.junctionBySpline.get(spline);
+      if (!list) {
+        list = [];
+        this.junctionBySpline.set(spline, list);
+      }
+      list.push(rec);
+    };
+    let recIndex = 0;
+    for (let i = 0; i < this.splines.length; i++) {
+      const connector = this.splines[i];
+      const trim = this.trims[i];
+      if (connector.closed || trim.startLoop === null || trim.endLoop === null) continue;
+      const samples = connector.samples;
+      const n = samples.length;
+      if (n < 2) continue;
+      const connProfile = this.profiles[i];
+      const ends: Array<{
+        host: RoadSpline;
+        end: 'start' | 'end';
+        x: number;
+        z: number;
+        ctx: number;
+        ctz: number;
+      }> = [
+        {
+          host: trim.startLoop,
+          end: 'start',
+          x: samples[0].point.x,
+          z: samples[0].point.z,
+          ctx: samples[1].point.x - samples[0].point.x,
+          ctz: samples[1].point.z - samples[0].point.z,
+        },
+        {
+          host: trim.endLoop,
+          end: 'end',
+          x: samples[n - 1].point.x,
+          z: samples[n - 1].point.z,
+          ctx: samples[n - 1].point.x - samples[n - 2].point.x,
+          ctz: samples[n - 1].point.z - samples[n - 2].point.z,
+        },
+      ];
+      for (const e of ends) {
+        const host = e.host;
+        const hSamples = host.samples;
+        if (hSamples.length < 2) continue;
+        const qh = nearestOnSpline(host, e.x, e.z);
+        const ha = hSamples[qh.index].point;
+        const hb = hSamples[(qh.index + 1) % hSamples.length].point;
+        let htx = hb.x - ha.x;
+        let htz = hb.z - ha.z;
+        const hl = Math.hypot(htx, htz) || 1;
+        htx /= hl;
+        htz /= hl;
+        let ctx = e.ctx;
+        let ctz = e.ctz;
+        const cl = Math.hypot(ctx, ctz) || 1;
+        ctx /= cl;
+        ctz /= cl;
+        const sinAngle = Math.abs(ctx * htz - ctz * htx);
+        const connHalf = connector.width * 0.5;
+        const connShoulder = shoulderWidthOf(connProfile);
+        const mouth = clamp(
+          (connHalf + connShoulder + 1.2) / Math.max(sinAngle, 0.3) + 1.5,
+          7,
+          26,
+        );
+        const hostLength = host.length;
+        const hostArc = wrapArc(qh.arc, hostLength);
+        const mouthArcStart = wrapArc(hostArc - mouth, hostLength);
+        const mouthArcEnd = wrapArc(hostArc + mouth, hostLength);
+        const rec: JunctionTopology = {
+          id: `junction-${recIndex++}-${connector.id}-${e.end}`,
+          connector,
+          host,
+          hostArc,
+          connectorEnd: e.end,
+          mouthHalfWidth: mouth,
+          mouthArcStart,
+          mouthArcEnd,
+          trimStart: trim.start,
+          trimEnd: trim.end,
+          priority: 'host',
+          laneLinks: [
+            {
+              fromLane: 0,
+              toLane: 0,
+              mergeArc:
+                e.end === 'start'
+                  ? trim.start + 28
+                  : connector.length - trim.end - 28,
+            },
+          ],
+        };
+        this.topology.push(rec);
+        addJunction(host, rec);
+        addJunction(connector, rec);
+        addOpening(host, {
+          junctionId: rec.id,
+          connectorId: connector.id,
+          connectorEnd: e.end,
+          hostArc,
+          halfSpan: mouth,
+          start: mouthArcStart,
+          end: mouthArcEnd,
+        });
+      }
+    }
   }
 
   /** Smooth loop control-point heights (two circular moving-average passes). */
@@ -1512,6 +2015,36 @@ export class Roads implements RoadBlendQuery {
         heights[i] = clamp(heights[i], heights[i + 1] - maxD, heights[i + 1] + maxD);
       }
     }
+  }
+
+  /**
+   * Exact arc-length trim for one connector end: the first/last point along
+   * the sampled connector at which its centerline is `hostHalf - overlap` from
+   * the host centerline, i.e. 3 m inside the host pavement edge. Returns the
+   * trim length measured from that connector end.
+   */
+  private trimArcForHost(spline: RoadSpline, host: RoadSpline, fromStart: boolean): number {
+    const samples = spline.samples;
+    const n = samples.length;
+    if (n < 2) return 0;
+    const inner = Math.max(0, host.width * 0.5 - JUNCTION_OVERLAP);
+    let trim = inner;
+    if (fromStart) {
+      for (let i = 0; i < n; i++) {
+        const s = samples[i];
+        const q = nearestOnSpline(host, s.point.x, s.point.z);
+        trim = s.distance;
+        if (Math.sqrt(q.d2) >= inner) break;
+      }
+    } else {
+      for (let i = n - 1; i >= 0; i--) {
+        const s = samples[i];
+        const q = nearestOnSpline(host, s.point.x, s.point.z);
+        trim = spline.length - s.distance;
+        if (Math.sqrt(q.d2) >= inner) break;
+      }
+    }
+    return clamp(trim, 0, spline.length * 0.5);
   }
 
   private buildConnector(
@@ -1695,11 +2228,15 @@ export class Roads implements RoadBlendQuery {
     limitOpenGrades(samples, sampledGrade, locked);
     refreshTangents(false, samples);
 
+    // Exact arc-length trims measured from each connector end.
+    const trimStart = this.trimArcForHost(spline, startLoop, true);
+    const trimEnd = this.trimArcForHost(spline, endLoop, false);
+
     return {
       spline,
       trim: {
-        start: Math.max(0, startLoop.width * 0.5 - JUNCTION_OVERLAP),
-        end: Math.max(0, endLoop.width * 0.5 - JUNCTION_OVERLAP),
+        start: trimStart,
+        end: trimEnd,
         startLoop,
         endLoop,
       },
@@ -1757,6 +2294,194 @@ export class Roads implements RoadBlendQuery {
         bucket.push((s << SAMPLE_ID_BITS) | i);
       }
     }
+  }
+
+  /**
+   * Collect every spline within `radius` of (x, z) into the candidate scratch
+   * arrays with exact XZ projection (segment, t, distance, lateral, arc) and
+   * the exact ribbon triangle top where the point is on drawn pavement.
+   */
+  private collectCandidates(x: number, z: number, radius: number): void {
+    this.candN = 0;
+    const splines = this.splines;
+    const ns = splines.length;
+    if (ns === 0 || radius < 0) return;
+    if (this.candStamp.length < ns) {
+      const cap = Math.max(ns, 16);
+      this.candStamp = new Int32Array(cap);
+      this.candBestI = new Int32Array(cap);
+      this.candBestD2 = new Float64Array(cap);
+    }
+    let stamp = ++this.candStampId;
+    if (stamp >= 0x7ffffffe) {
+      this.candStamp.fill(0);
+      this.candStampId = 1;
+      stamp = 1;
+    }
+    const touched = this.candTouched;
+    touched.length = 0;
+    const touch = (s: number, i: number, d2: number): void => {
+      if (this.candStamp[s] !== stamp) {
+        this.candStamp[s] = stamp;
+        this.candBestI[s] = i;
+        this.candBestD2[s] = d2;
+        touched.push(s);
+      } else if (d2 < this.candBestD2[s]) {
+        this.candBestD2[s] = d2;
+        this.candBestI[s] = i;
+      }
+    };
+    if (radius > MAX_GRID_RADIUS) {
+      for (let s = 0; s < ns; s++) {
+        const samples = splines[s].samples;
+        let bestD2 = Number.POSITIVE_INFINITY;
+        let bi = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const p = samples[i].point;
+          const dx = p.x - x;
+          const dz = p.z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bi = i;
+          }
+        }
+        if (samples.length > 0) touch(s, bi, bestD2);
+      }
+    } else {
+      const cx = Math.floor((x + GRID_ORIGIN) / CELL_SIZE);
+      const cz = Math.floor((z + GRID_ORIGIN) / CELL_SIZE);
+      const cellR = Math.max(1, Math.ceil((radius + ROAD_STEP) / CELL_SIZE));
+      const x0 = Math.max(0, cx - cellR);
+      const x1 = Math.min(GRID_DIM - 1, cx + cellR);
+      const z0 = Math.max(0, cz - cellR);
+      const z1 = Math.min(GRID_DIM - 1, cz + cellR);
+      if (x0 <= x1 && z0 <= z1) {
+        const grid = this.grid;
+        for (let ix = x0; ix <= x1; ix++) {
+          for (let iz = z0; iz <= z1; iz++) {
+            const bucket = grid.get(ix * GRID_KEY + iz);
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k++) {
+              const id = bucket[k];
+              const s = id >>> SAMPLE_ID_BITS;
+              const i = id & 0xffff;
+              const p = splines[s].samples[i].point;
+              const dx = p.x - x;
+              const dz = p.z - z;
+              touch(s, i, dx * dx + dz * dz);
+            }
+          }
+        }
+      }
+    }
+
+    for (let k = 0; k < touched.length; k++) {
+      const s = touched[k];
+      const spline = splines[s];
+      const samples = spline.samples;
+      const n = samples.length;
+      if (n < 2) continue;
+      const bestI = this.candBestI[s];
+      const closed = spline.closed;
+      const segCount = closed ? n : n - 1;
+      let segD2 = Number.POSITIVE_INFINITY;
+      let segA = 0;
+      let segT = 0;
+      let qx = 0;
+      let qy = 0;
+      let qz = 0;
+      for (let off = -2; off <= 2; off++) {
+        let ia = bestI + off;
+        if (closed) ia = ((ia % n) + n) % n;
+        else if (ia < 0 || ia >= segCount) continue;
+        const ib = ia + 1 === n ? 0 : ia + 1;
+        const a = samples[ia].point;
+        const b = samples[ib].point;
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const den = abx * abx + abz * abz;
+        let t = den > 1e-9 ? ((x - a.x) * abx + (z - a.z) * abz) / den : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dx = x - px;
+        const dz = z - pz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < segD2) {
+          segD2 = d2;
+          segA = ia;
+          segT = t;
+          qx = px;
+          qy = a.y + (b.y - a.y) * t;
+          qz = pz;
+        }
+      }
+      if (segD2 === Number.POSITIVE_INFINITY) continue;
+      const dist = Math.sqrt(segD2);
+      if (dist > radius) continue;
+      const a2 = samples[segA];
+      const ib2 = segA + 1 === n ? 0 : segA + 1;
+      const b2 = samples[ib2];
+      const tx = b2.point.x - a2.point.x;
+      const ty = b2.point.y - a2.point.y;
+      const tz = b2.point.z - a2.point.z;
+      const tl = Math.hypot(tx, ty, tz);
+      const inv = tl > 1e-9 ? 1 / tl : 0;
+      const ntx = tl > 1e-9 ? tx * inv : 0;
+      const nty = tl > 1e-9 ? ty * inv : 0;
+      const ntz = tl > 1e-9 ? tz * inv : 1;
+      const hl = Math.hypot(ntx, ntz);
+      const rx = hl > 1e-5 ? ntz / hl : 1;
+      const rz = hl > 1e-5 ? -ntx / hl : 0;
+      const lateral = (x - qx) * rx + (z - qz) * rz;
+      const horiz = Math.hypot(tx, tz);
+      let arc = a2.distance + horiz * segT;
+      if (closed && spline.length > 0) arc = wrapArc(arc, spline.length);
+      const lift = closed ? ASPHALT_LIFT : CONNECTOR_ASPHALT_LIFT;
+      let top = Number.NaN;
+      if (dist <= spline.width * 0.5 + 0.75) {
+        const h = this.ribbonSurfaceAt(s, segA, segT, x, z, lift);
+        if (h !== null) top = h;
+      }
+      const i = this.candN++;
+      this.candSpline[i] = s;
+      this.candSeg[i] = segA;
+      this.candSegT[i] = segT;
+      this.candArc[i] = arc;
+      this.candDist[i] = dist;
+      this.candLateral[i] = lateral;
+      this.candPx[i] = qx;
+      this.candPy[i] = qy;
+      this.candPz[i] = qz;
+      this.candTx[i] = ntx;
+      this.candTy[i] = nty;
+      this.candTz[i] = ntz;
+      this.candTop[i] = top;
+      this.candApron[i] = false;
+    }
+    // Apron flag: host pavement overlapping a connector mouth.
+    if (this.candN > 1) {
+      for (let i = 0; i < this.candN; i++) {
+        const spline = splines[this.candSpline[i]];
+        if (!spline.closed) continue;
+        if (Number.isNaN(this.candTop[i])) continue;
+        if (this.openingMargin(spline, this.candArc[i]) < 0) continue;
+        for (let j = 0; j < this.candN; j++) {
+          if (j === i) continue;
+          if (!splines[this.candSpline[j]].closed && !Number.isNaN(this.candTop[j])) {
+            this.candApron[i] = true;
+            this.candApron[j] = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  /** Interpolate the centerline pose at an exact arc length into `arcPose`. */
+  private poseAtArc(spline: RoadSpline, s: number): ArcPose {
+    return poseAtArc(spline, s, this.arcPose);
   }
 
   /**
@@ -1883,19 +2608,23 @@ export class Roads implements RoadBlendQuery {
     this.qTx = tl > 1e-9 ? tx * inv : 0;
     this.qTy = tl > 1e-9 ? ty * inv : 0;
     this.qTz = tl > 1e-9 ? tz * inv : 1;
+    let arc = samples[segA].distance + Math.hypot(tx, tz) * segT;
+    if (spline.closed && spline.length > 0) arc = wrapArc(arc, spline.length);
+    this.qArc = arc;
     return true;
   }
 
   // ------------------------------------------------------------------- meshes
 
-  /** Lazily create/share one asphalt material per style + physical width. */
-  private asphaltMaterial(style: RoadStyle, width: number): THREE.MeshStandardMaterial {
-    const key = `${style}:${width.toFixed(1)}`;
+  /** Lazily create/share one asphalt material per profile family + width. */
+  private asphaltMaterial(profile: RoadProfile): THREE.MeshStandardMaterial {
+    const style = styleOfProfile(profile);
+    const key = `${style}:${profile.width.toFixed(1)}`;
     let material = this.asphaltMaterials.get(key);
     if (material) return material;
-    const texture = createAsphaltTexture(style, width);
+    const texture = createAsphaltTexture(profile);
     this.asphaltTextures.set(key, texture);
-    const roughness = createAsphaltRoughnessTexture(style, width);
+    const roughness = createAsphaltRoughnessTexture(profile);
     this.asphaltRoughness.set(key, roughness);
     material = new THREE.MeshStandardMaterial({
       map: texture,
@@ -1911,13 +2640,15 @@ export class Roads implements RoadBlendQuery {
   private buildMeshes(): void {
     for (let s = 0; s < this.splines.length; s++) {
       const spline = this.splines[s];
-      const points = this.buildRibbonPoints(spline, this.trims[s]);
+      const profile = this.profiles[s];
+      const points = this.buildRibbonPoints(spline, this.trims[s], profile);
       this.ribbons[s] = points;
       if (points.length < 2) continue;
-      const material = this.asphaltMaterial(roadStyleOf(spline.id), spline.width);
+      const material = this.asphaltMaterial(profile);
       this.buildAsphaltMesh(spline, points, material);
-      this.buildShoulderMesh(spline, points);
-      if (spline.id === 'town') this.buildCurbMesh(spline, points);
+      this.buildShoulderMesh(spline, points, profile);
+      this.buildEndCaps(spline, points);
+      if (profile.curb) this.buildCurbMesh(spline, points, profile);
     }
   }
 
@@ -1935,29 +2666,86 @@ export class Roads implements RoadBlendQuery {
 
   /**
    * Produce ordered ribbon columns: all samples plus a duplicated wrap column
-   * for closed loops (so V never jumps at the seam), or the trimmed interior
-   * for open connectors. Connector ends overlap the loop asphalt slightly and
+   * for closed loops (so V never jumps at the seam), or the exact arc-length
+   * trimmed range for open connectors with boundary columns emitted at
+   * `trim.start` and `trim.end`. Connector ends overlap the loop asphalt and
    * sit just below it, so junctions read as continuous pavement with no gap
    * and no z-fighting.
    */
-  private buildRibbonPoints(spline: RoadSpline, trim: Trim): RibbonPoint[] {
+  private buildRibbonPoints(
+    spline: RoadSpline,
+    trim: Trim,
+    profile: RoadProfile,
+  ): RibbonPoint[] {
     const out: RibbonPoint[] = [];
     const samples = spline.samples;
     const hw = spline.width * 0.5;
-    const outerOff = hw + SHOULDER_WIDTH;
-    const add = (sample: RoadSample, dist: number): void => {
-      const t = sample.tangent;
-      const hl = Math.hypot(t.x, t.z);
-      const rx = hl > 1e-5 ? t.z / hl : 1;
-      const rz = hl > 1e-5 ? -t.x / hl : 0;
-      let yL = sample.point.y;
-      let yR = yL;
-      let yOL = yL;
-      let yOR = yL;
+    const outerOff = hw + shoulderWidthOf(profile);
+    const cols: Array<{ x: number; y: number; z: number; tx: number; tz: number; dist: number }> = [];
+    if (spline.closed) {
+      for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        cols.push({
+          x: s.point.x,
+          y: s.point.y,
+          z: s.point.z,
+          tx: s.tangent.x,
+          tz: s.tangent.z,
+          dist: s.distance,
+        });
+      }
+      if (samples.length > 0) {
+        const s = samples[0];
+        cols.push({
+          x: s.point.x,
+          y: s.point.y,
+          z: s.point.z,
+          tx: s.tangent.x,
+          tz: s.tangent.z,
+          dist: spline.length,
+        });
+      }
+    } else {
+      // Exact arc-length trim: boundary columns at trim.start / trim.end with
+      // the interior samples between them. No sample filtering gaps.
+      const a = trim.start;
+      const b = spline.length - trim.end;
+      if (!(b > a + 1e-4)) return out;
+      const pushAt = (arc: number): void => {
+        const p = this.poseAtArc(spline, arc);
+        cols.push({ x: p.x, y: p.y, z: p.z, tx: p.tx, tz: p.tz, dist: arc });
+      };
+      pushAt(a);
+      for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        if (s.distance > a + 1e-3 && s.distance < b - 1e-3) {
+          cols.push({
+            x: s.point.x,
+            y: s.point.y,
+            z: s.point.z,
+            tx: s.tangent.x,
+            tz: s.tangent.z,
+            dist: s.distance,
+          });
+        }
+      }
+      pushAt(b);
+    }
+
+    for (let ci = 0; ci < cols.length; ci++) {
+      const col = cols[ci];
+      const hl = Math.hypot(col.tx, col.tz);
+      const rx = hl > 1e-5 ? col.tz / hl : 1;
+      const rz = hl > 1e-5 ? -col.tx / hl : 0;
+      const baseY = col.y;
+      let yL = baseY;
+      let yR = baseY;
+      let yOL = baseY;
+      let yOR = baseY;
 
       if (!spline.closed) {
-        const dStart = sample.distance;
-        const dEnd = spline.length - sample.distance;
+        const dStart = col.dist;
+        const dEnd = spline.length - col.dist;
         const startW =
           trim.startLoop !== null
             ? 1 -
@@ -1982,7 +2770,7 @@ export class Roads implements RoadBlendQuery {
           // shoulders sit at different elevations; using one centerline height
           // for the connector buries the uphill shoulder under the verge.
           const edgeY = (ox: number, oz: number, asphaltColumn: boolean): number => {
-            let y = sample.point.y;
+            let y = baseY;
             const loopTarget = (loop: RoadSpline): number => {
               if (asphaltColumn) {
                 // Use the loop's drawn surface so cross-slope and junction
@@ -2002,18 +2790,10 @@ export class Roads implements RoadBlendQuery {
             }
             return y;
           };
-          yL = edgeY(sample.point.x - rx * hw, sample.point.z - rz * hw, true);
-          yR = edgeY(sample.point.x + rx * hw, sample.point.z + rz * hw, true);
-          yOL = edgeY(
-            sample.point.x - rx * outerOff,
-            sample.point.z - rz * outerOff,
-            false,
-          );
-          yOR = edgeY(
-            sample.point.x + rx * outerOff,
-            sample.point.z + rz * outerOff,
-            false,
-          );
+          yL = edgeY(col.x - rx * hw, col.z - rz * hw, true);
+          yR = edgeY(col.x + rx * hw, col.z + rz * hw, true);
+          yOL = edgeY(col.x - rx * outerOff, col.z - rz * outerOff, false);
+          yOR = edgeY(col.x + rx * outerOff, col.z + rz * outerOff, false);
         }
 
         // Wherever the connector actually overlaps loop pavement, clamp the
@@ -2028,64 +2808,47 @@ export class Roads implements RoadBlendQuery {
         if (trim.startLoop !== null) {
           yL = clampAsphalt(
             trim.startLoop,
-            sample.point.x - rx * hw,
-            sample.point.z - rz * hw,
+            col.x - rx * hw,
+            col.z - rz * hw,
             yL,
           );
           yR = clampAsphalt(
             trim.startLoop,
-            sample.point.x + rx * hw,
-            sample.point.z + rz * hw,
+            col.x + rx * hw,
+            col.z + rz * hw,
             yR,
           );
         }
         if (trim.endLoop !== null) {
           yL = clampAsphalt(
             trim.endLoop,
-            sample.point.x - rx * hw,
-            sample.point.z - rz * hw,
+            col.x - rx * hw,
+            col.z - rz * hw,
             yL,
           );
           yR = clampAsphalt(
             trim.endLoop,
-            sample.point.x + rx * hw,
-            sample.point.z + rz * hw,
+            col.x + rx * hw,
+            col.z + rz * hw,
             yR,
           );
         }
       }
 
-      if (!spline.closed && yL !== yR) {
-        // The ribbon is a flat quad between its two edge vertices, so the
-        // drive query must use their average where a junction clamp pulls one
-        // edge down.
-        sample.point.y = (yL + yR) * 0.5;
-      }
-
+      // Never mutate the spline sample: the ribbon column carries its own
+      // true left/right edge heights and the resolver reads the triangles.
       out.push({
-        x: sample.point.x,
-        y: sample.point.y,
-        z: sample.point.z,
+        x: col.x,
+        y: (yL + yR) * 0.5,
+        z: col.z,
         rx,
         rz,
-        dist,
+        dist: col.dist,
         yL,
         yR,
         yOL,
         yOR,
       });
-    };
-
-    if (spline.closed) {
-      for (let i = 0; i < samples.length; i++) add(samples[i], samples[i].distance);
-      if (samples.length > 0) add(samples[0], spline.length);
-    } else {
-      const minDist = trim.start;
-      const maxDist = spline.length - trim.end;
-      for (let i = 0; i < samples.length; i++) {
-        const d = samples[i].distance;
-        if (d >= minDist - 0.01 && d <= maxDist + 0.01) add(samples[i], d);
-      }
     }
     return out;
   }
@@ -2153,14 +2916,19 @@ export class Roads implements RoadBlendQuery {
    * coarse 10.4 m triangles. U is scaled by physical width so gravel texels
    * stay square at any road width.
    */
-  private buildShoulderMesh(spline: RoadSpline, pts: RibbonPoint[]): void {
+  private buildShoulderMesh(
+    spline: RoadSpline,
+    pts: RibbonPoint[],
+    profile: RoadProfile,
+  ): void {
     const n = pts.length;
     const hw = spline.width * 0.5;
+    const shoulderW = shoulderWidthOf(profile);
     const innerOff = hw - 0.04;
-    const outerOff = hw + SHOULDER_WIDTH;
+    const outerOff = hw + shoulderW;
     const innerLift = spline.closed ? SHOULDER_INNER_LIFT : CONNECTOR_SHOULDER_INNER_LIFT;
     const outerLift = spline.closed ? SHOULDER_OUTER_LIFT : CONNECTOR_SHOULDER_OUTER_LIFT;
-    const uOuter = SHOULDER_WIDTH / GRAVEL_TILE_LENGTH;
+    const uOuter = shoulderW / GRAVEL_TILE_LENGTH;
     const uSkirt = uOuter + 0.12;
     const positions: number[] = [];
     const uvs: number[] = [];
@@ -2219,18 +2987,64 @@ export class Roads implements RoadBlendQuery {
     this.group.add(mesh);
   }
 
+  /** Transverse end caps sealing any open connector ribbon at its trims. */
+  private buildEndCaps(spline: RoadSpline, pts: RibbonPoint[]): void {
+    if (spline.closed || pts.length < 2) return;
+    const hw = spline.width * 0.5;
+    const lift = CONNECTOR_ASPHALT_LIFT;
+    const drop = 0.5;
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const capAt = (p: RibbonPoint, flip: boolean): void => {
+      const base = positions.length / 3;
+      const lx = p.x - p.rx * hw;
+      const lz = p.z - p.rz * hw;
+      const rx = p.x + p.rx * hw;
+      const rz = p.z + p.rz * hw;
+      const yLt = p.yL + lift;
+      const yRt = p.yR + lift;
+      positions.push(
+        lx, yLt, lz,
+        rx, yRt, rz,
+        lx, yLt - drop, lz,
+        rx, yRt - drop, rz,
+      );
+      if (flip) indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      else indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    };
+    capAt(pts[0], true);
+    capAt(pts[pts.length - 1], false);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.shoulderMat);
+    mesh.name = `road-endcaps-${spline.id}`;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.group.add(mesh);
+  }
+
   /**
-   * Raised concrete curb along both town edges. The curb drops to a flush
-   * apron across connector mouths (smoothstep around each junction), so
-   * driveways and junctions stay open without open-ended curb geometry.
+   * Raised concrete curb along both edges of curbed profiles (town). The curb
+   * drops flush across topology mouth intervals, so junctions stay open.
    */
-  private buildCurbMesh(spline: RoadSpline, pts: RibbonPoint[]): void {
+  private buildCurbMesh(
+    spline: RoadSpline,
+    pts: RibbonPoint[],
+    profile: RoadProfile,
+  ): void {
     const n = pts.length;
     const hw = spline.width * 0.5;
+    const curbW = profile.curb?.width ?? CURB_WIDTH;
+    const curbH = profile.curb?.height ?? CURB_HEIGHT;
     const innerOff = hw + CURB_INSET;
-    const outerOff = innerOff + CURB_WIDTH;
+    const outerOff = innerOff + curbW;
     const baseLift = SHOULDER_OUTER_LIFT + 0.01;
-    const gaps = this.curbGapDistances(spline);
+    const openings = this.openingsBySpline.get(spline) ?? EMPTY_OPENINGS;
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
@@ -2240,15 +3054,15 @@ export class Roads implements RoadBlendQuery {
       const base = positions.length / 3;
       for (let i = 0; i < n; i++) {
         const p = pts[i];
-        let gap = Number.POSITIVE_INFINITY;
-        for (let g = 0; g < gaps.length; g++) {
-          gap = Math.min(gap, wrapDistance(p.dist, gaps[g], spline.length));
+        let inside = Number.NEGATIVE_INFINITY;
+        for (let g = 0; g < openings.length; g++) {
+          const m = openingInsideMargin(p.dist, openings[g], spline.length);
+          if (m > inside) inside = m;
         }
         const heightFactor =
-          gaps.length === 0
-            ? 1
-            : smoothstep(CURB_GAP_RADIUS, CURB_GAP_RADIUS + CURB_GAP_FADE, gap);
-        const top = baseLift + CURB_HEIGHT * heightFactor;
+          openings.length === 0 ? 1 : smoothstep(0, CURB_GAP_FADE, -inside);
+        const edgeBase = (dir < 0 ? p.yL : p.yR) + baseLift;
+        const top = edgeBase + curbH * heightFactor;
         const v = p.dist / CONCRETE_TILE_LENGTH;
         const xi = p.x + p.rx * dir * innerOff;
         const zi = p.z + p.rz * dir * innerOff;
@@ -2256,16 +3070,16 @@ export class Roads implements RoadBlendQuery {
         const zo = p.z + p.rz * dir * outerOff;
         positions.push(
           xi,
-          p.y + baseLift - 0.02,
+          edgeBase - 0.02,
           zi,
           xi,
-          p.y + top,
+          top,
           zi,
           xo,
-          p.y + top,
+          top,
           zo,
           xo,
-          p.y + baseLift - 0.03,
+          edgeBase - 0.03,
           zo,
         );
         uvs.push(0, v, 0.12, v, 0.88, v, 1, v);
@@ -2292,7 +3106,7 @@ export class Roads implements RoadBlendQuery {
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, this.curbMat);
-    mesh.name = 'road-curbs-town';
+    mesh.name = `road-curbs-${spline.id}`;
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.matrixAutoUpdate = false;
@@ -2300,41 +3114,135 @@ export class Roads implements RoadBlendQuery {
     this.group.add(mesh);
   }
 
-  /** Arc distances on `town` where connectors meet it (curb drop zones). */
-  private curbGapDistances(town: RoadSpline): number[] {
-    const gaps: number[] = [];
-    for (let i = 0; i < this.splines.length; i++) {
-      const connector = this.splines[i];
-      if (connector.closed || connector === town) continue;
-      const trim = this.trims[i];
-      const samples = connector.samples;
-      if (samples.length === 0) continue;
-      if (trim.startLoop === town) {
-        const p = samples[0].point;
-        gaps.push(this.nearestArcOnSpline(town, p.x, p.z));
-      }
-      if (trim.endLoop === town) {
-        const p = samples[samples.length - 1].point;
-        gaps.push(this.nearestArcOnSpline(town, p.x, p.z));
-      }
-    }
-    return gaps;
-  }
+  // ----------------------------------------------------- median barrier runs
 
-  private nearestArcOnSpline(spline: RoadSpline, x: number, z: number): number {
-    const samples = spline.samples;
-    let best = Number.POSITIVE_INFINITY;
-    let arc = 0;
-    for (let i = 0; i < samples.length; i++) {
-      const p = samples[i].point;
-      const dx = p.x - x;
-      const dz = p.z - z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < best) {
-        best = d2;
-        arc = samples[i].distance;
+  /**
+   * Build raised median barrier runs + visual geometry for profiles with a
+   * median barrier (highway). Runs break at every topology mouth so junction
+   * connectors remain passable; props mirrors `medianRuns` into colliders.
+   */
+  private buildMedianBarriers(): void {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let s = 0; s < this.splines.length; s++) {
+      const spline = this.splines[s];
+      const profile = this.profiles[s];
+      const median = profile.median;
+      if (!median || median.kind !== 'barrier') continue;
+      const cols = this.ribbons[s];
+      if (!cols || cols.length < 2) continue;
+      const length = spline.length;
+      const openings = this.openingsBySpline.get(spline) ?? EMPTY_OPENINGS;
+      const inOpen = (arc: number): boolean => {
+        for (let g = 0; g < openings.length; g++) {
+          if (openingInsideMargin(arc, openings[g], length) > -0.4) return true;
+        }
+        return false;
+      };
+      const colsN = spline.closed ? cols.length - 1 : cols.length;
+      if (colsN < 2) continue;
+      let startIdx = 0;
+      if (spline.closed) {
+        startIdx = -1;
+        for (let i = 0; i < colsN; i++) {
+          if (!inOpen(cols[i].dist)) {
+            startIdx = i;
+            break;
+          }
+        }
+        if (startIdx < 0) continue;
       }
+      const halfW = median.width * 0.5;
+      const height = median.height;
+      const thickness = median.width;
+      let current: MedianBarrierRun['points'] = [];
+      let lastArc = 0;
+      const flush = (): void => {
+        if (current.length >= 2) {
+          this.medianRuns.push({
+            spline,
+            profile,
+            points: current,
+            halfWidth: halfW,
+            height,
+            thickness,
+          });
+        }
+        current = [];
+      };
+      for (let k = 0; k < colsN; k++) {
+        const i = spline.closed ? (startIdx + k) % colsN : k;
+        const p = cols[i];
+        const arc = p.dist;
+        if (inOpen(arc)) {
+          flush();
+          continue;
+        }
+        if (current.length > 0) {
+          const gap = spline.closed
+            ? wrapDistance(arc, lastArc, length)
+            : arc - lastArc;
+          if (gap > ROAD_STEP * 1.75) flush();
+        }
+        current.push({
+          x: p.x,
+          y: p.y + ASPHALT_LIFT,
+          z: p.z,
+          rx: p.rx,
+          rz: p.rz,
+        });
+        lastArc = arc;
+      }
+      flush();
     }
-    return arc;
+
+    if (this.medianRuns.length === 0) return;
+    // Extrude each run into a tapered concrete barrier (jersey profile).
+    for (const run of this.medianRuns) {
+      const base = positions.length / 3;
+      const pts = run.points;
+      const hw = run.halfWidth;
+      const topHW = hw * MEDIAN_TOP_TAPER;
+      const yBaseOff = MEDIAN_BASE_LIFT;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const bx = p.rx;
+        const bz = p.rz;
+        const yb = p.y + yBaseOff;
+        const yt = p.y + run.height;
+        // 4 verts: base-left, top-left, top-right, base-right.
+        positions.push(
+          p.x - bx * hw, yb, p.z - bz * hw,
+          p.x - bx * topHW, yt, p.z - bz * topHW,
+          p.x + bx * topHW, yt, p.z + bz * topHW,
+          p.x + bx * hw, yb, p.z + bz * hw,
+        );
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = base + i * 4;
+        const b = a + 4;
+        // Left face, top face, right face (outward winding for both sides).
+        indices.push(a, b, a + 1, a + 1, b, b + 1);
+        indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+        indices.push(a + 2, b + 2, a + 3, a + 3, b + 2, b + 3);
+      }
+      // End caps.
+      const first = base;
+      const last = base + (pts.length - 1) * 4;
+      indices.push(first, first + 1, first + 3, first + 1, first + 2, first + 3);
+      indices.push(last, last + 3, last + 1, last + 1, last + 3, last + 2);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.medianMat);
+    mesh.name = 'road-median-barriers';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.group.add(mesh);
   }
 }

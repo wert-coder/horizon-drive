@@ -86,7 +86,6 @@ const RIM_LIFT = 24;
 /** Surface classification thresholds. */
 const SAND_HEIGHT = -9.5;
 const DIRT_SLOPE = 0.34; // |grad h| ≈ tan(19°)
-const DIRT_SHOULDER = 3.4; // dirt band just outside the asphalt
 
 /** Normal sampling distance (meters). */
 const NORMAL_EPS = 1.5;
@@ -708,8 +707,21 @@ export class Terrain implements WorldSampler {
     if (roads !== null) {
       const near = roads.roadHeightNear(x, z, this.roadNear);
       if (near !== null) {
-        if (near.distance <= near.halfWidth) return 'asphalt';
-        if (near.distance <= near.halfWidth + DIRT_SHOULDER) return 'dirt';
+        // Profile + multi-spline resolver classification: asphalt on drawn
+        // pavement/aprons, dirt across the profile's gravel shoulder, grass
+        // on the graded verge (which then falls through to slope/sand tests).
+        if (near.surface === 'asphalt') return 'asphalt';
+        if (near.surface === 'dirt') return 'dirt';
+        if (near.surface === 'grass') {
+          const h = this.heightAt(x, z);
+          const e = 1.5;
+          const dx = this.heightAt(x + e, z) - this.heightAt(x - e, z);
+          const dz = this.heightAt(x, z + e) - this.heightAt(x, z - e);
+          const slope = Math.hypot(dx, dz) / (2 * e);
+          if (slope > DIRT_SLOPE) return 'dirt';
+          if (h < SAND_HEIGHT) return 'sand';
+          return 'grass';
+        }
       }
     }
     const h = this.heightAt(x, z);

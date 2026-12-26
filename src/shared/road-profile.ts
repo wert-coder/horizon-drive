@@ -4,6 +4,8 @@
  * rules. Pure data and math only (no three.js / DOM).
  */
 
+import type { RoadSpline } from '../core/types';
+
 export type RoadKind = 'highway' | 'mountain' | 'town' | 'valley' | 'connector' | 'circuit';
 
 export type CenterPaint = 'dashed-white' | 'double-yellow' | 'median' | 'none';
@@ -86,7 +88,9 @@ function buildTwoLane(kind: RoadKind, width: number, edgeMargin: number): RoadPr
     laneCentersByDir: [usable * 0.25],
     dividers: [0],
     paint: {
-      center: kind === 'mountain' ? 'double-yellow' : 'dashed-white',
+      // Every two-lane road uses the classic double-yellow centre line; the
+      // highway carries a median barrier instead (see buildHighway).
+      center: 'double-yellow',
       laneDivider: 'dashed-white',
     },
     shoulderWidth: 2.4,
@@ -273,4 +277,114 @@ export function barrierOffset(profile: RoadProfile): number | null {
 export function barrierFaceOffset(profile: RoadProfile): number | null {
   if (!profile.barrier) return null;
   return barrierOffset(profile)! - profile.barrier.thickness * 0.5;
+}
+
+/** Total paved+shoulder half-width of a profile (m). */
+export function shoulderEdgeOffset(profile: RoadProfile): number {
+  return profile.width * 0.5 + profile.shoulderWidth;
+}
+
+/** Half-width of the raised centre median barrier, or 0 when absent. */
+export function medianHalfWidth(profile: RoadProfile): number {
+  if (!profile.median || profile.median.kind !== 'barrier') return 0;
+  return profile.median.width * 0.5;
+}
+
+// ------------------------------------------------------- junction topology
+
+export interface JunctionLaneLink {
+  /** Lane index in the connector's lane-centre table (0 = leftmost). */
+  fromLane: number;
+  /** Lane index in the host's lane-centre table. */
+  toLane: number;
+  /** Arc length along the connector where the lanes merge (m). */
+  mergeArc: number;
+}
+
+/**
+ * One connector/host join. Both ends of every connector produce a record.
+ * `mouthArcStart..mouthArcEnd` is the host arc interval where the connector
+ * opens through the host's edge furniture (guardrails, curbs, median barrier,
+ * prop exclusion, minimap junction mask).
+ */
+export interface JunctionTopology {
+  id: string;
+  connector: RoadSpline;
+  host: RoadSpline;
+  /** Arc length on the host spline nearest the connector end (m). */
+  hostArc: number;
+  /** Which end of the connector this record describes. */
+  connectorEnd: 'start' | 'end';
+  /** Half span of the junction mouth measured along the host (m). */
+  mouthHalfWidth: number;
+  /** Host arc interval of the mouth (normalised to [0, host.length)). */
+  mouthArcStart: number;
+  mouthArcEnd: number;
+  /** Connector trim lengths at its start / end (m, from each endpoint). */
+  trimStart: number;
+  trimEnd: number;
+  /** Which pavement wins where the two ribbons overlap. */
+  priority: 'host' | 'connector';
+  laneLinks?: JunctionLaneLink[];
+}
+
+/** Opening interval along a host spline where a connector meets it. */
+export interface JunctionOpening {
+  junctionId: string;
+  connectorId: string;
+  connectorEnd: 'start' | 'end';
+  /** Arc distance on the host from the junction centre (m). */
+  hostArc: number;
+  /** Half span of the opening along the host (m). */
+  halfSpan: number;
+  /** Normalised start/end arcs; start > end means the interval wraps. */
+  start: number;
+  end: number;
+}
+
+/** Wrap an arc distance into [0, length). */
+export function wrapArc(arc: number, length: number): number {
+  if (!(length > 0)) return 0;
+  const r = arc % length;
+  return r < 0 ? r + length : r;
+}
+
+/**
+ * Signed distance from `arc` to the nearest point of a wrapped interval,
+ * clamped: negative inside the interval by that depth, positive outside.
+ */
+export function openingInsideMargin(
+  arc: number,
+  opening: JunctionOpening,
+  length: number,
+): number {
+  // Positive inside, negative outside.
+  const a = wrapArc(arc, length);
+  const s = opening.start;
+  const e = opening.end;
+  if (s <= e) {
+    if (a >= s && a <= e) return Math.min(a - s, e - a);
+    // Outside on the circle: nearest gap is either straight to the interval
+    // or the long way around through the seam.
+    const gap =
+      a < s ? Math.min(s - a, a + length - e) : Math.min(a - e, length - a + s);
+    return -gap;
+  }
+  // Wrapped interval [s, length) U [0, e].
+  if (a >= s) return Math.min(a - s, length - a + e);
+  if (a <= e) return Math.min(length - s + a, e - a);
+  const d1 = s - a;
+  const d2 = a - e;
+  return -Math.min(d1, d2);
+}
+
+/** True when `arc` lies inside the wrapped opening interval. */
+export function arcInOpening(
+  arc: number,
+  opening: Pick<JunctionOpening, 'start' | 'end'>,
+  length: number,
+): boolean {
+  const a = wrapArc(arc, length);
+  if (opening.start <= opening.end) return a >= opening.start && a <= opening.end;
+  return a >= opening.start || a <= opening.end;
 }

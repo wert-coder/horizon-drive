@@ -72,7 +72,8 @@ export type ColliderTag =
   | 'animal'
   | 'boundary'
   | 'curb'
-  | 'pier';
+  | 'pier'
+  | 'median';
 
 export interface Collider {
   x: number;
