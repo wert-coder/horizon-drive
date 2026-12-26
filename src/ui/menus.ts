@@ -720,6 +720,12 @@ export class Menus {
     this.driverShakeInput = this.must<HTMLInputElement>('#hd-driver-shake');
     this.driverShakeValue = this.must<HTMLElement>('.hd-driver-shake-value');
     this.settingsBody = this.must<HTMLElement>('.hd-settings-body');
+    this.settingsBody.addEventListener('scroll', () => this.syncSettingsScroll(), {
+      passive: true,
+    });
+    window.addEventListener('resize', () => {
+      if (this.current === 'settings') this.syncSettingsScroll();
+    });
     this.garageCards = this.must<HTMLElement>('.hd-garage-cards');
     this.garageSwatches = this.must<HTMLElement>('.hd-garage-swatches');
     this.garageStats = this.must<HTMLElement>('[data-garage="stats"]');
@@ -1122,6 +1128,19 @@ export class Menus {
     this.renderAll();
     this.settingsBody.scrollTop = 0;
     this.showView('settings');
+    this.syncSettingsScroll();
+    requestAnimationFrame(() => {
+      if (this.current === 'settings') this.syncSettingsScroll();
+    });
+  }
+
+  /** Fade the settings list's bottom edge only while more rows sit below. */
+  private syncSettingsScroll(): void {
+    const body = this.settingsBody;
+    const scrollable = body.scrollHeight > body.clientHeight + 2;
+    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+    body.classList.toggle('hd-scrollable', scrollable);
+    body.classList.toggle('hd-scroll-end', !scrollable || atEnd);
   }
 
   private backFromSettings(): void {

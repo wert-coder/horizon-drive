@@ -652,6 +652,7 @@
   font-weight: 700;
   letter-spacing: 0.24em;
   color: rgba(245, 247, 252, 0.42);
+  white-space: nowrap;
 }
 
 .hd-damage-value {
@@ -732,6 +733,7 @@
   font-weight: 700;
   letter-spacing: 0.24em;
   color: rgba(245, 247, 252, 0.42);
+  white-space: nowrap;
 }
 
 .hd-health-value {
@@ -741,6 +743,7 @@
   letter-spacing: 0.06em;
   color: rgba(245, 247, 252, 0.82);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .hd-health-track {
@@ -2139,6 +2142,13 @@
   scrollbar-color: rgba(245, 247, 252, 0.18) transparent;
 }
 
+/* When more rows sit below the fold, fade the bottom edge so the clipped
+   row reads as "scroll for more" rather than as a layout bug. */
+.hd-settings-body.hd-scrollable:not(.hd-scroll-end) {
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 30px), rgba(0, 0, 0, 0.15) 100%);
+  mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 30px), rgba(0, 0, 0, 0.15) 100%);
+}
+
 .hd-settings-body::-webkit-scrollbar {
   width: 8px;
 }
@@ -2924,12 +2934,22 @@
     margin-top: 12px;
   }
 
+  /* Tighten rows enough that every settings section fits at 1280x720
+     without scrolling; shorter windows keep scrolling with the fade cue. */
   .hd-setting {
-    padding: 10px 0;
+    padding: 7px 0;
   }
 
   .hd-setting-group {
-    padding-top: 12px;
+    padding: 10px 0 2px;
+  }
+
+  .hd-setting-info {
+    gap: 2px;
+  }
+
+  .hd-group-head {
+    margin-bottom: 0;
   }
 }
 
@@ -3047,6 +3067,89 @@
 
   .hd-title-footer {
     font-size: 6px;
+  }
+
+  /* Pause menu: keep every action above the fold on short landscape phones
+     instead of hiding the last items below an invisible scroll. */
+  .hd-pause {
+    padding:
+      max(8px, env(safe-area-inset-top, 0px))
+      max(10px, env(safe-area-inset-right, 0px))
+      max(8px, env(safe-area-inset-bottom, 0px))
+      max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .hd-pause-wrap {
+    width: 96vw;
+    max-height: 96vh;
+  }
+
+  .hd-pause-card {
+    grid-template-columns: minmax(0, 1fr) minmax(250px, 312px);
+    gap: 18px;
+    padding: 14px 16px 12px;
+    border-radius: 16px;
+    max-height: 96vh;
+  }
+
+  .hd-pause-glyph,
+  .hd-pause-card .hd-kicker,
+  .hd-pause-foot {
+    display: none;
+  }
+
+  .hd-pause-title {
+    margin-bottom: 4px;
+    font-size: 34px;
+  }
+
+  .hd-pause-sub {
+    font-size: 10px;
+    line-height: 1.4;
+  }
+
+  .hd-cheats {
+    margin-top: 10px;
+    padding-top: 8px;
+  }
+
+  .hd-cheats-title {
+    display: none;
+  }
+
+  .hd-cheats-grid {
+    margin-top: 2px;
+    gap: 5px 10px;
+  }
+
+  .hd-cheats-grid > span {
+    font-size: 7.5px;
+  }
+
+  .hd-pause-side .hd-actions {
+    gap: 5px;
+  }
+
+  .hd-pause-side .hd-btn {
+    min-height: 0;
+    gap: 9px;
+    padding: 6px 10px 6px 11px;
+    border-radius: 8px;
+  }
+
+  .hd-pause-side .hd-btn-label {
+    font-size: 10px;
+    letter-spacing: 0.15em;
+  }
+
+  .hd-pause-side .hd-btn-sub {
+    font-size: 6px;
+    letter-spacing: 0.1em;
+  }
+
+  .hd-pause-side .hd-btn-go {
+    width: 22px;
+    height: 22px;
   }
 }
 
@@ -3418,13 +3521,30 @@ body.hd-touch-live .hd-damage {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 118px;
-  padding: 5px 8px 6px;
+  width: 134px;
+  padding: 6px 8px 7px;
   gap: 3px;
 }
 
-body.hd-touch-live .hd-damage-top {
-  font-size: 7px;
+body.hd-touch-live .hd-damage-top,
+body.hd-touch-live .hd-health-top {
+  gap: 5px;
+}
+
+body.hd-touch-live .hd-health-top {
+  margin-top: 6px;
+}
+
+body.hd-touch-live .hd-damage-label,
+body.hd-touch-live .hd-health-label {
+  font-size: 6.5px;
+  letter-spacing: 0.15em;
+}
+
+body.hd-touch-live .hd-damage-value,
+body.hd-touch-live .hd-health-value {
+  font-size: 8px;
+  letter-spacing: 0.02em;
 }
 
 body.hd-touch-live .hd-toasts {
