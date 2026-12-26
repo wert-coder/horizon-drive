@@ -467,6 +467,7 @@ function startSprint(): void {
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
   car.restoreForNewRun(pose.position, pose.yaw);
+  stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
   sessionTime = 0;
   gameOverSummary = null;
   chase.snap();
@@ -510,10 +511,17 @@ function continueGame(): void {
   beginDrive();
 }
 
+/** Which run context the player is currently in (survives Game Over). */
+function activeRunMode(): 'free' | 'endless' | 'sprint' {
+  if (sprint.isActive()) return 'sprint';
+  if (endless.active) return 'endless';
+  return 'free';
+}
+
 function pauseGame(): void {
   if (mode !== 'playing') return;
   mode = 'paused';
-  menus.showPause(endless.active);
+  menus.showPause(activeRunMode());
   audio.setPaused(true);
   saveGame(true);
 }
@@ -525,13 +533,18 @@ function resumeGame(): void {
   audio.setPaused(false);
 }
 
+/** Restart (or respawn) the active mode instead of dropping to free roam. */
 function restartGame(): void {
-  startNew();
+  const runMode = activeRunMode();
+  if (runMode === 'sprint') startSprint();
+  else if (runMode === 'endless') startEndless();
+  else startNew();
 }
 
 /** Enter the single-player Game Over state. Never saves the wrecked car. */
 function triggerGameOver(cause: string): void {
   if (mode === 'gameover' || mode === 'title') return;
+  const runMode = activeRunMode();
   mode = 'gameover';
   const spec = car.getVehicleSpec();
   gameOverSummary = {
@@ -541,6 +554,7 @@ function triggerGameOver(cause: string): void {
     driftScore: stats.driftScore,
     cause,
     playTime: sessionTime,
+    runMode,
   };
   touch.setActive(false);
   audio.setHorn(false);
@@ -631,6 +645,10 @@ input.onReset = () => {
   // R only repositions: it never repairs HP and never escapes a wreck.
   if (car.isWrecked()) {
     hud.toast('WRECKED');
+    return;
+  }
+  if (sprint.isActive()) {
+    startSprint();
     return;
   }
   if (endless.active) {
@@ -1241,7 +1259,7 @@ function createRoadsDebug(roads: Roads): RoadsDebugHook {
 window.__HD__ = {
   snapshot: () => {
     const sessionFlags: SessionFlags = {
-      mode: endless.active ? 'endless' : sprint.isActive() ? 'sprint' : 'free',
+      mode: activeRunMode(),
       worldKind: endless.active ? 'endless' : 'static',
       paused: mode === 'paused',
       wrecked: car.isWrecked(),
@@ -1250,6 +1268,7 @@ window.__HD__ = {
     };
     return {
     mode,
+    playMode: activeRunMode(),
     world: endless.active ? 'endless' : 'static',
     fps: Math.round(fps),
     vehicleId: car.getVehicleId(),

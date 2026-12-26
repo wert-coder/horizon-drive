@@ -440,6 +440,8 @@ export interface GameOverSummary {
   cause: string;
   /** Total play time in seconds when available. */
   playTime?: number;
+  /** Run context the wreck happened in, so Restart resumes the same mode. */
+  runMode?: PlayMode;
 }
 
 /** Windowing/game-over snapshot flags exposed by QA hooks. */

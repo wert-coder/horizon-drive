@@ -3,6 +3,7 @@ import type {
   GameOverSummary,
   GameSettings,
   MenuCallbacks,
+  PlayMode,
 } from '../core/types';
 import {
   VEHICLES,
@@ -34,6 +35,12 @@ type MenuView = 'title' | 'pause' | 'settings' | 'garage' | 'gameover';
 type RootView = 'title' | 'pause';
 
 const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage', 'gameover'];
+
+const RUN_MODE_LABELS: Readonly<Record<'free' | 'endless' | 'sprint', string>> = {
+  free: 'FREE ROAM',
+  endless: 'ENDLESS HIGHWAY',
+  sprint: 'HORIZON SPRINT',
+};
 
 const GAMEOVER_CAUSES: Readonly<Record<string, string>> = {
   traffic: 'COLLISION WITH TRAFFIC',
@@ -253,7 +260,7 @@ const MENU_HTML = `
               <button type="button" class="hd-btn" data-action="restart">
                 <span class="hd-btn-body">
                   <span class="hd-btn-label">RESTART DRIVE</span>
-                  <span class="hd-btn-sub">RESET TO THE COAST ROAD</span>
+                  <span class="hd-btn-sub" data-pause="restart-sub">RESET TO THE COAST ROAD</span>
                 </span>
                 <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
               </button>
@@ -523,6 +530,7 @@ const MENU_HTML = `
           <div class="hd-gameover-vehicle">
             <span class="hd-gameover-vehicle-label">VEHICLE</span>
             <span class="hd-gameover-vehicle-name" data-go="vehicle">HORIZON GT</span>
+            <span class="hd-gameover-mode" data-go="run-mode">FREE ROAM</span>
           </div>
           <div class="hd-gameover-stats">
             <div class="hd-gameover-stat">
@@ -546,7 +554,7 @@ const MENU_HTML = `
             <button type="button" class="hd-btn hd-btn-primary" data-action="gameover-restart">
               <span class="hd-btn-body">
                 <span class="hd-btn-label">RESTART</span>
-                <span class="hd-btn-sub">FRESH CAR &middot; FULL INTEGRITY</span>
+                <span class="hd-btn-sub" data-go="restart-sub">FRESH CAR &middot; FULL INTEGRITY</span>
               </span>
               <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
             </button>
@@ -608,6 +616,10 @@ export class Menus {
   private readonly continueBtn: HTMLButtonElement;
   private readonly newBtn: HTMLButtonElement;
   private readonly pauseEndlessBtn: HTMLButtonElement;
+  private readonly pauseSprintBtn: HTMLButtonElement;
+  private readonly pauseRestartSub: HTMLElement;
+  private readonly goRestartSub: HTMLElement;
+  private readonly goRunModeEl: HTMLElement;
   private readonly qualityButtons: HTMLButtonElement[];
   private readonly qualitySelect: HTMLSelectElement;
   private readonly volumeInput: HTMLInputElement;
@@ -680,6 +692,12 @@ export class Menus {
     this.pauseEndlessBtn = this.must<HTMLButtonElement>(
       '.hd-pause [data-action="endless"]',
     );
+    this.pauseSprintBtn = this.must<HTMLButtonElement>(
+      '.hd-pause [data-action="sprint"]',
+    );
+    this.pauseRestartSub = this.must<HTMLElement>('[data-pause="restart-sub"]');
+    this.goRestartSub = this.must<HTMLElement>('[data-go="restart-sub"]');
+    this.goRunModeEl = this.must<HTMLElement>('[data-go="run-mode"]');
     this.qualityButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-quality]'),
     );
@@ -1003,15 +1021,35 @@ export class Menus {
       ? Math.max(0, Math.round(summary.driftScore))
       : 0;
     this.goDriftEl.textContent = drift.toLocaleString('en-US');
+    const runMode: 'free' | 'endless' | 'sprint' =
+      summary.runMode === 'endless' || summary.runMode === 'sprint'
+        ? summary.runMode
+        : 'free';
+    this.goRunModeEl.textContent = RUN_MODE_LABELS[runMode];
+    this.goRestartSub.innerHTML =
+      runMode === 'endless'
+        ? 'RESTART ENDLESS HIGHWAY &middot; FULL INTEGRITY'
+        : runMode === 'sprint'
+          ? 'RESTART HORIZON SPRINT &middot; FRESH CAR'
+          : 'FRESH CAR &middot; FULL INTEGRITY';
     this.showView('gameover');
   }
 
-  showPause(endlessActive = false): void {
+  showPause(runMode: PlayMode = 'free'): void {
     this.syncSettings();
     this.renderAll();
-    // Already on the endless highway: R resets, so a second entry is noise.
+    const endlessActive = runMode === 'endless';
+    const sprintActive = runMode === 'sprint';
+    // Already in a mode that has its own restart: hide duplicate entries.
     this.pauseEndlessBtn.hidden = endlessActive;
     this.pauseEndlessBtn.disabled = endlessActive;
+    this.pauseSprintBtn.hidden = sprintActive;
+    this.pauseSprintBtn.disabled = sprintActive;
+    this.pauseRestartSub.innerHTML = endlessActive
+      ? 'RESTART ENDLESS HIGHWAY'
+      : sprintActive
+        ? 'RESTART HORIZON SPRINT'
+        : 'RESET TO THE COAST ROAD';
     this.showView('pause');
   }
 

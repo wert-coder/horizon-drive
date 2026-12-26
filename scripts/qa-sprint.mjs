@@ -280,6 +280,42 @@ if (s.sprint.status !== 'running' || s.sprint.gateIndex !== 0 || s.sprint.bestTi
 }
 console.log('retry via T ok, best kept', s.sprint.bestTime);
 
+// R (reset/respawn) restarts the sprint instead of dropping to free roam.
+await sleep(350);
+await page.keyboard.press('KeyR');
+await sleep(450);
+s = await state();
+console.log('reset via R', JSON.stringify({ playMode: s.playMode, status: s.sprint.status, gate: s.sprint.gateIndex }));
+if (
+  s.playMode !== 'sprint' ||
+  s.world !== 'static' ||
+  s.sprint.status !== 'running' ||
+  s.sprint.gateIndex !== 0 ||
+  s.sprint.bestTime === null ||
+  s.mode !== 'playing'
+) {
+  throw new Error(`R did not resume sprint: ${JSON.stringify(s.sprint)}`);
+}
+
+// Pause -> Restart also resumes the sprint with a fresh car.
+await page.keyboard.press('Escape');
+await sleep(450);
+const pauseRestartSub = await page.locator('[data-pause="restart-sub"]').first().textContent();
+await page.locator('button[data-action="restart"]:visible').first().click();
+await sleep(550);
+s = await state();
+if (
+  s.playMode !== 'sprint' ||
+  s.mode !== 'playing' ||
+  s.sprint.status !== 'running' ||
+  s.sprint.gateIndex !== 0 ||
+  s.hp !== s.maxHp ||
+  !(pauseRestartSub ?? '').includes('SPRINT')
+) {
+  throw new Error(`Pause Restart did not resume sprint: ${JSON.stringify({ playMode: s.playMode, sprint: s.sprint, hp: s.hp })}`);
+}
+console.log('pause restart resumes sprint ok');
+
 // Quit to title and reload; best time must persist.
 await page.keyboard.press('Escape');
 await sleep(500);

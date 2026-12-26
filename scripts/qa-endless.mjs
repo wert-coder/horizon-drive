@@ -445,11 +445,44 @@ check(
   JSON.stringify({ saved: sToSave.toFixed(1), resumed: resumed.endless.s.toFixed(1) }),
 );
 
-// Restart Drive leaves endless for the open static world and its traffic.
+// Pause -> Restart resumes the active mode: Endless Highway from s=0 with
+// full health instead of dropping back to free roam.
 await page.keyboard.press('Escape');
 await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 });
 await sleep(350);
 await click('restart');
+await page.waitForFunction(
+  () => {
+    const q = window.__HD__?.snapshot();
+    return q?.mode === 'playing' && q?.endless?.active && q.endless.s < 2;
+  },
+  null,
+  { timeout: 8000 },
+);
+await sleep(700);
+const resumedRestart = await snap();
+const restartLabel = await page.locator('[data-pause="restart-sub"]').first().textContent();
+check(
+  'Pause Restart resumes Endless Highway from a fresh run',
+  resumedRestart.mode === 'playing' &&
+    resumedRestart.world === 'endless' &&
+    resumedRestart.endless.active === true &&
+    resumedRestart.endless.s < 2 &&
+    resumedRestart.surface === 'asphalt' &&
+    resumedRestart.hp === resumedRestart.maxHp &&
+    resumedRestart.playMode === 'endless' &&
+    (restartLabel ?? '').includes('ENDLESS'),
+  JSON.stringify({ s: resumedRestart.endless.s, hp: resumedRestart.hp, label: restartLabel?.trim() }),
+);
+
+// Leaving Endless via the title's New Drive restores the populated static world.
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 });
+await sleep(350);
+await click('quit');
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 5000 });
+await sleep(450);
+await click('new');
 await page.waitForFunction(() => window.__HD__?.snapshot().world === 'static', null, { timeout: 8000 });
 await sleep(900);
 const back = await snap();
@@ -464,7 +497,7 @@ const backOk =
   back.traffic.overlaps === 0 &&
   back.sprint.gateCount === 10;
 check(
-  'Restart Drive returns to the populated static world',
+  'Title New Drive returns to the populated static world',
   backOk,
   JSON.stringify({
     world: back.world,
@@ -477,7 +510,7 @@ await page.keyboard.press('Escape');
 await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 });
 await sleep(350);
 await click('quit');
-await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 4000 });
+await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 5000 });
 await sleep(500);
 await click('endless');
 await page.waitForFunction(() => window.__HD__?.snapshot().world === 'endless', null, { timeout: 8000 });

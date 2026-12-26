@@ -108,6 +108,8 @@ const menuState = () =>
       time: text('[data-go="time"]'),
       drift: text('[data-go="drift"]'),
       gameoverVisible: !!goView && goView.classList.contains('hd-active') && goView.offsetParent !== null,
+      runMode: text('[data-go="run-mode"]'),
+      restartSub: text('[data-go="restart-sub"]'),
       restartBtn: document.querySelectorAll('.hd-gameover [data-action="gameover-restart"]').length,
       titleBtn: document.querySelectorAll('.hd-gameover [data-action="gameover-title"]').length,
     };
@@ -172,18 +174,18 @@ const tap = await frontAt(15 / 3.6);
 const mid = await frontAt(50 / 3.6);
 const hard = await frontAt(100 / 3.6);
 check(
-  '15 km/h tap bracket (3–5 HP)',
-  tap.hpLoss >= 3 && tap.hpLoss <= 5,
+  '15 km/h tap bracket (1.5–3 HP)',
+  tap.hpLoss >= 1.5 && tap.hpLoss <= 3,
   `${round2(tap.hpLoss)} HP`,
 );
 check(
-  '50 km/h barrier bracket (20–28 HP)',
-  mid.hpLoss >= 20 && mid.hpLoss <= 28,
+  '50 km/h barrier bracket (10–16 HP)',
+  mid.hpLoss >= 10 && mid.hpLoss <= 16,
   `${round2(mid.hpLoss)} HP`,
 );
 check(
-  '100 km/h barrier bracket (65–80 HP)',
-  hard.hpLoss >= 65 && hard.hpLoss <= 80,
+  '100 km/h barrier bracket (35–48 HP)',
+  hard.hpLoss >= 35 && hard.hpLoss <= 48,
   `${round2(hard.hpLoss)} HP`,
 );
 
@@ -689,10 +691,12 @@ await sleep(700);
 s = await snap();
 menu = await menuState();
 check(
-  'direct wreck (HP 0) opens Game Over with distance/top-speed/time, cause CHASSIS FAILURE',
+  'direct wreck in the resumed run opens Game Over with distance/top-speed/time, cause CHASSIS FAILURE',
   s.mode === 'gameover' &&
     s.wrecked === true &&
     s.gameOverSummary?.cause === 'damage' &&
+    s.gameOverSummary?.runMode === 'endless' &&
+    menu.runMode === 'ENDLESS HIGHWAY' &&
     s.gameOverSummary?.distanceKm > 0.001 &&
     s.gameOverSummary?.topSpeedKph > 5 &&
     (s.gameOverSummary?.playTime ?? 0) > 0.5 &&
@@ -712,8 +716,11 @@ menu = await menuState();
 h = await hudState();
 const saveAfterRestart = await readSave();
 check(
-  'Game Over RESTART starts fresh: full HP, zeroed stats, HUD live, no wreck FX',
+  'Game Over RESTART starts fresh in the same mode: full HP, zeroed stats, HUD live, no wreck FX',
   s.mode === 'playing' &&
+    s.world === 'endless' &&
+    s.endless.active === true &&
+    s.endless.s < 2 &&
     s.hp === 100 &&
     s.maxHp === 100 &&
     s.wrecked === false &&
@@ -742,6 +749,146 @@ check(
   }),
 );
 void saveBeforeRestart;
+
+/* ------------------------------------------------------------------ */
+/* 8. Game Over Restart resumes the active mode (Endless / Sprint)     */
+/* ------------------------------------------------------------------ */
+
+// Free-roam context: quit to title, start a fresh drive, wreck and restart.
+await page.keyboard.press('Escape');
+await waitMode('paused');
+await sleep(350);
+await clickAction('quit');
+await waitMode('title');
+await sleep(450);
+await clickAction('new');
+await waitMode('playing');
+await sleep(600);
+await page.keyboard.down('KeyW');
+await sleep(900);
+await page.keyboard.up('KeyW');
+await sleep(120);
+await setHp(0);
+await sleep(550);
+s = await snap();
+menu = await menuState();
+check(
+  'Game Over during Free Roam records the mode and offers a Free Roam Restart',
+  s.mode === 'gameover' &&
+    s.playMode === 'free' &&
+    s.world === 'static' &&
+    s.gameOverSummary?.runMode === 'free' &&
+    menu.view === 'gameover' &&
+    menu.runMode === 'FREE ROAM' &&
+    menu.restartSub.includes('FRESH CAR'),
+  JSON.stringify({ runMode: s.gameOverSummary?.runMode, label: menu.runMode, sub: menu.restartSub }),
+);
+await clickAction('gameover-restart');
+await waitMode('playing');
+await sleep(550);
+s = await snap();
+check(
+  'Game Over Restart resumes Free Roam on the static coast road with a full car',
+  s.mode === 'playing' &&
+    s.playMode === 'free' &&
+    s.world === 'static' &&
+    s.endless.active === false &&
+    s.sprint.status === 'idle' &&
+    s.hp === s.maxHp &&
+    !s.wrecked &&
+    s.distanceKm < 0.02 &&
+    s.gameOverSummary === null,
+  JSON.stringify({ playMode: s.playMode, world: s.world, hp: s.hp, sprint: s.sprint.status }),
+);
+
+// Endless context.
+await page.evaluate(() => window.__HD__.endlessStart(0));
+await waitMode('playing');
+await sleep(650);
+await setHp(0);
+await sleep(550);
+s = await snap();
+menu = await menuState();
+check(
+  'Game Over during Endless records the mode and offers a mode-aware Restart',
+  s.mode === 'gameover' &&
+    s.playMode === 'endless' &&
+    s.gameOverSummary?.runMode === 'endless' &&
+    menu.view === 'gameover' &&
+    menu.runMode === 'ENDLESS HIGHWAY' &&
+    menu.restartSub.includes('ENDLESS HIGHWAY'),
+  JSON.stringify({ runMode: s.gameOverSummary?.runMode, label: menu.runMode, sub: menu.restartSub }),
+);
+await clickAction('gameover-restart');
+await waitMode('playing');
+await sleep(700);
+s = await snap();
+check(
+  'Game Over Restart resumes Endless Highway from s=0 with full health',
+  s.mode === 'playing' &&
+    s.playMode === 'endless' &&
+    s.world === 'endless' &&
+    s.endless.active === true &&
+    s.endless.s < 2 &&
+    s.surface === 'asphalt' &&
+    s.hp === s.maxHp &&
+    !s.wrecked &&
+    s.gameOverSummary === null &&
+    s.distanceKm < 0.02 &&
+    s.sessionTime < 1.5,
+  JSON.stringify({ playMode: s.playMode, s: s.endless.s, hp: s.hp, dist: s.distanceKm, session: s.sessionTime }),
+);
+
+// Enter Sprint from the in-run pause menu, then wreck it.
+await page.keyboard.press('Escape');
+await waitMode('paused');
+await sleep(350);
+await clickAction('sprint');
+await waitMode('playing');
+await sleep(650);
+s = await snap();
+check(
+  'Sprint can be entered from the Endless pause menu and runs on the highway',
+  s.playMode === 'sprint' &&
+    s.mode === 'playing' &&
+    s.endless.active === false &&
+    s.sprint.status === 'running' &&
+    s.sprint.gateIndex === 0 &&
+    s.hp === s.maxHp,
+  JSON.stringify({ playMode: s.playMode, sprint: s.sprint.status, gate: s.sprint.gateIndex }),
+);
+await setHp(0);
+await sleep(550);
+s = await snap();
+menu = await menuState();
+check(
+  'Game Over during Sprint records the mode and offers a Sprint Restart',
+  s.mode === 'gameover' &&
+    s.playMode === 'sprint' &&
+    s.gameOverSummary?.runMode === 'sprint' &&
+    menu.view === 'gameover' &&
+    menu.runMode === 'HORIZON SPRINT' &&
+    menu.restartSub.includes('SPRINT'),
+  JSON.stringify({ runMode: s.gameOverSummary?.runMode, label: menu.runMode, sub: menu.restartSub }),
+);
+await clickAction('gameover-restart');
+await waitMode('playing');
+await sleep(700);
+s = await snap();
+check(
+  'Game Over Restart resumes Horizon Sprint from gate 1 with a fresh car',
+  s.mode === 'playing' &&
+    s.playMode === 'sprint' &&
+    s.world === 'static' &&
+    s.endless.active === false &&
+    s.sprint.status === 'running' &&
+    s.sprint.gateIndex === 0 &&
+    s.hp === s.maxHp &&
+    !s.wrecked &&
+    s.gameOverSummary === null &&
+    s.sessionTime < 1.5,
+  JSON.stringify({ playMode: s.playMode, sprint: s.sprint.status, gate: s.sprint.gateIndex, hp: s.hp, session: s.sessionTime }),
+);
 
 await browser.close();
 

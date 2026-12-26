@@ -26,10 +26,12 @@ export const DAMAGE_RULES = {
   minClosingSpeed: 3.0,
   /**
    * ΔHP = k * closingSpeed^exponent * massFactor * dirFactor * kindFactor.
-   * Tuned by qa:damage against the target brackets (15 km/h wall ~4 HP,
-   * 50 km/h ~25 HP, 100 km/h ~70 HP).
+   * Tuned by qa:damage against the target brackets (15 km/h wall ~2.5 HP,
+   * 50 km/h ~15 HP, 100 km/h ~42 HP). v0.6.0 lowered k from 0.48 to 0.29
+   * after playtest feedback: impacts still escalate with speed and stage but
+   * a full-health car survives roughly two hard hits instead of one.
    */
-  k: 0.48,
+  k: 0.29,
   exponent: 1.5,
   massExponent: 0.6,
   massFactorMin: 0.35,
