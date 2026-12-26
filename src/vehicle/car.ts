@@ -901,12 +901,6 @@ export class Car {
       roughness: 0.4,
       side: THREE.DoubleSide,
     });
-    const mirrorMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa7b8,
-      roughness: 0.16,
-      metalness: 0.85,
-    });
-
     const part = (
       parent: THREE.Object3D,
       geo: THREE.BufferGeometry,
@@ -951,16 +945,11 @@ export class Car {
     for (const sx of [-1, 1]) {
       part(root, new THREE.BoxGeometry(0.14, 0.03, 0.03), trimMat, sx * 0.42, -0.36, 0.665);
     }
-    // A-pillars framing the windscreen.
+    // A-pillars framing the windscreen. No header/headliner/mirror slab in
+    // view: like the GLB cockpit, the top of the frame stays open to the sky.
     for (const sx of [-1, 1]) {
-      part(root, new THREE.BoxGeometry(0.06, 0.74, 0.07), dashMat, sx * 0.64, 0.06, 0.66, -0.2, 0, sx * 0.34);
+      part(root, new THREE.BoxGeometry(0.05, 0.74, 0.06), dashMat, sx * 0.64, 0.06, 0.66, -0.2, 0, sx * 0.34);
     }
-    // Roof header + headliner overhead, and the hanging rear-view mirror.
-    part(root, new THREE.BoxGeometry(1.2, 0.04, 0.2), dashMat, 0, 0.135, 0.64);
-    part(root, new THREE.BoxGeometry(1.26, 0.035, 0.62), dashMat, 0, 0.158, 0.36);
-    part(root, new THREE.BoxGeometry(0.03, 0.045, 0.03), trimMat, 0, 0.11, 0.645);
-    part(root, new THREE.BoxGeometry(0.2, 0.055, 0.035), trimMat, 0, 0.085, 0.635);
-    part(root, new THREE.BoxGeometry(0.17, 0.038, 0.008), mirrorMat, 0, 0.085, 0.615);
     // Door cards / beltline at the screen edges.
     for (const sx of [-1, 1]) {
       part(root, new THREE.BoxGeometry(0.05, 0.42, 0.62), dashMat, sx * 0.78, -0.42, 0.42);

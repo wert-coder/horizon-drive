@@ -420,9 +420,9 @@ def _ceiling_section(y, wb, base, top, inset=0.032, wf=0.93, drop=0.22):
 def build_interior(M, body_empty, ck):
     """Cockpit readable from the spec driver eye (left-hand drive): dark
     dash with a slim instrument binnacle and subtle digital gauges, centre
-    screen, thin A/B pillars and header, folded visors, tucked-away roof
-    lining, door cards, seats, console, compact header-mounted mirror and a
-    slim three-spoke steering wheel.
+    screen, thin A-pillars, tucked-away roof lining, door cards, seats,
+    console and a slim three-spoke steering wheel. No mirror or visor slab
+    hangs into the windscreen sightline (optional via ck['mirror_show']).
 
     Blender coords: forward = -Y, car left = +X, up = +Z."""
     R_deg = math.radians
@@ -560,17 +560,17 @@ def build_interior(M, body_empty, ck):
     pt = ck['pillar_top']
     for sx in (1, -1):
         add(beam_between(f'APillar{sx}', (sx * pb[0], pb[1], pb[2]),
-                         (sx * pt[0], pt[1], pt[2]), 0.052, 0.042, M['Interior'],
-                         bevel_w=0.010))
-    add(car_lib.make_box('RoofHeader', (header_hw * 2.0, 0.052, 0.026),
-                         (0, header_y + 0.008, header_z), M['Interior'],
-                         bevel_w=0.010, bevel_seg=2))
+                         (sx * pt[0], pt[1], pt[2]), 0.040, 0.034, M['Interior'],
+                         bevel_w=0.008))
+    add(car_lib.make_box('RoofHeader', (header_hw * 2.0, 0.040, 0.018),
+                         (0, header_y + 0.006, header_z), M['Interior'],
+                         bevel_w=0.008, bevel_seg=2))
     vis_w = header_hw * 0.60
     for sx in (1, -1):
-        add(car_lib.make_box(f'SunVisor{sx}', (vis_w, 0.060, 0.014),
+        add(car_lib.make_box(f'SunVisor{sx}', (vis_w, 0.040, 0.010),
                              (sx * (header_hw - vis_w * 0.5 - 0.012),
-                              header_y + 0.040, header_z - 0.010),
-                             M['Interior'], rot=(R_deg(-4.0), 0, 0), bevel_w=0.006))
+                              header_y + 0.006, header_z - 0.003),
+                             M['Interior'], bevel_w=0.004))
 
     # roof lining: stations between header and rear bulkhead
     y0 = header_y + 0.005

@@ -167,7 +167,9 @@ def resolve_cockpit(raw, canopy, roof_zone, inset=0.028):
     cy = fl._interp_canopy
     header_y = roof_zone[0] + 0.015
     wb_h, base_h, top_h = cy(canopy, header_y)
-    header_z = top_h - inset - 0.013
+    # Thin header flush with the roof lining: clears the forward sightline
+    # from the moved-forward driver eye (no dark band across the windscreen).
+    header_z = top_h - inset - 0.010
     header_hw = wb_h * 0.93 - 0.022
     cowl_y = canopy[0][0]
     yb = cowl_y + 0.025
@@ -192,7 +194,8 @@ def resolve_cockpit(raw, canopy, roof_zone, inset=0.028):
         pillar_base=ap_base, pillar_top=ap_top, b_pillar=bp,
         mirror_x=mirror_x, mirror_y=mirror_y, mirror_z=mirror_z,
         mirror_mount_y=header_y + 0.024, mirror_mount_z=header_z - 0.004,
-        mirror_show=raw.get('mirror_show', True),
+        # Off by default: the old hanging slab sat in the windscreen sightline.
+        mirror_show=raw.get('mirror_show', False),
         headliner_y0=header_y, headliner_y1=rear_y,
         ceiling_stations=canopy, ceiling_inset=raw.get('ceiling_inset', inset),
         cabin_rear_y=rear_y, rear_wall_top=rear_top,
@@ -207,10 +210,10 @@ VEHICLES = {
         wheel_radius=0.36, arch_f=0.405, arch_r=0.415, tire_f=0.285, tire_r=0.315,
         wheel_segs=56, wheel_detail=2,
         cockpit=dict(
-            eye_x=0.36, eye_y=0.02, eye_z=1.065, hw=0.80, floor_z=0.22,
-            dash_front=-0.885, dash_rear=-0.83, dash_top=0.965,
-            cluster_z=0.925, cluster_w=0.235, cluster_h=0.066,
-            wheel_dist=0.52, wheel_drop=0.305, wheel_r=0.175, wheel_tilt_deg=22,
+            eye_x=0.36, eye_y=-0.18, eye_z=1.065, hw=0.80, floor_z=0.22,
+            dash_front=-0.885, dash_rear=-0.83, dash_top=0.94,
+            cluster_z=0.90, cluster_w=0.235, cluster_h=0.066,
+            wheel_dist=0.52, wheel_drop=0.335, wheel_r=0.168, wheel_tilt_deg=22,
             seat_x=0.36, console_top=0.57, door_top_z=0.885,
             b_pillar_y=0.60, cabin_rear_y=1.34,
             ceiling_inset=0.028, ceiling_drop=0.09,
@@ -222,11 +225,11 @@ VEHICLES = {
         wheel_radius=0.31, arch_f=0.395, arch_r=0.395, tire_f=0.20, tire_r=0.20,
         wheel_segs=44, wheel_detail=1,
         cockpit=dict(
-            eye_x=0.35, eye_y=0.00, eye_z=1.11, hw=0.78, floor_z=0.22,
+            eye_x=0.35, eye_y=-0.05, eye_z=1.11, hw=0.78, floor_z=0.22,
             dash_front=-0.695, dash_rear=-0.605, dash_top=0.862,
             cluster_z=0.955, cluster_w=0.225, cluster_h=0.062,
             hood_depth=0.075, hood_raise=0.021, hood_rot=-2.0,
-            wheel_dist=0.50, wheel_drop=0.33, wheel_r=0.17, wheel_tilt_deg=24,
+            wheel_dist=0.50, wheel_drop=0.35, wheel_r=0.165, wheel_tilt_deg=24,
             seat_x=0.35, console_top=0.56, door_top_z=0.835,
             b_pillar_y=0.48, cabin_rear_y=1.42,
             mirror_show=False,
@@ -239,11 +242,11 @@ VEHICLES = {
         wheel_radius=0.36, arch_f=0.43, arch_r=0.44, tire_f=0.25, tire_r=0.31,
         wheel_segs=48, wheel_detail=1,
         cockpit=dict(
-            eye_x=0.37, eye_y=0.02, eye_z=1.075, hw=0.82, floor_z=0.23,
-            dash_front=-0.90, dash_rear=-0.78, dash_top=0.91,
-            cluster_z=0.96, cluster_w=0.245, cluster_h=0.068,
+            eye_x=0.37, eye_y=-0.18, eye_z=1.075, hw=0.82, floor_z=0.23,
+            dash_front=-0.90, dash_rear=-0.78, dash_top=0.885,
+            cluster_z=0.925, cluster_w=0.245, cluster_h=0.068,
             hood_raise=0.021,
-            wheel_dist=0.50, wheel_drop=0.345, wheel_r=0.18, wheel_tilt_deg=20,
+            wheel_dist=0.50, wheel_drop=0.375, wheel_r=0.172, wheel_tilt_deg=20,
             seat_x=0.37, console_top=0.60, door_top_z=0.865,
             b_pillar_y=0.74, cabin_rear_y=1.42,
             ceiling_inset=0.028, ceiling_drop=0.09,
@@ -255,11 +258,11 @@ VEHICLES = {
         wheel_radius=0.40, arch_f=0.49, arch_r=0.49, tire_f=0.28, tire_r=0.28,
         wheel_segs=44, wheel_detail=1,
         cockpit=dict(
-            eye_x=0.40, eye_y=-0.08, eye_z=1.55, hw=0.88, floor_z=0.58,
+            eye_x=0.40, eye_y=-0.20, eye_z=1.55, hw=0.88, floor_z=0.58,
             dash_front=-0.875, dash_rear=-0.79, dash_top=1.24,
             cluster_z=1.345, cluster_w=0.245, cluster_h=0.068,
-            hood_depth=0.085, hood_raise=0.008, mirror_dz=0.04,
-            wheel_dist=0.52, wheel_drop=0.405, wheel_r=0.185, wheel_tilt_deg=20,
+            hood_depth=0.085, hood_raise=0.008,
+            wheel_dist=0.52, wheel_drop=0.425, wheel_r=0.18, wheel_tilt_deg=20,
             seat_x=0.40, console_top=0.98, door_top_z=1.215,
             b_pillar_y=0.42, cabin_rear_y=0.70,
             ceiling_drop=0.10,

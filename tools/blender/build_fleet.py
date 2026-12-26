@@ -105,7 +105,7 @@ def render_previews(name, render_dir):
     sc = bpy.context.scene
     cd = bpy.data.cameras.new('CockpitCam')
     cd.sensor_fit = 'VERTICAL'
-    cd.angle = math.radians(68.0)
+    cd.angle = math.radians(66.0 if name == 'muscle' else 68.0)
     cd.clip_start = 0.05
     cd.clip_end = 200.0
     cam = bpy.data.objects.new('CockpitCam', cd)
@@ -114,7 +114,7 @@ def render_previews(name, render_dir):
     ex = eye.location.x
     tgt = bpy.data.objects.new('CockpitTarget', None)
     sc.collection.objects.link(tgt)
-    tgt.location = (ex, eye.location.y - 10.0, eye.location.z - 10.0 * math.tan(math.radians(5.0)))
+    tgt.location = (ex, eye.location.y - 10.0, eye.location.z - 10.0 * math.tan(math.radians(2.0)))
     con = cam.constraints.new('TRACK_TO')
     con.target = tgt
     con.track_axis = 'TRACK_NEGATIVE_Z'

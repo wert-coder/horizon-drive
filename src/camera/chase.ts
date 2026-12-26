@@ -58,8 +58,8 @@ const CAM_BOOM_STEP = 0.45;
 const CAM_BOOM_MIN = 0.9;
 
 /* Mode 3 — driver eye (first-person cockpit). */
-/** Resting downward pitch (~4.3 deg): horizon high, dash + wheel in frame. */
-const DRIVER_PITCH_DOWN = 0.075;
+/** Resting downward pitch (~2.0 deg): level horizon, clear windscreen. */
+const DRIVER_PITCH_DOWN = 0.035;
 /** Max extra speed FOV kick inside the cockpit (kept small for comfort). */
 const DRIVER_FOV_KICK = 4.0;
 /** How much of the FOV slider delta applies to the cockpit lens. */
