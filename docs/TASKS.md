@@ -270,16 +270,17 @@ task changes state. Keep IDs stable.
 
 Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 `docs/RELEASES.md`; history: `CHANGELOG.md`.
-Implementation shipped on `feat/v0.6-foundation`; **v0.6.0 is released**
-(tag `v0.6.0`, release commit `94e68f2`, `main` + production synced, live QA
-green). Next work (v0.7.0) starts on a fresh feature branch from `main`.
+**v0.6.0 and v0.7.0 are released** (`v0.6.0` tag `94e68f2`; `v0.7.0` tag
+`8c94f03`; `main` + production synced, live QA green). Next work (v0.8.0 =
+W20–W23) starts on a fresh feature branch from `main` once Cloudflare
+Durable Object eligibility is confirmed.
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
   W18e/W18f `qa:lanes` harness fixes — released
 - **v0.7.0** = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage
-  live preview, rendering/performance pass)
-- **v0.8.0** = W20–W23 (live multiplayer race; DO eligibility gate)
+  live preview, rendering/performance pass) — released
+- **v0.8.0** = W20–W23 (live multiplayer race; DO eligibility gate) — next
 
 - [x] W12 Shared pure contracts (`src/shared/*`: vehicle specs, damage rules,
       road profile, lanes, collision, circuit path, race rules) + additive
@@ -305,12 +306,13 @@ Release train (2026-12-26):
       vehicles, title/settings/HUD/pause UX polish — done,
       `docs/handoffs/W18b.md`
 - [x] W19 (v0.7.0) Horizon Ring circuit + solo Time Trial + race rules — done
-      on `feat/v0.7-ring` (`docs/handoffs/W19.md`); release prep ready
-      (release approved 2026-12-26)
+      on `feat/v0.7-ring` (`docs/handoffs/W19.md`); released 2026-12-26
+      (tag `v0.7.0`, `8c94f03`)
 - [x] W19b (v0.7.0) Garage live vehicle preview as settings change (title +
       pause) + rendering/overall performance pass (user request 2026-12-26;
       see `docs/plans/multiplayer-v2.md` §5.4/§11.5) — done on
-      `feat/v0.7-ring` (`docs/handoffs/W19b.md`); release prep ready
+      `feat/v0.7-ring` (`docs/handoffs/W19b.md`); released 2026-12-26
+      (tag `v0.7.0`, `8c94f03`)
 - [ ] W20 (v0.8.0) Worker + Durable Object room skeleton, protocol, local
       dev proxy (requires DO eligibility)
 - [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
@@ -499,9 +501,13 @@ Release train (2026-12-26):
 - [x] W19-02 `Horizon Ring` circuit world + race session (`src/game/
       circuit.ts`, `race-session.ts`), countdown, laps/sectors, best lap,
       restart/exit, race HUD + circuit map
-- [>] W19-03 `qa:circuit` 34/34 + full local QA matrix green (0 console
-      issues), docs + commit on `feat/v0.7-ring`; v0.7.0 release prep ready
-      (approved 2026-12-26) — merge/tag/deploy/live QA in progress
+- [x] W19-03 `qa:circuit` 34/34 + full local QA matrix green (0 console
+      issues), docs + commit on `feat/v0.7-ring`; v0.7.0 released 2026-12-26
+      (tag `v0.7.0`, release commit `8c94f03`, `main` + live synced); live QA
+      matrix green 0 console issues (Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`);
+      post-tag harness latency waits for remote GLB attach in `qa:garage`
+      phone layout and `qa:lanes` static fleet (harness-only, verified local
+      + live, app bundle unchanged)
 - [x] W19-04 W19b garage live 3D vehicle preview on every vehicle/paint
       change (title + pause, no active-run mutation), showroom framing,
       shared materials/env, model pre-warm/cache, renderer frame-time budgets,

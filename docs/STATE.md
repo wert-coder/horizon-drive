@@ -1,18 +1,19 @@
 # State — resume here
 
-**Phase:** **v0.7.0 release-prep on `feat/v0.7-ring`** — W19 (Horizon Ring
-circuit + solo Time Trial) and W19b (garage live showroom + rendering/perf
-pass) are complete, QA-green and committed (`f9c1853` code, `9b0dd73` docs,
-`release: v0.7.0` release prep); landing, tag `v0.7.0`, deploy and live QA
-next (release approved by the user 2026-12-26). `main` remains at released
-v0.6.0 (`7d90870`).
-Last live release: **v0.6.0** (`94e68f2`), site
+**Phase:** **v0.7.0 released** on `main` and live — W19 (Horizon Ring circuit
++ solo Time Trial) and W19b (garage live showroom + rendering/performance
+pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73` wave docs, `8c94f03`
+release prep = release commit + annotated tag `v0.7.0`; post-release docs +
+live-QA harness latency fixes follow on `main`).
+Last live release: **v0.7.0** (`8c94f03`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production (0 console issues), live game bundle `assets/index-B8rQEWnG.js` +
-`assets/index-CMdAqdHp.css`, Worker version
-`94de786c-e64c-42db-965b-3dbc97574568`. Previous release `v0.5.5`
-(`836bf4b`), live bundle `assets/index-BvL1GYGt.js` +
-`assets/index-C4xuPU-M.css`, Worker version
+production (0 console issues), live game bundle `assets/index-BsVTjM0d.js` +
+`assets/index-mhEZ1Ohd.css`, Worker version
+`bad093f9-7be2-4b6c-ab30-0605dbb51325`, boot/title footer `V0.7 · OPEN
+HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
+`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`, Worker version
+`94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
+`assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
 `v0.5.0` (`e04bc37`). **Last updated:** 2026-12-26.
 
@@ -23,10 +24,10 @@ damage/respawn tuning, circuit-only MP, curbs/foliage exception). **Release
 train (2026-12-26):** `v0.6.0` = W12–W18 + W18b–W18d polish + W18e/W18f harness fixes (shipped
 2026-12-26, tag `v0.6.0`, `main` + live),
 `v0.7.0` = W19 + W19b (Horizon Ring circuit + solo Time Trial, garage live
-preview, rendering/perf pass), `v0.8.0` = W20–W23 (live multiplayer; DO
-eligibility gate before W20). Process: `docs/RELEASES.md`, history:
-`CHANGELOG.md`. Work happens on feature branches; `main` holds the latest
-released tag (`v0.6.0`).
+preview, rendering/perf pass; shipped 2026-12-26, tag `v0.7.0`, `main` +
+live), `v0.8.0` = W20–W23 (live multiplayer; DO eligibility gate before
+W20). Process: `docs/RELEASES.md`, history: `CHANGELOG.md`. Work happens on
+feature branches; `main` holds the latest released tag (`v0.7.0`).
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -189,9 +190,9 @@ released tag (`v0.6.0`).
   handling 9/9, lanes 27/27 (after W18f harness fix), solid 79/79, roads
   97/97, damage 43/43, endless 19/19, sprint PASS; recorded in `docs/QA.md`
   and `docs/handoffs/v0.6.0.md`.
-- **v0.7.0 (W19 + W19b) release-prep ready on `feat/v0.7-ring`**
-  (`docs/handoffs/W19.md`, `docs/handoffs/W19b.md`,
-  `docs/handoffs/v0.7.0.md`; commits `f9c1853`, `9b0dd73`, `release: v0.7.0`):
+- **v0.7.0 (W19 + W19b) released 2026-12-26** (`docs/handoffs/W19.md`,
+  `docs/handoffs/W19b.md`, `docs/handoffs/v0.7.0.md`; commits `f9c1853`,
+  `9b0dd73`, `8c94f03` release prep = release commit + tag `v0.7.0`):
   - **Horizon Ring circuit** (`src/game/circuit.ts`): standalone closed
     2,795.89 m circuit (1,398 samples @ 2 m), 14 m asphalt (`CIRCUIT_WIDTH
     14`) + 2.5 m shoulder/runoff + low-restitution barrier walls
@@ -238,9 +239,18 @@ released tag (`v0.6.0`).
     `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9 (serial rerun after a
     host-load flake), `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97,
     `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS; 0 console
-    issues.
+    issues. Released 2026-12-26: tag `v0.7.0` (`8c94f03`), `main` + production
+    synced; Worker version `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
+    `assets/index-BsVTjM0d.js` + `assets/index-mhEZ1Ohd.css`; live QA matrix
+    green (0 console issues): smoke PASS, mobile 20/20, garage 20/20,
+    circuit 34/34, visual PASS, pov 106/106, preview 21/21, crash 11/11,
+    aaa 22/22, handling 9/9, lanes 27/27, solid 79/79, roads 97/97, damage
+    43/43, endless 19/19, sprint PASS (timing/perf checks flaked only under
+    the parallel live-QA swarm and passed on serial rerun; post-tag harness
+    waits added for remote GLB/model attach in `qa:garage` phone landscape
+    and `qa:lanes` static fleet, harness-only, app bundle unchanged).
 - **v0.8.0** = W20–W23 multiplayer (confirm Durable Object eligibility before
-  W20). Next: merge/tag/deploy/live QA v0.7.0, then W20–W23.
+  W20). Next: W20–W23 → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -593,15 +603,13 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **v0.7.0 release-prep is ready on `feat/v0.7-ring`** (user approved
-   release 2026-12-26): release prep bumps package version to `0.7.0`,
-   finalizes CHANGELOG/STATE/QA/TASKS/RELEASES/README/link copy and
-   `docs/handoffs/v0.7.0.md`. Next: merge to `main`, tag `v0.7.0`, deploy,
-   live QA matrix, post-release docs. **v0.6.0 is released** (tag `v0.6.0`,
-   release commit `94e68f2`, Worker version
-   `94de786c-e64c-42db-965b-3dbc97574568`, live QA green; recorded in
-   `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`). After v0.7.0
-   ships: confirm Durable Object eligibility before W20 → W20–W23 → v0.8.0.
+0. **v0.7.0 is released** (tag `v0.7.0`, release commit `8c94f03`, Worker
+   version `bad093f9-7be2-4b6c-ab30-0605dbb51325`, live QA green; recorded in
+   `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.7.0.md`). Post-release
+   docs + live-QA harness latency fixes (`qa:garage` phone-landscape wait,
+   `qa:lanes` GLB attach wait) follow on `main`; app bundle unchanged.
+   **v0.6.0** was released at `94e68f2`. Next: confirm Durable Object
+   eligibility before W20 → W20–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -646,7 +654,12 @@ integration, QA and commits.
   steering sweeps) must run serially on an idle machine; under heavy
   parallel host load they can report marginal failures and pass on rerun
   (W19 local matrix: `qa:handling` full-lock heading 15.3° flaked once after
-  `qa:aaa`, then passed 9/9 isolated).
+  `qa:aaa`, then passed 9/9 isolated; live swarm run: concurrent Chromium
+  instances made `qa:garage`/`qa:circuit` perf budgets, `qa:handling`,
+  `qa:lanes` soak and `qa:roads` streaming slice fail, then all passed on
+  serial rerun). Remote GLB model attach can also outlast early DOM/state
+  assertions; `qa:garage` phone-landscape and `qa:lanes` static-fleet checks
+  now wait for model attach/settle before measuring (post-tag harness-only).
 - Mountain loop grade maxes at 9.0%.
 - High quality starts at native CSS pixels and steps the render scale down to
   0.85 / 0.75 on slower GPUs when a window stays under 48 fps.

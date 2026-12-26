@@ -609,6 +609,22 @@ if (!garageVisible) {
   if (await pg.count()) await pg.click();
   await mp.waitForTimeout(400);
 }
+// Remote GLB latency and slow layouts can delay the cached model attach and
+// the garage entrance transition; wait for both before measuring the layout.
+await mp
+  .waitForFunction(
+    () => {
+      const prev = window.__HD__?.garagePreviewState?.();
+      const backEl = document.querySelector('.hd-garage.hd-active .hd-garage-done');
+      if (!prev || prev.activeScene !== 'showroom' || prev.visible !== true || !backEl) return false;
+      const r = backEl.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5;
+    },
+    null,
+    { timeout: 12000 },
+  )
+  .catch(() => {});
+await mp.waitForTimeout(250);
 const fit = await mp.evaluate(() => {
   const vis = (sel) =>
     Array.from(document.querySelectorAll(sel)).filter((el) => {

@@ -339,6 +339,11 @@ try {
   await page.locator('button[data-action="new"]:visible').first().click();
   await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
   await page.waitForFunction(() => window.__HD__?.snapshot().traffic.cars === 96, null, { timeout: 10000 });
+  // Remote GLB fetches can outlast the car-fleet spawn; wait for the static
+  // fleet's GLB attachments before asserting the fleet census.
+  await page
+    .waitForFunction(() => window.__HD__?.snapshot().traffic.glb === 96, null, { timeout: 15000 })
+    .catch(() => {});
   await sleep(160);
 
   /* ------------------------------------------------ initial static fleet */
