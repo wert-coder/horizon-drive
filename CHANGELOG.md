@@ -9,6 +9,68 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
+## [0.7.0] - 2026-12-26
+
+Horizon Ring circuit and Time Trial release: a standalone closed circuit with
+solo 3-lap time attack, record persistence and race HUD/minimap, plus a live
+3D garage showroom preview and a rendering/performance pass with measured
+frame-time and renderer budgets (W19 + W19b). No multiplayer code; v0.8.0
+adds live multiplayer.
+
+### Added
+
+- **Horizon Ring circuit world** (`src/game/circuit.ts`): standalone closed
+  circuit built from the shared centreline (2,795.89 m, 1,398 samples @ 2 m)
+  with 14 m asphalt, 2.5 m runoff and low-restitution barrier walls at ±9.5 m
+  (1,398 capsule colliders, 699 per side), start/finish gantry with five
+  red-to-green start lamps, 8 staggered grid slots, start/finish + 2 sector gates, kerbs,
+  tire stacks, grandstand, pit building, marshal posts, light masts and
+  procedural grass/terrain at a fixed 10:30 sky; open-world static, traffic
+  and wildlife groups hide while the circuit is active.
+- **Solo Time Trial** (`src/game/race-session.ts`): 4 s countdown with locked
+  controls and gantry lamps, 3 laps, ordered sector gates, implausible-jump
+  and teleport rejection, wrong-way warnings, lap/sector timing, best lap and
+  best total saved under `horizon-drive.circuit.v1`, Game Over on wreck with
+  fresh-car `RESTART TIME TRIAL · FRESH CAR`, `R` restart, pause/save/exit
+  returning to the static world, title `TIME TRIAL` entry, race HUD and
+  closed-loop circuit minimap with racer arrow and sector markers.
+- **Garage live 3D showroom** (`src/vehicle/showroom.ts`, `src/core/engine.ts`):
+  dedicated showroom scene, camera, turntable and lighting beside the garage
+  card on title and pause; vehicle and paint swaps update live without
+  remounting the UI; pause preview shows the pending selection without
+  mutating the active run; closing restores the game scene/camera; shared
+  PMREM environment and rect-fitted projection.
+- **Shared model cache** (`src/vehicle/car-model.ts`): URL-keyed prepared
+  model cache with shared static geometry/materials and per-instance clones
+  only for paint and light materials, idle pre-warm, synchronous cached
+  attach and dispose-safe instance cleanup.
+- **QA**: `qa:circuit` (34 checks: circuit isolation, loop/gates/grid,
+  barrier continuity/solidity, countdown lock, sector/lap ordering, shortcut
+  rejection, records/persistence, Game Over/restart, save/exit, frame budget
+  and phone fit) and extended `qa:garage` (20 checks: live showroom, frame
+  and `renderer.info` budgets, leak-free open/close, live swaps, pause
+  preview isolation, fallback and phone layouts).
+
+### Changed
+
+- `renderer.info` audit helper and frame-time budgets for the showroom and
+  live Time Trial; `__HD__` adds `garagePreviewState` (with `garageSelect`
+  kept in sync), `timeTrialStart`, `raceRestart`, `raceState`,
+  `circuitState`, `circuitPose`, `circuitProject`, `circuitOutline`,
+  `circuitGates`, `worldVisibility`, `hudSync` and `circuitExit`.
+- Title menu adds `TIME TRIAL` and footer/meta `V0.7 · OPEN HORIZON` /
+  `HORIZON RING`; pause hides duplicate Time Trial when active; Game Over
+  labels the Time Trial mode.
+- Garage scrim is a vignette only and the garage layout becomes a two-column
+  stage + card (stacked on portrait phones) so the live car is never hidden.
+
+### Fixed
+
+- Touch race layout keeps the circuit minimap visible during live touch
+  races, hides the distance pill during the race and moves portrait race
+  toasts below the HUD/minimap so controls, HUD, minimap and toasts do not
+  overlap on 844×390 or 390×844 phones.
+
 ## [0.6.0] - 2026-12-26
 
 Single-player foundation release: four-vehicle roster and garage, damage 2.0

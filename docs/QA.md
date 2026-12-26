@@ -713,8 +713,9 @@ for the player and each other, and keep the camera out of geometry.
 
 Branch `feat/v0.7-ring` from `7d90870` (`main` at v0.6.0 + docs). Local suite
 on final build `assets/index-BsVTjM0d.js` + `assets/index-mhEZ1Ohd.css`
-(JS 1,160.50 kB / 335.45 kB gzip, CSS 89.83 kB / 17.23 kB gzip); not deployed
-yet — release awaits explicit approval.
+(JS 1,160.50 kB / 335.45 kB gzip, CSS 89.83 kB / 17.23 kB gzip); release
+approved 2026-12-26, release-prep ready — landing, tag, deploy and live QA
+pending.
 
 | Area | Result |
 |---|---|
@@ -728,4 +729,14 @@ yet — release awaits explicit approval.
 | W19b perf/QA (`qa:garage` 20/20) | Showroom frame budget 60 fps / p95 16.7 ms, 69 calls, 112,040 tris, 41 programs, 30 textures, 138 geometries; open/close cycles restore game view with geometries 138→138, textures 30→30, programs 41→41; all 4 vehicles selectable and match roster stats/paints; vehicle swaps update preview without remounting UI (`programSets` stays 41); paint swatches apply live; `__HD__.garageSelect` syncs parked car + preview; pause garage preview shows pending vehicle/paint while active run stays original (`muscle/d9dde2` vs preview `hatch/c4121f`), back restores paused camera/game view, restart applies pending `hatch/c4121f`; procedural fallback still drives with GLBs blocked; phone landscape stage 282×378 + 4 cards/8 swatches/SELECT fit, portrait stage 370×270 stacked above fitting card |
 | UI polish | Garage scrim vignette only (no blur over cards/stage); phone touch-live race minimap visible in open top-left column during race (distance pill hidden), portrait race toast moved below HUD/minimap; title meta `HORIZON RING`, footer `V0.7 · OPEN HORIZON`; screenshots reviewed: desktop title, garage/showroom, circuit countdown/driving/finish, gameover; phone race landscape/portrait with minimap |
 | Local suite | `npm run check` + `npm run build` pass; serial isolated matrix (0 console issues): `qa:smoke` PASS, `qa:mobile` 20/20, `qa:garage` 20/20, `qa:circuit` 34/34, `qa:visual` PASS, `qa:pov` 106/106, `qa:preview` 21/21, `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9 (isolated rerun after host-load flake in full-lock check), `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97, `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS |
-| Live (production) | Not deployed — v0.7.0 release (merge/tag/deploy/live QA) awaits explicit user approval |
+| Release prep (local, `release: v0.7.0`) | Package version 0.6.0 → 0.7.0; CHANGELOG/STATE/QA/TASKS/RELEASES/README/link copy + `docs/handoffs/v0.7.0.md` finalized; source tree identical to `f9c1853` code commit; `npm run check` + `npm run build` pass |
+| Live (production) | Pending — release-prep ready; landing, tag `v0.7.0`, deploy and live QA next |
+
+## Release verification — v0.7.0
+
+| Check | Result |
+|---|---|
+| Local build (`release: v0.7.0`) | `npm run check` + `npm run build` pass; 49 modules; JS 1,160.50 kB / 335.45 kB gzip + CSS 89.83 kB / 17.23 kB gzip; bundle `assets/index-BsVTjM0d.js` + `assets/index-mhEZ1Ohd.css`; boot/title footer `V0.7 · OPEN HORIZON` |
+| Local QA matrix (serial, idle machine, 0 console issues) | `qa:smoke` PASS, `qa:mobile` 20/20, `qa:garage` 20/20, `qa:circuit` 34/34, `qa:visual` PASS, `qa:pov` 106/106, `qa:preview` 21/21, `qa:crash` 11/11, `qa:aaa` 22/22, `qa:handling` 9/9, `qa:lanes` 27/27, `qa:solid` 79/79, `qa:roads` 97/97, `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS; final boot-footer rebuild rerun `qa:smoke` PASS + `qa:preview` 21/21 |
+| Deploy (`npm run deploy`) | Pending |
+| Live QA matrix (production, 0 console issues) | Pending |

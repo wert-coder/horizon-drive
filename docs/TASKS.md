@@ -305,13 +305,12 @@ Release train (2026-12-26):
       vehicles, title/settings/HUD/pause UX polish — done,
       `docs/handoffs/W18b.md`
 - [x] W19 (v0.7.0) Horizon Ring circuit + solo Time Trial + race rules — done
-      on `feat/v0.7-ring` (`docs/handoffs/W19.md`); release v0.7.0 pending
-      explicit approval
+      on `feat/v0.7-ring` (`docs/handoffs/W19.md`); release prep ready
+      (release approved 2026-12-26)
 - [x] W19b (v0.7.0) Garage live vehicle preview as settings change (title +
       pause) + rendering/overall performance pass (user request 2026-12-26;
       see `docs/plans/multiplayer-v2.md` §5.4/§11.5) — done on
-      `feat/v0.7-ring` (`docs/handoffs/W19b.md`); release v0.7.0 pending
-      explicit approval
+      `feat/v0.7-ring` (`docs/handoffs/W19b.md`); release prep ready
 - [ ] W20 (v0.8.0) Worker + Durable Object room skeleton, protocol, local
       dev proxy (requires DO eligibility)
 - [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
@@ -501,8 +500,8 @@ Release train (2026-12-26):
       circuit.ts`, `race-session.ts`), countdown, laps/sectors, best lap,
       restart/exit, race HUD + circuit map
 - [>] W19-03 `qa:circuit` 34/34 + full local QA matrix green (0 console
-      issues), docs + commit on `feat/v0.7-ring`; v0.7.0 release
-      (merge/tag/deploy/live QA) awaiting explicit approval
+      issues), docs + commit on `feat/v0.7-ring`; v0.7.0 release prep ready
+      (approved 2026-12-26) — merge/tag/deploy/live QA in progress
 - [x] W19-04 W19b garage live 3D vehicle preview on every vehicle/paint
       change (title + pause, no active-run mutation), showroom framing,
       shared materials/env, model pre-warm/cache, renderer frame-time budgets,

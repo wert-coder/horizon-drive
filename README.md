@@ -1,17 +1,21 @@
 # HORIZON DRIVE
 
 Open-world 3D driving in the browser. Four driveable vehicles in a hand-built
-Blender fleet, a procedural 4 km² island and an infinite **Endless Highway**:
-arcade-sim handling, damage and wear, a driver-eye cockpit view, day/night
-cycle with drifting clouds, lane-disciplined two-way traffic on every route,
-drift scoring, a timed **Horizon Sprint**, procedural audio and autosave.
+Blender fleet, a procedural 4 km² island, an infinite **Endless Highway** and
+the closed **Horizon Ring** circuit with a solo 3-lap **Time Trial**: arcade-sim
+handling, damage and wear, a driver-eye cockpit view, a live 3D garage
+showroom, day/night cycle with drifting clouds, lane-disciplined two-way
+traffic on every route, drift scoring, a timed **Horizon Sprint**, procedural
+audio and autosave.
 
 **Play live:** https://horizon-drive.wert-coder.workers.dev
 
-**Current release:** v0.6.0 — single-player foundation (4 vehicles + garage,
-damage 2.0 + Game Over, driver-eye POV, lane discipline, solid collisions and
-borders, profile-driven roads/junctions/median barriers, budgeted endless
-streaming, Horizon Sprint gates, profile-driven minimap).
+**Current release:** v0.7.0 — Horizon Ring circuit + solo Time Trial, live 3D
+garage showroom preview, and a rendering/performance pass with frame-time and
+renderer budgets (alongside the v0.6.0 single-player foundation: 4 vehicles +
+garage, damage 2.0 + Game Over, driver-eye POV, lane discipline, solid
+collisions and borders, profile-driven roads/junctions/median barriers,
+budgeted endless streaming, Horizon Sprint gates, profile-driven minimap).
 
 ![Title screen](docs/screenshots/title.jpg)
 
@@ -38,8 +42,8 @@ npm run deploy     # build + publish to Cloudflare Workers (live site)
 
 Start `npm run preview` and pass its URL to a script (defaults to the Vite
 preview port). Run timing-sensitive scripts (`qa:roads`, `qa:damage`,
-`qa:endless`, `qa:solid`, `qa:lanes`, `qa:pov`, `qa:visual`) serially on an
-idle machine.
+`qa:endless`, `qa:solid`, `qa:lanes`, `qa:pov`, `qa:visual`, `qa:garage`,
+`qa:circuit`, `qa:aaa`, `qa:handling`) serially on an idle machine.
 
 | Command | What it checks |
 | --- | --- |
@@ -53,7 +57,8 @@ idle machine.
 | `npm run qa:damage` | Damage brackets, wear, leak, Game Over, mode-aware restart |
 | `npm run qa:crash` | Direction-aware traffic contact cases |
 | `npm run qa:handling` | Launch, steering, full-lock grip, braking, handbrake drift |
-| `npm run qa:garage` | Vehicle roster, paint, save v2, fallback model, phone fit |
+| `npm run qa:garage` | Live 3D showroom, roster/paint swaps, frame/render budgets, fallback, phone fit |
+| `npm run qa:circuit` | Horizon Ring world/barriers, countdown, laps/sectors, records, Game Over/exit, phone fit |
 | `npm run qa:mobile` | Real hit-tested touch controls and layout on a phone viewport |
 | `npm run qa:pov` | Camera modes, driver-eye cockpits, steering, framing, phone POV |
 | `npm run qa:preview` | Open Graph / Twitter card metadata and share image |
@@ -84,9 +89,14 @@ version numbering and the full checklist live in `docs/RELEASES.md`.
   viaducts, piers, lamps and a deterministic resume from any saved point.
 - **Horizon Sprint** — timed run through 10 glowing gates on the highway loop
   with a live timer, next-gate arrow, finish card and persistent best time.
+- **Horizon Ring Time Trial** — standalone closed circuit (2,795.89 m, 14 m
+  asphalt, runoff, solid barrier walls, start/finish + 2 sector gates) with a 4 s countdown,
+  3 timed laps, sector splits, best lap/total records and its own closed-loop
+  minimap; `R` restarts with a fresh car.
 - **Garage** — choose among four vehicles (`Pulse Hatch`, `Horizon GT`,
   `Ridgeback GT`, `Trailhawk 4x4`), each with its own speed cap, mass, power,
-  handling, durability, cockpit eye and paints; selection persists in save v2.
+  handling, durability, cockpit eye and paints; selection persists in save v2
+  and previews live on a 3D showroom turntable from title and pause.
 
 ## Vehicles and handling
 
@@ -107,9 +117,9 @@ direction, collider kind and vehicle durability (`k = 0.29`, 15 km/h tap ≈
 heavy/critical stages reduce power, top speed, brakes and steering; critical
 leak and damaged-only wear (redline/boost/off-road); wrecked locks controls
 and opens Game Over. `R` in Free Roam/Endless repositions in-lane without
-repairing, `R` in Horizon Sprint restarts the sprint, and `R` never escapes
-Game Over. Pause restart and Game Over RESTART resume the active mode with a
-fresh car.
+repairing, `R` in Horizon Sprint restarts the sprint, `R` in Time Trial
+restarts the run with a fresh car, and `R` never escapes Game Over. Pause
+restart and Game Over RESTART resume the active mode with a fresh car.
 
 ## Features
 
@@ -127,8 +137,17 @@ fresh car.
   72 m and culling beyond 1050 m.
 - **Solid world**: swept/adaptive two-circle player physics against thin
   capsule guardrails, building/tree/rock/pole/pier/billboard colliders, a
-  visible ±1908 m boundary barrier ring, solid traffic/wildlife and a
-  camera boom that pulls in before obstacles.
+  visible ±1908 m boundary barrier ring, solid traffic/wildlife/circuit
+  barrier walls and a camera boom that pulls in before obstacles.
+- **Horizon Ring circuit**: closed 2.8 km loop with start/finish gantry and
+  red-to-green start lamps, 8 staggered grid slots, kerbs, tire stacks,
+  grandstand, pit building, marshal posts and light masts; the static island,
+  traffic and wildlife are hidden while racing, and the HUD switches to a
+  race panel + closed-loop minimap.
+- **Live 3D garage showroom**: dedicated showroom lighting, turntable and
+  rect-fitted camera beside the garage card; vehicle and paint swaps update
+  immediately from a shared-material model cache with idle pre-warm, and
+  pause previews stay isolated from the active run.
 - **Driver-eye POV**: fourth camera mode (`CHASE / FAR / HOOD / DRIVER`) with
   LHD cockpits, animated 3-spoke steering wheel, per-vehicle eye anchors,
   reduced shake/FOV/wind, first-person shake toggle and persisted camera
@@ -144,7 +163,8 @@ fresh car.
 - **Procedural WebAudio** engine/effects per vehicle plus impact, damage,
   gate, finish and UI sounds.
 - **Save/resume** with autosave (v2): vehicle, paint, healthy-only HP, camera
-  mode, settings and optional Endless progress anchor.
+  mode, settings and optional Endless progress anchor; Time Trial best lap
+  and best total persist under `horizon-drive.circuit.v1`.
 - **UI**: cinematic title, garage, pause, Game Over, settings (quality, FOV,
   volume, mute, sensitivity, camera shake, day length, camera mode), touch
   controls and responsive phone layouts.

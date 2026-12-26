@@ -1,11 +1,11 @@
 # State — resume here
 
-**Phase:** **v0.6.0 released** on `main` and live; **v0.7.0 (W19 + W19b)
-implemented and QA-green on `feat/v0.7-ring`, awaiting explicit approval
-before release**. v0.6.0 = W12–W18 single-player foundation + W18b–W18d
-release polish + W18e/W18f QA harness fixes. Tag `v0.6.0` on release commit
-`94e68f2` (`8a052d5` release prep, `4c6560d` W18f + post-release docs commits
-follow on `main`).
+**Phase:** **v0.7.0 release-prep on `feat/v0.7-ring`** — W19 (Horizon Ring
+circuit + solo Time Trial) and W19b (garage live showroom + rendering/perf
+pass) are complete, QA-green and committed (`f9c1853` code, `9b0dd73` docs,
+`release: v0.7.0` release prep); landing, tag `v0.7.0`, deploy and live QA
+next (release approved by the user 2026-12-26). `main` remains at released
+v0.6.0 (`7d90870`).
 Last live release: **v0.6.0** (`94e68f2`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production (0 console issues), live game bundle `assets/index-B8rQEWnG.js` +
@@ -189,8 +189,9 @@ released tag (`v0.6.0`).
   handling 9/9, lanes 27/27 (after W18f harness fix), solid 79/79, roads
   97/97, damage 43/43, endless 19/19, sprint PASS; recorded in `docs/QA.md`
   and `docs/handoffs/v0.6.0.md`.
-- **v0.7.0 (W19 + W19b) implemented on `feat/v0.7-ring` — awaiting approval
-  before release** (`docs/handoffs/W19.md`, `docs/handoffs/W19b.md`):
+- **v0.7.0 (W19 + W19b) release-prep ready on `feat/v0.7-ring`**
+  (`docs/handoffs/W19.md`, `docs/handoffs/W19b.md`,
+  `docs/handoffs/v0.7.0.md`; commits `f9c1853`, `9b0dd73`, `release: v0.7.0`):
   - **Horizon Ring circuit** (`src/game/circuit.ts`): standalone closed
     2,795.89 m circuit (1,398 samples @ 2 m), 14 m asphalt (`CIRCUIT_WIDTH
     14`) + 2.5 m shoulder/runoff + low-restitution barrier walls
@@ -239,8 +240,7 @@ released tag (`v0.6.0`).
     `qa:damage` 43/43, `qa:endless` 19/19, `qa:sprint` PASS; 0 console
     issues.
 - **v0.8.0** = W20–W23 multiplayer (confirm Durable Object eligibility before
-  W20). Next after v0.7.0 approval: merge/tag/deploy/live QA v0.7.0, then
-  W20–W23.
+  W20). Next: merge/tag/deploy/live QA v0.7.0, then W20–W23.
 
 ## How to resume in a fresh session
 
@@ -485,8 +485,9 @@ released tag (`v0.6.0`).
   stores healthy HP, rejects wrecked states (≤0), never clamps upward on
   save, and clamps low HP up to ≥25% on load (Continue).
 - Link previews: Open Graph + Twitter `summary_large_image` metadata,
-  canonical URL, VideoGame JSON-LD (copy updated for the v0.6.0 four-car
-  garage, damage, driver-eye POV and 96-car traffic), and a generated
+  canonical URL, VideoGame JSON-LD (copy updated for v0.7.0: live 3D garage
+  showroom, Horizon Ring time trial, damage, driver-eye POV and 96-car
+  traffic), and a generated
   1200×630 `public/og.jpg`
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
@@ -592,13 +593,15 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **v0.6.0 is released** (tag `v0.6.0`, release commit `94e68f2`, Worker
-   version `94de786c-e64c-42db-965b-3dbc97574568`, live QA green; recorded
-   in `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`).
-   **v0.7.0 (W19 + W19b) is implemented and QA-green on `feat/v0.7-ring`**
-   and awaits explicit user approval before merge/tag/deploy/live QA. After
-   v0.7.0 ships: confirm Durable Object eligibility before
-   W20 → W20–W23 → v0.8.0.
+0. **v0.7.0 release-prep is ready on `feat/v0.7-ring`** (user approved
+   release 2026-12-26): release prep bumps package version to `0.7.0`,
+   finalizes CHANGELOG/STATE/QA/TASKS/RELEASES/README/link copy and
+   `docs/handoffs/v0.7.0.md`. Next: merge to `main`, tag `v0.7.0`, deploy,
+   live QA matrix, post-release docs. **v0.6.0 is released** (tag `v0.6.0`,
+   release commit `94e68f2`, Worker version
+   `94de786c-e64c-42db-965b-3dbc97574568`, live QA green; recorded in
+   `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.6.0.md`). After v0.7.0
+   ships: confirm Durable Object eligibility before W20 → W20–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.

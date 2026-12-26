@@ -14,13 +14,14 @@ W18 road/streaming work ships without waiting on the circuit or backend.
 | Version | Waves | Theme | Highlights | Status |
 |---|---|---|---|---|
 | **v0.6.0** | W12–W18 + W18b–W18f | Single-player foundation + release polish | Shared contracts, 4 vehicles + caps + garage, damage 2.0 + wear + Game Over, driver-eye POV with LHD cockpit, lane discipline, solidity/borders, roads/junctions/median/guardrails, budgeted endless streaming, plane-crossing sprint gates, profile-driven minimap; damage pace `k=0.29`, mode-aware restart, title/settings/HUD UX polish; W18e/W18f `qa:lanes` harness fixes | **Released** 2026-12-26 — tag `v0.6.0` (`94e68f2`), `main` + production synced, live QA green (Worker `94de786c-e64c-42db-965b-3dbc97574568`, bundle `assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`) |
-| **v0.7.0** | W19, W19b | Horizon Ring circuit, Time Trial & performance | Closed `Horizon Ring` circuit world, solo Time Trial (countdown, laps/sectors, best lap, game over/restart/exit), race HUD/circuit map, garage live 3D vehicle preview on every vehicle/paint change (title + pause), rendering/performance pass with frame-time budgets | Next — starts on a fresh feature branch from updated `main` (after v0.6.0) |
+| **v0.7.0** | W19, W19b | Horizon Ring circuit, Time Trial & performance | Closed `Horizon Ring` circuit world, solo Time Trial (countdown, laps/sectors, best lap, game over/restart/exit), race HUD/circuit map, garage live 3D vehicle preview on every vehicle/paint change (title + pause), rendering/performance pass with frame-time budgets | **Release prep ready** (W19 + W19b done, QA green; landing, tag and deploy pending) |
 | **v0.8.0** | W20–W23 | Live multiplayer race | Same-origin Worker + Durable Object rooms, quick + private code rooms (2–8 players), lobby/ready/laps, netcode, server-authoritative race rules/damage/respawn, results/rematch/reconnect | Planned — **hard gate:** DO eligibility must be confirmed before W20; if unavailable, v0.7.0 is the final release (+ async ghosts/time trial only) |
 
-`package.json` `version` always equals the **latest released tag** (`0.6.0`
-= tag `v0.6.0`). It is bumped once in the release-prep commit (`8a052d5` for
-v0.6.0), never during feature waves, and the tag matches the merged release
-commit (`94e68f2` for v0.6.0).
+`package.json` `version` always equals the **latest released tag** (release
+prep bumps it to `0.7.0` on `feat/v0.7-ring`, pending tag `v0.7.0`; v0.6.0:
+release prep `8a052d5`, tag `v0.6.0` on the README/link-copy release commit
+`94e68f2`). It is bumped once in the release-prep commit, never during
+feature waves, and the tag matches the merged release commit.
 
 ## Semantic versioning policy
 
