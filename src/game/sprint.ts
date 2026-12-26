@@ -3,15 +3,28 @@ import './sprint.css';
 import type {
   CarTelemetry,
   RoadQuery,
-  RoadSample,
   RoadSpline,
   SprintState,
   WorldSampler,
 } from '../core/types';
+import {
+  laneCenterOf,
+  profileForRoad,
+  shoulderEdgeOffset,
+  wrapArc,
+  type RoadKind,
+  type RoadProfile,
+} from '../shared/road-profile';
 
 /**
  * Horizon Sprint: timed run through ten glowing arches around the highway loop.
  *
+ * - Route metadata (`SprintCourse`) is separated from visuals: explicit course
+ *   selection by course id / spline id / profile kind, exact-arc gate poses,
+ *   profile-derived drivable corridor and pylon offsets.
+ * - Gate capture is a signed plane crossing from behind to ahead in the course
+ *   direction, lateral within the drivable lane corridor, on pavement, and
+ *   strictly in sector order (only the next gate can be captured).
  * - Builds reusable gate meshes + a tall additive beacon column in one group
  *   owned by this module (disposed in `dispose()`).
  * - Timing, gate checks and the DOM overlay only run while `status` is
@@ -20,17 +33,14 @@ import type {
  *   `horizon-drive.sprint.v1`.
  */
 
-const SPRINT_KEY = 'horizon-drive.sprint.v1';
+export const SPRINT_KEY = 'horizon-drive.sprint.v1';
 
 // Course geometry
-const GATE_COUNT = 10;
-const FIRST_GATE_AHEAD = 260; // meters along the loop from the start sample
-const MIN_CATCH_RADIUS = 13; // meters
-const CATCH_RADIUS_FACTOR = 0.85; // × road width
-const DEFAULT_ROAD_WIDTH = 14;
+export const GATE_COUNT = 10;
+const FIRST_GATE_AHEAD = 260; // meters along the loop from the start arc
 
 // Gate arch dimensions (meters)
-const PYLON_CLEARANCE = 0.6; // beyond each asphalt edge
+const PYLON_CLEARANCE = 0.6; // beyond shoulder edge / barrier face
 const PYLON_SIZE = 0.46;
 const PYLON_HEIGHT = 3.1;
 const BEAM_HEIGHT = 2.6; // top beam center above the road
@@ -67,22 +77,34 @@ const ARROW_ROT: readonly string[] = Array.from(
 
 type SprintStatus = SprintState['status'];
 
-interface GatePlacement {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-}
-
 interface GateMaterials {
   frame: THREE.MeshStandardMaterial;
   beam: THREE.MeshStandardMaterial;
 }
 
 interface Gate {
+  index: number;
+  /** Exact arc length of the gate plane along the course spline (m). */
+  arc: number;
+  /** Centreline arch position (visual group origin) and yaw. */
   x: number;
   y: number;
   z: number;
+  yaw: number;
+  /** Unit travel-direction tangent across the gate plane (+ = ahead). */
+  tx: number;
+  tz: number;
+  /** Unit right vector of the travel direction (+ = lateral centre side). */
+  rx: number;
+  rz: number;
+  /** Corridor centre on the gate plane (metrics, beacon target). */
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  /** Half-width of the drivable capture corridor around `lateralCenter` (m). */
+  halfWidth: number;
+  /** Signed lateral offset of the corridor centre from the centerline (m). */
+  lateralCenter: number;
   group: THREE.Group;
   pylonL: THREE.Mesh;
   pylonR: THREE.Mesh;
@@ -157,16 +179,6 @@ function buildOverlayDom(root: HTMLElement): OverlayDom {
   };
 }
 
-function finiteOr(value: number, fallback: number): number {
-  return Number.isFinite(value) ? value : fallback;
-}
-
-/** Positive modulo for loop distances. */
-function wrap(value: number, modulus: number): number {
-  const r = value % modulus;
-  return r < 0 ? r + modulus : r;
-}
-
 /** `M:SS.mmm` with display truncation to whole milliseconds. */
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00.000';
@@ -190,54 +202,350 @@ function isUsableSpline(spline: RoadSpline | null | undefined): spline is RoadSp
   );
 }
 
-/** Highway loop if present, otherwise the longest usable closed spline. */
-function pickCourse(roads: RoadQuery | null | undefined): RoadSpline | null {
-  const splines = roads?.splines;
-  if (!Array.isArray(splines) || splines.length === 0) return null;
-  for (const spline of splines) {
-    if (!isUsableSpline(spline)) continue;
-    if (typeof spline.id === 'string' && spline.id.toLowerCase().includes('highway')) {
-      return spline;
-    }
-  }
-  let longest: RoadSpline | null = null;
-  for (const spline of splines) {
-    if (!isUsableSpline(spline) || !spline.closed) continue;
-    if (!longest || spline.length > longest.length) longest = spline;
-  }
-  return longest;
+// ----------------------------------------------------------- route metadata
+
+/** Exact-arc centerline pose (same shape as `Roads.centerlinePose`). */
+export interface SprintArcPose {
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  tz: number;
+  s: number;
 }
 
 /**
- * Nearest spline sample to an arc distance, accounting for loop wrap-around.
- * Gates snap to real samples so they sit exactly on the road centerline.
+ * Declarative course definition: which road to pick (explicit spline id and
+ * profile kind, never id substring matching) and how the sprint is laid out.
  */
-function nearestSample(spline: RoadSpline, targetDistance: number): RoadSample | null {
-  const samples = spline.samples;
-  const n = samples.length;
-  if (n === 0) return null;
-  const length = spline.length;
-  const target = wrap(targetDistance, length);
-  let best: RoadSample | null = null;
-  let bestDiff = Infinity;
-  for (let i = 0; i < n; i++) {
-    const sample = samples[i];
-    if (!sample || !sample.point) continue;
-    const d = sample.distance;
-    if (!Number.isFinite(d)) continue;
-    const raw = Math.abs(wrap(d - target, length));
-    const diff = Math.min(raw, length - raw);
+export interface SprintCourseSelector {
+  courseId: string;
+  /** Exact spline id of the host road in the static network. */
+  splineId: string;
+  /** Required `RoadProfile.kind` of the selected spline. */
+  profileKind: RoadKind;
+  /** Exact arc length where the run starts (m). */
+  startArc: number;
+  /** Arc distance from `startArc` to the first gate (m). */
+  firstGateAhead: number;
+  /** Number of gates; the last gate is also the finish line. */
+  gateCount: number;
+  /** +1 = along the spline tangent, -1 = against it. */
+  direction: 1 | -1;
+}
+
+export const SPRINT_COURSE_ID = 'highway-sprint';
+
+export const SPRINT_COURSE_SPEC: SprintCourseSelector = Object.freeze({
+  courseId: SPRINT_COURSE_ID,
+  splineId: 'highway',
+  profileKind: 'highway',
+  startArc: 0,
+  firstGateAhead: FIRST_GATE_AHEAD,
+  gateCount: GATE_COUNT,
+  direction: 1,
+});
+
+/**
+ * Pure sprint route metadata, independent of three.js meshes. Lateral values
+ * (`startLateral`, `gateLateralCenters`, `corridor`) are signed offsets from
+ * the centerline along the course-direction right vector (+ = right of travel);
+ * the capture corridor for a gate is
+ * `|lateral - gateLateralCenters[i]| <= gateHalfWidths[i]`.
+ */
+export interface SprintCourse {
+  courseId: string;
+  /** Spline id of the resolved road (e.g. `highway`). */
+  splineId: string;
+  /** Profile kind of the resolved road (e.g. `highway`). */
+  profileKind: RoadKind;
+  /** Exact arc length where the run starts (m, wrapped to [0, length)). */
+  startArc: number;
+  /** Start lateral offset (+ = right of travel direction, m). */
+  startLateral: number;
+  /** +1 = gates run along spline tangent, -1 = against it. */
+  direction: 1 | -1;
+  /** Exact gate arcs in order; the last entry is the finish gate. */
+  gateArcs: readonly number[];
+  /** Half-width of the drivable capture corridor at each gate (m). */
+  gateHalfWidths: readonly number[];
+  /** Lateral centre of each gate's capture corridor (+ = right of travel, m). */
+  gateLateralCenters: readonly number[];
+  /** Exact finish-line arc (equals the last entry of `gateArcs`). */
+  finishArc: number;
+  /** Loop length of the course spline (m). */
+  length: number;
+  /** Profile-derived drivable corridor in the travel frame (m). */
+  corridor: { readonly inner: number; readonly outer: number };
+}
+
+/** Alias matching the plan's `SprintRouteMetadata` name. */
+export type SprintRouteMetadata = SprintCourse;
+
+/** Additive snapshot fields exposing route metadata and the next gate plane. */
+export interface SprintNextGateState {
+  index: number;
+  arc: number;
+  /** Corridor centre on the gate plane (metrics target / teleport anchor). */
+  x: number;
+  z: number;
+  /** Centerline arch position. */
+  cx: number;
+  cz: number;
+  /** Unit tangent in the course direction across the gate plane. */
+  tx: number;
+  tz: number;
+  /** Unit right vector of the course direction. */
+  rx: number;
+  rz: number;
+  halfWidth: number;
+  lateralCenter: number;
+}
+
+export interface SprintSnapshotState extends SprintState {
+  courseId: string | null;
+  splineId: string | null;
+  direction: 1 | -1;
+  startArc: number;
+  startLateral: number;
+  finishArc: number;
+  gateArcs: number[];
+  gateHalfWidths: number[];
+  gateLateralCenters: number[];
+  nextGate: SprintNextGateState | null;
+}
+
+interface SprintRoads extends RoadQuery {
+  profileOf?(spline: RoadSpline): RoadProfile;
+  centerlinePoseById?(id: string, arc: number): SprintArcPose | null;
+  centerlinePose?(spline: RoadSpline, arc: number): SprintArcPose;
+}
+
+/**
+ * Drivable lateral corridor on the course-direction side of `profile`, in the
+ * travel frame (+ = right of travel). Derived from the lane centres, lane
+ * width and paved edge margin, clamped to the paved half-width and never
+ * crossing to the oncoming side of the centerline.
+ */
+export function corridorForProfile(profile: RoadProfile): { inner: number; outer: number } {
+  const half = profile.width * 0.5;
+  const lanes = Math.max(1, Math.floor(profile.lanesPerDir));
+  const laneWidth = profile.laneWidth > 0 ? profile.laneWidth : profile.width / (lanes * 2);
+  // `laneCentersByDir` are right-side offsets for one direction of travel, so
+  // the drivable corridor is the same in the travel frame for either direction.
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < lanes; i++) {
+    const c = laneCenterOf(profile, i, 1);
+    lo = Math.min(lo, c - laneWidth * 0.5);
+    hi = Math.max(hi, c + laneWidth * 0.5);
+  }
+  const edgeMargin = Math.max(0, profile.edgeMargin || 0);
+  // Expand outward on the direction side, never across the centerline.
+  lo = Math.max(0, Math.min(lo, half));
+  hi = Math.min(half, hi + edgeMargin);
+  if (!(hi - lo > 0.5) || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+    return { inner: 0, outer: half };
+  }
+  return { inner: lo, outer: hi };
+}
+
+/** Start lateral: lane centre nearest the corridor midpoint (m, travel frame). */
+function startLateralFor(profile: RoadProfile, corridor: { inner: number; outer: number }): number {
+  const mid = (corridor.inner + corridor.outer) * 0.5;
+  const lanes = Math.max(1, Math.floor(profile.lanesPerDir));
+  let best = mid;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < lanes; i++) {
+    const c = laneCenterOf(profile, i, 1);
+    if (c < corridor.inner - 1e-6 || c > corridor.outer + 1e-6) continue;
+    const diff = Math.abs(c - mid);
     if (diff < bestDiff) {
       bestDiff = diff;
-      best = sample;
+      best = c;
     }
   }
-  return best;
+  return Math.min(corridor.outer, Math.max(corridor.inner, best));
+}
+
+/**
+ * Gate arch pylon offset from the centerline: outside the gravelt shoulder
+ * edge and any barrier, plus a fixed clearance. Profile-driven (no hardcoded
+ * lane count or width).
+ */
+export function pylonOffsetFor(profile: RoadProfile): number {
+  const half = profile.width * 0.5;
+  let offset = shoulderEdgeOffset(profile);
+  if (profile.barrier) {
+    const barrierOuter = half + profile.barrier.offsetFromEdge + profile.barrier.thickness * 0.5;
+    if (barrierOuter > offset) offset = barrierOuter;
+  }
+  if (profile.curb) {
+    const curbOuter = half + profile.curb.width;
+    if (curbOuter > offset) offset = curbOuter;
+  }
+  return offset + PYLON_CLEARANCE;
+}
+
+function profileOfSpline(roads: RoadQuery, spline: RoadSpline): RoadProfile {
+  const hook = roads as SprintRoads;
+  if (typeof hook.profileOf === 'function') {
+    try {
+      const profile = hook.profileOf(spline);
+      if (profile && Array.isArray(profile.laneCentersByDir)) return profile;
+    } catch {
+      /* fall back to the shared profile factory */
+    }
+  }
+  return profileForRoad(spline.id, spline.width);
+}
+
+/**
+ * Explicit course selection: exact spline id + profile kind, then the longest
+ * closed loop of the requested profile kind, then the longest closed loop.
+ */
+export function selectSprintSpline(
+  roads: RoadQuery | null | undefined,
+  spec: SprintCourseSelector = SPRINT_COURSE_SPEC,
+): RoadSpline | null {
+  const splines = roads?.splines;
+  if (!roads || !Array.isArray(splines) || splines.length === 0) return null;
+  const usable: RoadSpline[] = [];
+  for (const spline of splines) if (isUsableSpline(spline)) usable.push(spline);
+  if (usable.length === 0) return null;
+
+  for (const spline of usable) {
+    if (spline.id === spec.splineId && profileOfSpline(roads, spline).kind === spec.profileKind) {
+      return spline;
+    }
+  }
+
+  let best: RoadSpline | null = null;
+  for (const spline of usable) {
+    if (!spline.closed) continue;
+    if (profileOfSpline(roads, spline).kind !== spec.profileKind) continue;
+    if (!best || spline.length > best.length) best = spline;
+  }
+  if (best) return best;
+
+  for (const spline of usable) {
+    if (!spline.closed) continue;
+    if (!best || spline.length > best.length) best = spline;
+  }
+  return best ?? usable[0];
+}
+
+/**
+ * Exact-arc centerline pose interpolated from the committed spline samples
+ * (fallback when the road network does not expose `centerlinePoseById`).
+ */
+export function interpolateCenterlinePose(
+  spline: RoadSpline,
+  arc: number,
+  out?: SprintArcPose,
+): SprintArcPose {
+  const pose: SprintArcPose = out ?? { x: 0, y: 0, z: 0, tx: 0, tz: 1, s: 0 };
+  const samples = spline.samples;
+  const n = samples.length;
+  const length = spline.length;
+  const target = spline.closed && length > 0 ? wrapArc(arc, length) : Math.min(Math.max(arc, 0), length);
+  pose.s = target;
+  if (n === 0) {
+    pose.x = pose.y = pose.z = 0;
+    pose.tx = 0;
+    pose.tz = 1;
+    return pose;
+  }
+  if (n === 1) {
+    const p = samples[0].point;
+    const t = samples[0].tangent;
+    pose.x = p.x;
+    pose.y = p.y;
+    pose.z = p.z;
+    pose.tx = t.x;
+    pose.tz = t.z;
+    return pose;
+  }
+  let lo = 0;
+  let hi = spline.closed ? n : n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid].distance <= target) lo = mid;
+    else hi = mid;
+  }
+  const ia = Math.min(lo, n - 1);
+  const ib = (ia + 1) % n;
+  const a = samples[ia].point;
+  const b = samples[ib].point;
+  const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+  const segStart = samples[ia].distance;
+  const segSpan =
+    ib === 0
+      ? Math.max(1e-6, length - segStart)
+      : Math.max(1e-6, samples[ib].distance - segStart);
+  const t = Math.min(1, Math.max(0, (target - segStart) / segSpan));
+  pose.x = a.x + (b.x - a.x) * t;
+  pose.y = a.y + (b.y - a.y) * t;
+  pose.z = a.z + (b.z - a.z) * t;
+  const a2 = samples[ia].tangent;
+  const b2 = samples[ib].tangent;
+  let tx = a2.x + (b2.x - a2.x) * t;
+  let tz = a2.z + (b2.z - a2.z) * t;
+  const hl = Math.hypot(tx, tz);
+  if (hl > 1e-6) {
+    tx /= hl;
+    tz /= hl;
+  } else if (segLen > 1e-6) {
+    tx = (b.x - a.x) / segLen;
+    tz = (b.z - a.z) / segLen;
+  } else {
+    tx = 0;
+    tz = 1;
+  }
+  pose.tx = tx;
+  pose.tz = tz;
+  return pose;
+}
+
+/** Build pure route metadata for a resolved spline + profile. */
+export function buildSprintCourse(
+  spline: RoadSpline,
+  profile: RoadProfile,
+  spec: SprintCourseSelector = SPRINT_COURSE_SPEC,
+): SprintCourse {
+  const length = spline.length;
+  const count = Math.max(1, Math.floor(spec.gateCount));
+  const spacing = length / count;
+  const startArc = spline.closed ? wrapArc(spec.startArc, length) : Math.min(Math.max(spec.startArc, 0), length);
+  const gateArcs: number[] = [];
+  const dir = spec.direction < 0 ? -1 : 1;
+  for (let i = 0; i < count; i++) {
+    const raw = startArc + dir * (spec.firstGateAhead + i * spacing);
+    gateArcs.push(spline.closed ? wrapArc(raw, length) : Math.min(Math.max(raw, 0), length));
+  }
+  const corridor = corridorForProfile(profile);
+  const center = (corridor.inner + corridor.outer) * 0.5;
+  const half = (corridor.outer - corridor.inner) * 0.5;
+  return {
+    courseId: spec.courseId,
+    splineId: spline.id,
+    profileKind: profile.kind,
+    startArc,
+    startLateral: startLateralFor(profile, corridor),
+    direction: spec.direction,
+    gateArcs,
+    gateHalfWidths: gateArcs.map(() => half),
+    gateLateralCenters: gateArcs.map(() => center),
+    finishArc: gateArcs[gateArcs.length - 1],
+    length,
+    corridor: { inner: corridor.inner, outer: corridor.outer },
+  };
 }
 
 export class SprintMode {
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
+  private readonly roads: RoadQuery;
   private readonly overlayRoot: HTMLElement;
 
   // Overlay DOM
@@ -258,11 +566,12 @@ export class SprintMode {
 
   // Course
   private spline: RoadSpline | null = null;
+  private profile: RoadProfile | null = null;
+  private course: SprintCourse | null = null;
   private startX = 0;
   private startY = 0;
   private startZ = 0;
   private startYaw = 0;
-  private catchRadius = MIN_CATCH_RADIUS;
   private gates: Gate[] = [];
   private gateGroup: THREE.Group | null = null;
   private beaconGroup: THREE.Group | null = null;
@@ -288,6 +597,10 @@ export class SprintMode {
   private newBest = false;
   private carX = 0;
   private carZ = 0;
+  /** Previous accepted car position from the last update (plane crossing). */
+  private prevX = 0;
+  private prevZ = 0;
+  private hasPrevPos = false;
   private heading = 0;
   private animTime = 0;
   private finishRemaining = 0;
@@ -302,6 +615,7 @@ export class SprintMode {
   ) {
     this.scene = scene;
     this.world = world;
+    this.roads = roads;
     this.overlayRoot = overlayRoot;
     this.bestTime = this.loadBest();
 
@@ -315,7 +629,7 @@ export class SprintMode {
     this.cardBestEl = ui.cardBest;
     this.newBestEl = ui.newBest;
 
-    this.buildCourse(pickCourse(roads));
+    this.buildCourse(roads);
     this.applyGateStates();
   }
 
@@ -334,6 +648,9 @@ export class SprintMode {
     this.cardVisible = false;
     this.carX = this.startX;
     this.carZ = this.startZ;
+    this.prevX = this.startX;
+    this.prevZ = this.startZ;
+    this.hasPrevPos = true;
     this.heading = this.startYaw;
     this.computeMetrics();
 
@@ -357,6 +674,7 @@ export class SprintMode {
     this.lastTime = null;
     this.finishRemaining = 0;
     this.cardVisible = false;
+    this.hasPrevPos = false;
     this.animTime = 0;
     this.resetPulse();
     this.applyGateStates();
@@ -379,7 +697,7 @@ export class SprintMode {
       return;
     }
 
-    // Running: accumulate time, track the car and test the next gate in 2D.
+    // Running: accumulate time, track the car and test the next gate plane.
     this.elapsed += step;
     if (!Number.isFinite(this.elapsed)) this.elapsed = 0;
     this.animTime += step;
@@ -393,14 +711,20 @@ export class SprintMode {
     }
 
     if (Number.isFinite(px) && Number.isFinite(pz)) {
+      const prevValid = this.hasPrevPos;
+      const fromX = this.prevX;
+      const fromZ = this.prevZ;
       this.carX = px;
       this.carZ = pz;
+      this.prevX = px;
+      this.prevZ = pz;
+      this.hasPrevPos = true;
       this.computeMetrics();
-      const gate = this.gates[this.gateIndex];
-      if (gate) {
-        const dx = gate.x - px;
-        const dz = gate.z - pz;
-        if (Math.hypot(dx, dz) < this.catchRadius) this.advanceGate();
+      if (prevValid && this.status === 'running') {
+        const gate = this.gates[this.gateIndex];
+        if (gate && this.crossedGate(gate, fromX, fromZ, px, pz, telemetry)) {
+          this.advanceGate();
+        }
       }
     }
 
@@ -417,7 +741,17 @@ export class SprintMode {
     if (this.gateGroup) this.gateGroup.visible = visible;
   }
 
-  getState(): SprintState {
+  /** Current route metadata (null when no usable course was resolved). */
+  getCourse(): SprintCourse | null {
+    return this.course;
+  }
+
+  getState(): SprintSnapshotState {
+    const course = this.course;
+    const next =
+      this.status === 'running' && this.gateIndex >= 0 && this.gateIndex < this.gates.length
+        ? this.gates[this.gateIndex]
+        : null;
     return {
       status: this.status,
       elapsed: this.elapsed,
@@ -428,6 +762,31 @@ export class SprintMode {
       bestTime: this.bestTime,
       lastTime: this.lastTime,
       newBest: this.newBest,
+      courseId: course ? course.courseId : null,
+      splineId: course ? course.splineId : null,
+      direction: course ? course.direction : 1,
+      startArc: course ? course.startArc : 0,
+      startLateral: course ? course.startLateral : 0,
+      finishArc: course ? course.finishArc : 0,
+      gateArcs: course ? course.gateArcs.slice() : [],
+      gateHalfWidths: course ? course.gateHalfWidths.slice() : [],
+      gateLateralCenters: course ? course.gateLateralCenters.slice() : [],
+      nextGate: next
+        ? {
+            index: next.index,
+            arc: next.arc,
+            x: next.targetX,
+            z: next.targetZ,
+            cx: next.x,
+            cz: next.z,
+            tx: next.tx,
+            tz: next.tz,
+            rx: next.rx,
+            rz: next.rz,
+            halfWidth: next.halfWidth,
+            lateralCenter: next.lateralCenter,
+          }
+        : null,
     };
   }
 
@@ -465,6 +824,9 @@ export class SprintMode {
     this.beaconCoreMat = null;
     this.beaconHaloMat = null;
     this.spline = null;
+    this.profile = null;
+    this.course = null;
+    this.hasPrevPos = false;
 
     const root = this.overlayRoot;
     root.classList.remove('sp-running', 'sp-finished');
@@ -522,52 +884,50 @@ export class SprintMode {
     return { frame, beam };
   }
 
-  private buildCourse(spline: RoadSpline | null): void {
-    if (!spline) return;
-
-    const startSample = spline.samples[0];
-    if (!startSample || !startSample.point) return;
-    const startX = startSample.point.x;
-    const startZ = startSample.point.z;
-    if (!Number.isFinite(startX) || !Number.isFinite(startZ)) return;
-    const startY = this.safeHeight(startX, startZ, startSample.point.y);
-    const st = startSample.tangent;
-    const startYaw =
-      st && Number.isFinite(st.x) && Number.isFinite(st.z) ? Math.atan2(st.x, st.z) : 0;
-
-    const length = spline.length;
-    const spacing = length / GATE_COUNT;
-    const rawWidth = finiteOr(spline.width, DEFAULT_ROAD_WIDTH);
-    const width = rawWidth > 0 ? rawWidth : DEFAULT_ROAD_WIDTH;
-    const halfWidth = width * 0.5;
-
-    const placements: GatePlacement[] = [];
-    for (let i = 0; i < GATE_COUNT; i++) {
-      const sample = nearestSample(spline, FIRST_GATE_AHEAD + i * spacing);
-      if (!sample) return;
-      const p = sample.point;
-      const t = sample.tangent;
-      if (
-        !p ||
-        !t ||
-        !Number.isFinite(p.x) ||
-        !Number.isFinite(p.z) ||
-        !Number.isFinite(t.x) ||
-        !Number.isFinite(t.z)
-      ) {
-        return;
+  private exactPose(spline: RoadSpline, arc: number): SprintArcPose {
+    const hook = this.roads as SprintRoads;
+    if (typeof hook.centerlinePoseById === 'function') {
+      try {
+        const pose = hook.centerlinePoseById(spline.id, arc);
+        if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)) return pose;
+      } catch {
+        /* fall through to local interpolation */
       }
-      placements.push({
-        x: p.x,
-        y: this.safeHeight(p.x, p.z, p.y),
-        z: p.z,
-        yaw: Math.atan2(t.x, t.z),
-      });
     }
+    if (typeof hook.centerlinePose === 'function') {
+      try {
+        const pose = hook.centerlinePose(spline, arc);
+        if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)) return pose;
+      } catch {
+        /* fall through to local interpolation */
+      }
+    }
+    return interpolateCenterlinePose(spline, arc);
+  }
+
+  private buildCourse(roads: RoadQuery): void {
+    const spline = selectSprintSpline(roads, SPRINT_COURSE_SPEC);
+    if (!spline) return;
+    const profile = profileOfSpline(roads, spline);
+    const course = buildSprintCourse(spline, profile, SPRINT_COURSE_SPEC);
+    const dir = course.direction;
+
+    const startPose = this.exactPose(spline, course.startArc);
+    if (!Number.isFinite(startPose.x) || !Number.isFinite(startPose.z)) return;
+    const startLen = Math.hypot(startPose.tx, startPose.tz);
+    if (!(startLen > 1e-6)) return;
+    const stx = (startPose.tx / startLen) * dir;
+    const stz = (startPose.tz / startLen) * dir;
+    const srx = stz;
+    const srz = -stx;
+    const startX = startPose.x + srx * course.startLateral;
+    const startZ = startPose.z + srz * course.startLateral;
+    const startY = this.safeHeight(startX, startZ, startPose.y);
+    const startYaw = Math.atan2(stx, stz);
 
     // Shared resources: geometry per part, materials per gate state.
-    const offset = halfWidth + PYLON_CLEARANCE;
-    const span = offset * 2 + PYLON_SIZE;
+    const pylonOffset = pylonOffsetFor(profile);
+    const span = pylonOffset * 2 + PYLON_SIZE;
     const pylonGeo = this.ownGeometry(
       new THREE.BoxGeometry(PYLON_SIZE, PYLON_HEIGHT, PYLON_SIZE),
     );
@@ -649,20 +1009,37 @@ export class SprintMode {
     gateGroup.name = 'sprint-gates';
 
     const gates: Gate[] = [];
-    for (let i = 0; i < placements.length; i++) {
-      const p = placements[i];
+    const gateCount = course.gateArcs.length;
+    for (let i = 0; i < gateCount; i++) {
+      const arc = course.gateArcs[i];
+      const pose = this.exactPose(spline, arc);
+      if (!Number.isFinite(pose.x) || !Number.isFinite(pose.z)) return;
+      const tl = Math.hypot(pose.tx, pose.tz);
+      if (!(tl > 1e-6)) return;
+      const tx = (pose.tx / tl) * dir;
+      const tz = (pose.tz / tl) * dir;
+      const rx = tz;
+      const rz = -tx;
+      const lateralCenter = course.gateLateralCenters[i];
+      const halfWidth = course.gateHalfWidths[i];
+      const targetX = pose.x + rx * lateralCenter;
+      const targetZ = pose.z + rz * lateralCenter;
+      const yaw = Math.atan2(tx, tz);
+      const y = this.safeHeight(pose.x, pose.z, pose.y);
+      const targetY = this.safeHeight(targetX, targetZ, pose.y);
+
       const group = new THREE.Group();
       group.name = `sprint-gate-${i}`;
-      group.position.set(p.x, p.y, p.z);
-      group.rotation.y = p.yaw;
+      group.position.set(pose.x, y, pose.z);
+      group.rotation.y = yaw;
 
       const pylonL = new THREE.Mesh(pylonGeo, upcomingMats.frame);
       pylonL.name = `sprint-gate-${i}-pylon-l`;
-      pylonL.position.set(-offset, PYLON_HEIGHT * 0.5, 0);
+      pylonL.position.set(-pylonOffset, PYLON_HEIGHT * 0.5, 0);
 
       const pylonR = new THREE.Mesh(pylonGeo, upcomingMats.frame);
       pylonR.name = `sprint-gate-${i}-pylon-r`;
-      pylonR.position.set(offset, PYLON_HEIGHT * 0.5, 0);
+      pylonR.position.set(pylonOffset, PYLON_HEIGHT * 0.5, 0);
 
       const beam = new THREE.Mesh(beamGeo, upcomingMats.beam);
       beam.name = `sprint-gate-${i}-beam`;
@@ -670,7 +1047,27 @@ export class SprintMode {
 
       group.add(pylonL, pylonR, beam);
       gateGroup.add(group);
-      gates.push({ x: p.x, y: p.y, z: p.z, group, pylonL, pylonR, beam });
+      gates.push({
+        index: i,
+        arc,
+        x: pose.x,
+        y,
+        z: pose.z,
+        yaw,
+        tx,
+        tz,
+        rx,
+        rz,
+        targetX,
+        targetY,
+        targetZ,
+        halfWidth,
+        lateralCenter,
+        group,
+        pylonL,
+        pylonR,
+        beam,
+      });
     }
 
     const beaconGroup = new THREE.Group();
@@ -684,11 +1081,12 @@ export class SprintMode {
     gateGroup.add(beaconGroup);
 
     this.spline = spline;
+    this.profile = profile;
+    this.course = course;
     this.startX = startX;
     this.startY = startY;
     this.startZ = startZ;
     this.startYaw = startYaw;
-    this.catchRadius = Math.max(MIN_CATCH_RADIUS, width * CATCH_RADIUS_FACTOR);
     this.gates = gates;
     this.gateCount = gates.length;
     this.gateGroup = gateGroup;
@@ -700,6 +1098,7 @@ export class SprintMode {
     this.passedMats = passedMats;
     this.beaconCoreMat = coreMat;
     this.beaconHaloMat = haloMat;
+    this.hasPrevPos = false;
 
     this.scene.add(gateGroup);
   }
@@ -713,11 +1112,52 @@ export class SprintMode {
       this.bearingToNext = 0;
       return;
     }
-    const dx = gate.x - this.carX;
-    const dz = gate.z - this.carZ;
+    const dx = gate.targetX - this.carX;
+    const dz = gate.targetZ - this.carZ;
     const dist = Math.hypot(dx, dz);
     this.distanceToNext = dist;
     this.bearingToNext = dist > 1e-9 ? Math.atan2(dx, dz) : 0;
+  }
+
+  /**
+   * Signed-plane gate capture: previous position strictly behind the plane
+   * and current position on/ahead of it (travel direction), current lateral
+   * inside the profile-derived gate corridor, and on pavement. Tested only for
+   * the gate at `gateIndex`, so sector order is enforced.
+   */
+  private crossedGate(
+    gate: Gate,
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    telemetry: CarTelemetry | null | undefined,
+  ): boolean {
+    const dx = gate.x;
+    const dz = gate.z;
+    const dFrom = (fromX - dx) * gate.tx + (fromZ - dz) * gate.tz;
+    const dTo = (toX - dx) * gate.tx + (toZ - dz) * gate.tz;
+    if (!(dFrom < 0) || !(dTo >= 0)) return false;
+
+    const lateral = (toX - dx) * gate.rx + (toZ - dz) * gate.rz;
+    if (!(Math.abs(lateral - gate.lateralCenter) <= gate.halfWidth + 1e-6)) {
+      return false;
+    }
+    return this.isOnPavement(toX, toZ, telemetry);
+  }
+
+  /** True when the point is classified as paved asphalt (guarded fallback). */
+  private isOnPavement(x: number, z: number, telemetry?: CarTelemetry | null): boolean {
+    try {
+      const surface = this.world.surfaceAt(x, z);
+      if (typeof surface === 'string' && surface !== 'asphalt') return false;
+    } catch {
+      /* world sampler has no surface classifier: rely on telemetry/corridor */
+    }
+    if (telemetry && typeof telemetry.surface === 'string') {
+      if (telemetry.surface !== 'asphalt') return false;
+    }
+    return true;
   }
 
   private advanceGate(): void {
