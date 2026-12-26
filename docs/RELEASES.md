@@ -79,9 +79,10 @@ release-prep commit closes the version.
 - [ ] Update `STATE.md`, `QA.md`, `TASKS.md`, release handoff, `ARCHITECTURE.md`.
 - [ ] Commit as `release: vX.Y.Z` on the feature branch; push the feature
       branch only.
-- [ ] Pre-commit hygiene grep over the staged tree: no `/Users/`, `/home/`,
-      `/private/var`, MAC addresses, IPv6 link-local, `pid`/`build` numbers,
-      tokens/cookies, raw logs/captures.
+- [ ] Pre-commit hygiene grep over the staged tree (pattern in `AGENTS.md`):
+      no absolute user-home or machine temp paths, MAC addresses, link-local
+      IPv6 addresses, process/build numbers, tokens/cookies, raw logs or
+      captures.
 - [ ] Re-run `npm run check` + full local QA on the release-prep commit.
 
 ### 4. Approval and landing (never before explicit approval)
