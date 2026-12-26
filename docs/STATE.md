@@ -98,7 +98,13 @@ until each release is approved.
   colliders; traffic prev-pose + post-SAT static re-check; persistent deer
   colliders; swept camera boom + `cameraClearance()`; `qa:solid` 79 checks
   (0 console issues), `qa:aaa` 22/22, `qa:endless` 18/18, `qa:pov` 106/106,
-  `qa:lanes` 27/27. Deployed: PENDING.
+  `qa:lanes` 27/27. Deployed: Worker version
+  `519a8c8b-68fc-40f7-9cda-e93b1098ed51`, bundle `assets/index-Coyi5P8T.js`
+  + `assets/index-DzFokzJr.css`. Live QA (0 console issues): `qa:solid`
+  79/79, `qa:lanes` 27/27, `qa:aaa` 22/22, `qa:endless` 18/18, `qa:smoke`
+  pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage`
+  36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass,
+  `qa:preview` 21/21, `qa:pov` 106/106.
 - Next: W18 roads/junctions/highway/streaming, W19 Horizon Ring + Time
   Trial (v0.6.0), then W20–W23 (v0.7.0).
 
