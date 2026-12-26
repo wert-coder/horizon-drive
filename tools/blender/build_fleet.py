@@ -111,9 +111,10 @@ def render_previews(name, render_dir):
     cam = bpy.data.objects.new('CockpitCam', cd)
     sc.collection.objects.link(cam)
     cam.location = tuple(eye.location)
+    ex = eye.location.x
     tgt = bpy.data.objects.new('CockpitTarget', None)
     sc.collection.objects.link(tgt)
-    tgt.location = (0.0, eye.location.y - 10.0, eye.location.z - 10.0 * math.tan(math.radians(5.0)))
+    tgt.location = (ex, eye.location.y - 10.0, eye.location.z - 10.0 * math.tan(math.radians(5.0)))
     con = cam.constraints.new('TRACK_TO')
     con.target = tgt
     con.track_axis = 'TRACK_NEGATIVE_Z'
@@ -138,12 +139,12 @@ def render_previews(name, render_dir):
         bg.inputs[0].default_value = (0.46, 0.58, 0.78, 1.0)
         bg.inputs[1].default_value = 1.1
     for nm, loc, energy, size, tgt in (
-        ('CockpitKey', (0.35, eye.location.y - 0.42, eye.location.z + 0.02), 9.0, 0.7,
-         (0.0, eye.location.y - 0.55, eye.location.z - 0.24)),
-        ('CockpitFill', (-0.35, eye.location.y + 0.16, eye.location.z + 0.04), 3.0, 0.5,
-         (0.0, eye.location.y - 0.45, eye.location.z - 0.18)),
-        ('CockpitDash', (0.0, eye.location.y - 0.22, eye.location.z + 0.12), 2.5, 0.5,
-         (0.0, eye.location.y - 0.9, eye.location.z - 0.25)),
+        ('CockpitKey', (ex + 0.18, eye.location.y - 0.42, eye.location.z + 0.02), 9.0, 0.7,
+         (ex, eye.location.y - 0.55, eye.location.z - 0.24)),
+        ('CockpitFill', (ex - 0.25, eye.location.y + 0.16, eye.location.z + 0.04), 3.0, 0.5,
+         (ex, eye.location.y - 0.45, eye.location.z - 0.18)),
+        ('CockpitDash', (ex, eye.location.y - 0.22, eye.location.z + 0.12), 2.5, 0.5,
+         (ex, eye.location.y - 0.9, eye.location.z - 0.25)),
     ):
         ld = bpy.data.lights.new(nm, 'AREA')
         ld.energy = energy

@@ -21,17 +21,17 @@ TAU = math.pi * 2
 
 def make_fleet_materials():
     M = car_lib.make_materials()
-    # Brighter than pure black so cockpit shapes read in the driver POV.
-    M['Interior'] = car_lib.mat('Interior', (0.065, 0.068, 0.078), metallic=0.0, rough=0.72)
-    M['InteriorAccent'] = car_lib.mat('InteriorAccent', (0.27, 0.28, 0.31),
-                                      metallic=0.85, rough=0.32)
-    M['InteriorScreen'] = car_lib.mat('InteriorScreen', (0.012, 0.018, 0.024),
-                                      metallic=0.2, rough=0.15,
-                                      emission=(0.10, 0.34, 0.58), strength=1.1)
-    M['InteriorGlow'] = car_lib.mat('InteriorGlow', (0.70, 0.24, 0.04),
+    # Dark, low-gloss cabin materials so the windshield stays the bright focus.
+    M['Interior'] = car_lib.mat('Interior', (0.030, 0.032, 0.038), metallic=0.0, rough=0.84)
+    M['InteriorAccent'] = car_lib.mat('InteriorAccent', (0.150, 0.160, 0.185),
+                                      metallic=0.80, rough=0.34)
+    M['InteriorScreen'] = car_lib.mat('InteriorScreen', (0.008, 0.010, 0.014),
+                                      metallic=0.25, rough=0.12,
+                                      emission=(0.06, 0.20, 0.34), strength=0.38)
+    M['InteriorGlow'] = car_lib.mat('InteriorGlow', (0.50, 0.19, 0.04),
                                     metallic=0.1, rough=0.3,
-                                    emission=(1.0, 0.42, 0.08), strength=2.4)
-    M['Seat'] = car_lib.mat('Seat', (0.090, 0.048, 0.038), metallic=0.0, rough=0.62)
+                                    emission=(1.0, 0.45, 0.12), strength=1.8)
+    M['Seat'] = car_lib.mat('Seat', (0.060, 0.032, 0.026), metallic=0.0, rough=0.64)
     M['BedLiner'] = car_lib.mat('BedLiner', (0.024, 0.025, 0.028), metallic=0.0, rough=0.88)
     M['Mirror'] = car_lib.mat('Mirror', (0.14, 0.16, 0.20), metallic=1.0, rough=0.04)
     return M
@@ -418,11 +418,15 @@ def _ceiling_section(y, wb, base, top, inset=0.032, wf=0.93, drop=0.22):
 
 
 def build_interior(M, body_empty, ck):
-    """Cockpit readable from the spec driver eye: dash + binnacle + glowing
-    cluster, A/B pillars, header, roof lining, door cards, seats, console,
-    rear-view mirror and a tilted three-spoke steering wheel.
+    """Cockpit readable from the spec driver eye (left-hand drive): dark
+    dash with a slim instrument binnacle and subtle digital gauges, centre
+    screen, thin A/B pillars and header, folded visors, tucked-away roof
+    lining, door cards, seats, console, compact header-mounted mirror and a
+    slim three-spoke steering wheel.
 
     Blender coords: forward = -Y, car left = +X, up = +Z."""
+    R_deg = math.radians
+    eye_x = ck.get('eye_x', 0.0)
     eye_y = ck['eye_y']
     eye_z = ck['eye_z']
     hw = ck['hw']
@@ -432,8 +436,8 @@ def build_interior(M, body_empty, ck):
     dash_rear = ck['dash_rear']
     dash_top = ck['dash_top']
     cl_z = ck['cluster_z']
-    cl_w = ck.get('cluster_w', 0.25)
-    cl_h = ck.get('cluster_h', 0.078)
+    cl_w = ck.get('cluster_w', 0.23)
+    cl_h = ck.get('cluster_h', 0.068)
     wheel_y = ck['wheel_y']
     wheel_z = ck['wheel_z']
     wheel_r = ck['wheel_r']
@@ -444,7 +448,9 @@ def build_interior(M, body_empty, ck):
     rear_y = ck['cabin_rear_y']
     rear_top = ck['rear_wall_top']
     canopy = ck['ceiling_stations']
-    inset = ck.get('ceiling_inset', 0.032)
+    inset = ck.get('ceiling_inset', 0.028)
+    steer_x = ck.get('steer_x', eye_x)
+    seat_x = ck.get('seat_x', eye_x)
 
     interior = bpy.data.objects.new('Interior', None)
     bpy.context.scene.collection.objects.link(interior)
@@ -457,86 +463,114 @@ def build_interior(M, body_empty, ck):
         parts.append(ob)
         return ob
 
-    # ---- dashboard body + pad (runs floor-to-top so nothing shows through) ----
+    # ---- dashboard body + slim pad + satin inlay ----
     dash_len = dash_rear - dash_front
     dash_cy = (dash_front + dash_rear) * 0.5
     dash_h = dash_top - floor_z
-    add(car_lib.make_box('DashBody', (hw * 1.97, dash_len, dash_h),
+    add(car_lib.make_box('DashBody', (hw * 1.96, dash_len, dash_h),
                          (0, dash_cy, floor_z + dash_h * 0.5), M['Interior'],
-                         bevel_w=0.03, bevel_seg=2))
-    add(car_lib.make_box('DashPad', (hw * 1.90, dash_len + 0.055, 0.032),
-                         (0, dash_cy - 0.022, dash_top + 0.014), M['Interior'],
-                         bevel_w=0.014, bevel_seg=2))
-    # padded lower dash + accent strip along the face
-    add(car_lib.make_box('DashLower', (hw * 1.80, 0.045, 0.16),
-                         (0, dash_rear + 0.012, floor_z + 0.34), M['Interior'],
-                         bevel_w=0.02, bevel_seg=2))
-    add(car_lib.make_box('DashTrim', (hw * 1.72, 0.014, 0.022),
-                         (0, dash_rear + 0.006, cl_z - 0.125), M['InteriorAccent'],
-                         bevel_w=0.005))
+                         bevel_w=0.035, bevel_seg=2))
+    add(car_lib.make_box('DashPad', (hw * 1.90, dash_len + 0.035, 0.026),
+                         (0, dash_cy - 0.014, dash_top + 0.006), M['Interior'],
+                         bevel_w=0.011, bevel_seg=2))
+    add(car_lib.make_box('DashTrim', (hw * 1.74, 0.008, 0.009),
+                         (0, dash_rear + 0.004, dash_top - 0.060), M['InteriorAccent'],
+                         bevel_w=0.003))
+    add(car_lib.make_box('DashLower', (hw * 1.78, 0.040, 0.15),
+                         (0, dash_rear + 0.014, floor_z + 0.33), M['Interior'],
+                         bevel_w=0.018, bevel_seg=2))
 
-    # ---- instrument binnacle + glowing cluster on the dash face ----
-    add(car_lib.make_box('ClusterBezel', (cl_w + 0.036, 0.016, cl_h + 0.034),
-                         (0, dash_rear + 0.006, cl_z), M['InteriorAccent'], bevel_w=0.007))
-    add(car_lib.make_box('ClusterScreen', (cl_w, 0.014, cl_h),
-                         (0, dash_rear + 0.014, cl_z), M['InteriorScreen'], bevel_w=0.003))
-    dial_dx = cl_w * 0.27
-    for dx in (-dial_dx, dial_dx):
-        add(car_lib.make_cyl(f'ClusterDial{dx}', cl_h * 0.36, 0.008,
-                             (dx, dash_rear + 0.023, cl_z + 0.002), M['InteriorGlow'],
-                             axis='Y', verts=20))
-        add(car_lib.make_cyl(f'ClusterNeedle{dx}', cl_h * 0.20, 0.008,
-                             (dx, dash_rear + 0.027, cl_z + 0.002), M['InteriorAccent'],
-                             axis='Y', verts=16))
-    add(car_lib.make_box('ClusterBar', (0.034, 0.008, 0.012),
-                         (0, dash_rear + 0.024, cl_z + 0.018), M['InteriorGlow']))
-    add(car_lib.make_box('ClusterBar2', (0.056, 0.008, 0.008),
-                         (0, dash_rear + 0.024, cl_z - 0.014), M['InteriorAccent']))
-    # hood lip over the cluster; base fills the gap up to the dash top.
-    # `hood_depth` / `hood_raise` let shallow-dash cars keep the wheel rim
-    # clear of the binnacle (the lip must not cover the rim top from the eye).
-    hood_depth = ck.get('hood_depth', 0.16)
-    hood_raise = ck.get('hood_raise', 0.034)
-    hood_rot = math.radians(ck.get('hood_rot', -4.0))
+    # ---- instrument binnacle + thin glowing gauge rings on the driver side ----
+    add(car_lib.make_box('ClusterBezel', (cl_w + 0.028, 0.014, cl_h + 0.026),
+                         (steer_x, dash_rear + 0.004, cl_z), M['InteriorAccent'],
+                         bevel_w=0.006))
+    add(car_lib.make_box('ClusterScreen', (cl_w, 0.012, cl_h),
+                         (steer_x, dash_rear + 0.0115, cl_z), M['InteriorScreen'],
+                         bevel_w=0.003))
+    g_r = cl_h * 0.34
+    gx = cl_w * 0.275
+    for i, dx in enumerate((-gx, gx)):
+        add(car_lib.make_torus(f'ClusterRing{i}', g_r, 0.0022,
+                               (steer_x + dx, dash_rear + 0.0185, cl_z + 0.001),
+                               M['InteriorGlow'], axis='Y', major_seg=28, minor_seg=6))
+        ang = R_deg(-44.0 if i == 0 else 58.0)
+        nl = g_r * 0.80
+        add(car_lib.make_box(f'ClusterNeedle{i}', (0.0024, 0.004, nl),
+                             (steer_x + dx + math.sin(ang) * nl * 0.30,
+                              dash_rear + 0.019,
+                              cl_z + 0.001 + math.cos(ang) * nl * 0.30),
+                             M['InteriorAccent'], rot=(0, ang, 0), bevel_w=0.0008))
+        add(car_lib.make_cyl(f'ClusterCap{i}', 0.0055, 0.006,
+                             (steer_x + dx, dash_rear + 0.0195, cl_z + 0.001),
+                             M['InteriorAccent'], axis='Y', verts=12))
+    add(car_lib.make_box('ClusterBar', (0.034, 0.004, 0.006),
+                         (steer_x, dash_rear + 0.019, cl_z + 0.019), M['InteriorGlow'],
+                         bevel_w=0.0015))
+    add(car_lib.make_box('ClusterBar2', (0.048, 0.004, 0.004),
+                         (steer_x, dash_rear + 0.019, cl_z - 0.010), M['InteriorAccent'],
+                         bevel_w=0.001))
+    # slim hooded lip over the cluster; base fills the gap up to the dash top
+    hood_depth = ck.get('hood_depth', 0.10)
+    hood_raise = ck.get('hood_raise', 0.016)
+    hood_rot = R_deg(ck.get('hood_rot', -4.0))
     hood_z = cl_z + cl_h * 0.5 + hood_raise
-    add(car_lib.make_box('ClusterHood', (cl_w + 0.15, hood_depth, 0.028),
-                         (0, dash_rear + 0.012, hood_z), M['Interior'],
-                         rot=(hood_rot, 0, 0), bevel_w=0.012, bevel_seg=2))
-    base_top = cl_z + cl_h * 0.5 + 0.016
-    if base_top - dash_top > 0.008:
+    add(car_lib.make_box('ClusterHood', (cl_w + 0.10, hood_depth, 0.018),
+                         (steer_x, dash_rear + 0.004, hood_z), M['Interior'],
+                         rot=(hood_rot, 0, 0), bevel_w=0.008, bevel_seg=2))
+    base_top = cl_z + cl_h * 0.5 + 0.012
+    if base_top - dash_top > 0.004:
         bh = base_top - dash_top
-        add(car_lib.make_box('BinnacleBase', (cl_w + 0.06, dash_len * 0.55, bh),
-                             (0, dash_rear - dash_len * 0.20, dash_top + bh * 0.5),
-                             M['Interior'], bevel_w=0.016, bevel_seg=2))
+        base_len = max(0.04, dash_len * 0.72)
+        # keep the plinth behind the cluster face so it never occludes gauges
+        base_cy = (dash_rear - 0.002) - base_len * 0.5
+        add(car_lib.make_box('BinnacleBase', (cl_w + 0.05, base_len, bh),
+                             (steer_x, base_cy, dash_top + bh * 0.5),
+                             M['Interior'], bevel_w=0.014, bevel_seg=2))
 
-    # ---- centre stack screen (passenger side of the wheel) + vents ----
-    csx = -0.40
-    add(car_lib.make_box('CenterBezel', (0.235, 0.016, 0.150),
-                         (csx, dash_rear + 0.006, cl_z - 0.012), M['InteriorAccent'],
-                         bevel_w=0.008))
-    add(car_lib.make_box('CenterScreen', (0.205, 0.012, 0.120),
-                         (csx, dash_rear + 0.012, cl_z - 0.012), M['InteriorScreen'],
-                         bevel_w=0.004))
-    for i, vx in enumerate((0.33, 0.56, -0.66)):
-        add(car_lib.make_box(f'DashVent{i}', (0.105, 0.02, 0.044),
-                             (vx, dash_rear + 0.008, dash_top - 0.065), M['InteriorAccent'],
-                             bevel_w=0.01))
+    # ---- centre stack screen (car centreline) + slim dash vents ----
+    cs_z = cl_z - 0.018
+    add(car_lib.make_box('CenterBezel', (0.212, 0.012, 0.128),
+                         (0, dash_rear + 0.004, cs_z), M['InteriorAccent'], bevel_w=0.007))
+    add(car_lib.make_box('CenterScreen', (0.186, 0.010, 0.100),
+                         (0, dash_rear + 0.0095, cs_z), M['InteriorScreen'], bevel_w=0.003))
+    # subtle infotainment content so the screen reads as a display, not a slab
+    add(car_lib.make_box('CenterUiBar', (0.070, 0.004, 0.005),
+                         (-0.045, dash_rear + 0.0145, cs_z + 0.026), M['InteriorGlow'],
+                         bevel_w=0.001))
+    add(car_lib.make_box('CenterUiLine', (0.100, 0.004, 0.004),
+                         (-0.032, dash_rear + 0.0145, cs_z + 0.006), M['InteriorAccent'],
+                         bevel_w=0.001))
+    add(car_lib.make_box('CenterUiLine2', (0.060, 0.004, 0.004),
+                         (-0.052, dash_rear + 0.0145, cs_z - 0.010), M['InteriorAccent'],
+                         bevel_w=0.001))
+    add(car_lib.make_box('CenterUiDot', (0.020, 0.004, 0.004),
+                         (-0.072, dash_rear + 0.0145, cs_z - 0.028), M['InteriorGlow'],
+                         bevel_w=0.001))
+    for i, vx in enumerate((-hw * 0.64, -hw * 0.38, hw * 0.88)):
+        vx = max(-hw * 0.88, min(hw * 0.88, vx))
+        add(car_lib.make_box(f'DashVent{i}', (0.105, 0.012, 0.028),
+                             (vx, dash_rear + 0.005, dash_top - 0.074),
+                             M['InteriorAccent'], bevel_w=0.007))
+        add(car_lib.make_box(f'DashVentSlot{i}', (0.088, 0.012, 0.012),
+                             (vx, dash_rear + 0.0095, dash_top - 0.074),
+                             M['Interior'], bevel_w=0.004))
 
-    # ---- A-pillars, header, sun visors, roof lining, B-pillars ----
+    # ---- thin A-pillars, header, folded visors, tucked roof lining, B-pillars ----
     pb = ck['pillar_base']
     pt = ck['pillar_top']
     for sx in (1, -1):
         add(beam_between(f'APillar{sx}', (sx * pb[0], pb[1], pb[2]),
-                         (sx * pt[0], pt[1], pt[2]), 0.082, 0.062, M['Interior'],
-                         bevel_w=0.014))
-    add(car_lib.make_box('RoofHeader', (header_hw * 2.0, 0.075, 0.055),
-                         (0, header_y + 0.012, header_z), M['Interior'],
-                         bevel_w=0.018, bevel_seg=2))
+                         (sx * pt[0], pt[1], pt[2]), 0.052, 0.042, M['Interior'],
+                         bevel_w=0.010))
+    add(car_lib.make_box('RoofHeader', (header_hw * 2.0, 0.052, 0.026),
+                         (0, header_y + 0.008, header_z), M['Interior'],
+                         bevel_w=0.010, bevel_seg=2))
+    vis_w = header_hw * 0.60
     for sx in (1, -1):
-        add(car_lib.make_box(f'SunVisor{sx}', (header_hw * 0.62, 0.095, 0.022),
-                             (sx * (header_hw * 0.62 + 0.01), header_y + 0.085, header_z - 0.028),
-                             M['Interior'], rot=(math.radians(-5), 0, 0),
-                             bevel_w=0.009))
+        add(car_lib.make_box(f'SunVisor{sx}', (vis_w, 0.060, 0.014),
+                             (sx * (header_hw - vis_w * 0.5 - 0.012),
+                              header_y + 0.040, header_z - 0.010),
+                             M['Interior'], rot=(R_deg(-4.0), 0, 0), bevel_w=0.006))
 
     # roof lining: stations between header and rear bulkhead
     y0 = header_y + 0.005
@@ -550,7 +584,8 @@ def build_interior(M, body_empty, ck):
     for y in ys:
         wb, base_c, top_c = _interp_canopy(canopy, y)
         c_secs.append(_ceiling_section(y, wb, base_c, top_c, inset=inset,
-                                       wf=ck.get('ceiling_wf', 0.93), drop=ck.get('ceiling_drop', 0.22)))
+                                       wf=ck.get('ceiling_wf', 0.93),
+                                       drop=ck.get('ceiling_drop', 0.10)))
     ceil = car_lib.loft('Headliner', c_secs, M['Interior'], closed=False, cap=False,
                         subsurf_levels=1, smooth=45)
     bm = bmesh.new()
@@ -564,35 +599,34 @@ def build_interior(M, body_empty, ck):
     bp = ck['b_pillar']
     for sx in (1, -1):
         add(beam_between(f'BPillar{sx}', (sx * bp[0], bp[1], bp[2]),
-                         (sx * bp[3], bp[4], bp[5]), 0.075, 0.06,
-                         M['Interior'], bevel_w=0.012))
+                         (sx * bp[3], bp[4], bp[5]), 0.060, 0.045,
+                         M['Interior'], bevel_w=0.010))
 
     # ---- door cards + armrests + floor + rear bulkhead ----
     cabin_len = rear_y - dash_front
     cabin_cy = (rear_y + dash_front) * 0.5
     door_h = door_top - floor_z
     for sx in (1, -1):
-        add(car_lib.make_box(f'DoorCard{sx}', (0.05, cabin_len, door_h),
-                             (sx * (hw + 0.02), cabin_cy, floor_z + door_h * 0.5),
-                             M['Interior'], bevel_w=0.015))
-        add(car_lib.make_box(f'DoorArm{sx}', (0.07, 0.50, 0.052),
-                             (sx * (hw - 0.008), eye_y + 0.24, door_top - 0.15),
-                             M['InteriorAccent'], bevel_w=0.018))
-        add(car_lib.make_box(f'DoorTrim{sx}', (0.012, cabin_len * 0.8, 0.026),
-                             (sx * (hw - 0.006), cabin_cy, door_top - 0.075),
-                             M['InteriorAccent'], bevel_w=0.005))
+        add(car_lib.make_box(f'DoorCard{sx}', (0.042, cabin_len, door_h),
+                             (sx * (hw + 0.024), cabin_cy, floor_z + door_h * 0.5),
+                             M['Interior'], bevel_w=0.014))
+        add(car_lib.make_box(f'DoorArm{sx}', (0.060, 0.42, 0.044),
+                             (sx * (hw - 0.010), eye_y + 0.20, door_top - 0.155),
+                             M['InteriorAccent'], bevel_w=0.016))
+        add(car_lib.make_box(f'DoorTrim{sx}', (0.010, cabin_len * 0.78, 0.016),
+                             (sx * (hw - 0.001), cabin_cy, door_top - 0.085),
+                             M['InteriorAccent'], bevel_w=0.004))
     add(car_lib.make_box('CabinFloor', (hw * 2.0, cabin_len, 0.04),
                          (0, cabin_cy, floor_z - 0.02), M['Interior']))
     add(car_lib.make_box('RearBulkhead', (hw * 2.0, 0.06, rear_top - floor_z),
                          (0, rear_y, floor_z + (rear_top - floor_z) * 0.5),
                          M['Interior'], bevel_w=0.01))
 
-    # ---- seats (driver + passenger, kept under the roof lining) ----
-    seat_x = ck['seat_x']
+    # ---- seats (driver left + passenger right, kept under the roof lining) ----
     seat_y = eye_y + 0.27
-    cushion_z = floor_z + 0.25
-    seat_top = min(eye_z + 0.20, rear_top - 0.05)
-    tilt = math.radians(-13)
+    cushion_z = floor_z + 0.24
+    seat_top = min(eye_z + 0.16, rear_top - 0.06)
+    tilt = R_deg(-13.0)
     back_h = max(0.40, seat_top - (cushion_z + 0.05))
     for sx in (1, -1):
         add(car_lib.make_box(f'SeatCushion{sx}', (0.46, 0.50, 0.13),
@@ -609,35 +643,37 @@ def build_interior(M, body_empty, ck):
         add(car_lib.make_box(f'SeatBack{sx}', (0.44, 0.14, back_h),
                              (sx * seat_x, back_cy, back_cz), M['Seat'],
                              rot=(tilt, 0, 0), bevel_w=0.05, bevel_seg=2))
-        hr_h = min(0.17, max(0.09, seat_top + 0.07 - seat_top))
-        add(car_lib.make_box(f'Headrest{sx}', (0.25, 0.095, 0.16),
-                             (sx * seat_x, seat_y + 0.33 + 0.045, seat_top - 0.03),
+        add(car_lib.make_box(f'Headrest{sx}', (0.25, 0.090, 0.15),
+                             (sx * seat_x, seat_y + 0.33 + 0.045, seat_top - 0.035),
                              M['Seat'], rot=(tilt, 0, 0), bevel_w=0.035, bevel_seg=2))
 
-    # ---- centre console + armrest ----
+    # ---- centre console + armrest + shifter ----
     cons_y0 = dash_rear - 0.03
     cons_y1 = seat_y + 0.16
     cons_len = max(0.30, cons_y1 - cons_y0)
     cons_h = ck['console_top'] - floor_z
-    add(car_lib.make_box('Console', (0.24, cons_len, cons_h),
+    add(car_lib.make_box('Console', (0.22, cons_len, cons_h),
                          (0, (cons_y0 + cons_y1) * 0.5, floor_z + cons_h * 0.5),
                          M['Interior'], bevel_w=0.025, bevel_seg=2))
-    add(car_lib.make_box('ConsoleArm', (0.22, min(0.32, cons_len * 0.6), 0.05),
-                         (0, cons_y1 - 0.14, ck['console_top'] + 0.022), M['InteriorAccent'],
-                         bevel_w=0.02))
-    add(car_lib.make_box('ConsoleShifter', (0.035, 0.09, 0.09),
-                         (0, cons_y0 + 0.17, ck['console_top'] + 0.055), M['InteriorAccent'],
-                         rot=(math.radians(-10), 0, 0), bevel_w=0.015, bevel_seg=2))
+    add(car_lib.make_box('ConsoleArm', (0.20, min(0.28, cons_len * 0.55), 0.044),
+                         (0, cons_y1 - 0.14, ck['console_top'] + 0.018),
+                         M['InteriorAccent'], bevel_w=0.018))
+    add(car_lib.make_box('ConsoleShifter', (0.032, 0.070, 0.075),
+                         (0, cons_y0 + 0.16, ck['console_top'] + 0.045), M['InteriorAccent'],
+                         rot=(R_deg(-10.0), 0, 0), bevel_w=0.014, bevel_seg=2))
 
-    # ---- rear-view mirror hanging from the header ----
-    my = ck['mirror_y']
-    mz = ck['mirror_z']
-    add(beam_between('MirrorStalk', (0, my - 0.03, mz + 0.075), (0, my, mz + 0.02),
-                     0.024, 0.024, M['Interior'], bevel_w=0.005))
-    add(car_lib.make_box('MirrorHousing', (0.185, 0.036, 0.056), (0, my, mz), M['Interior'],
-                         bevel_w=0.020, bevel_seg=2))
-    add(car_lib.make_box('MirrorGlass', (0.16, 0.012, 0.042), (0, my + 0.020, mz),
-                         M['Mirror'], bevel_w=0.005))
+    # ---- compact rear-view mirror tucked under the header ----
+    if ck.get('mirror_show', True):
+        mx = ck.get('mirror_x', 0.0)
+        my = ck['mirror_y']
+        mz = ck['mirror_z']
+        add(beam_between('MirrorStalk', (mx, my, mz + 0.010),
+                         (mx, ck['mirror_mount_y'], ck['mirror_mount_z']),
+                         0.014, 0.012, M['Interior'], bevel_w=0.004))
+        add(car_lib.make_box('MirrorHousing', (0.128, 0.024, 0.036), (mx, my, mz),
+                             M['Interior'], bevel_w=0.012, bevel_seg=2))
+        add(car_lib.make_box('MirrorGlass', (0.112, 0.008, 0.027), (mx, my + 0.0125, mz),
+                             M['Mirror'], bevel_w=0.004))
 
     joined = car_lib.join_objects(parts, 'Interior_Cabin')
     joined.parent = interior
@@ -646,31 +682,33 @@ def build_interior(M, body_empty, ck):
     sw_empty = bpy.data.objects.new('Steer_Wheel', None)
     bpy.context.scene.collection.objects.link(sw_empty)
     sw_empty.parent = interior
-    sw_empty.location = (0, wheel_y, wheel_z)
+    sw_empty.location = (steer_x, wheel_y, wheel_z)
     sw_empty.rotation_euler = (wheel_tilt, 0, 0)
 
     wr = wheel_r
     sw = []
-    sw.append(car_lib.make_torus('SW_Rim', wr, 0.020, (0, 0, 0), M['Interior'],
-                                 axis='Z', major_seg=40, minor_seg=10))
-    sw.append(car_lib.make_cyl('SW_Hub', 0.058, 0.05, (0, 0, -0.015),
-                               M['InteriorAccent'], axis='Z', verts=24))
-    sw.append(car_lib.make_cyl('SW_Badge', 0.025, 0.014, (0, 0, 0.016),
-                               M['Chrome'], axis='Z', verts=18))
+    sw.append(car_lib.make_torus('SW_Rim', wr, 0.0165, (0, 0, 0), M['Interior'],
+                                 axis='Z', major_seg=48, minor_seg=12))
+    sw.append(car_lib.make_cyl('SW_Hub', 0.050, 0.046, (0, 0, -0.014),
+                               M['Interior'], axis='Z', verts=28))
+    sw.append(car_lib.make_cyl('SW_Badge', 0.022, 0.012, (0, 0, 0.012),
+                               M['Chrome'], axis='Z', verts=20))
+    sw.append(car_lib.make_torus('SW_BadgeRing', 0.030, 0.0035, (0, 0, 0.011),
+                                 M['InteriorAccent'], axis='Z', major_seg=28, minor_seg=6))
     for sx in (1, -1):
-        sw.append(car_lib.make_box(f'SW_Spoke{sx}', (wr * 0.84, 0.040, 0.022),
-                                   (sx * wr * 0.46, 0, -0.018), M['InteriorAccent'],
-                                   rot=(0, math.radians(-sx * 6), 0), bevel_w=0.008))
-    sw.append(car_lib.make_box('SW_SpokeB', (0.040, wr * 0.82, 0.022),
-                               (0, wr * 0.46, -0.018), M['InteriorAccent'],
-                               rot=(math.radians(6), 0, 0), bevel_w=0.008))
+        sw.append(car_lib.make_box(f'SW_Spoke{sx}', (wr * 0.80, 0.030, 0.016),
+                                   (sx * wr * 0.47, 0, -0.016), M['InteriorAccent'],
+                                   rot=(0, R_deg(-sx * 6.0), 0), bevel_w=0.007))
+    sw.append(car_lib.make_box('SW_SpokeB', (0.030, wr * 0.76, 0.016),
+                               (0, wr * 0.48, -0.016), M['InteriorAccent'],
+                               rot=(R_deg(6.0), 0, 0), bevel_w=0.007))
     # 12-o'clock marker (local -Y is the top of the tilted wheel) + accent band
-    sw.append(car_lib.make_box('SW_Band', (0.048, 0.018, 0.026),
-                               (0, -wr, 0.016), M['InteriorAccent'], bevel_w=0.006))
-    sw.append(car_lib.make_box('SW_Marker', (0.020, 0.020, 0.012),
-                               (0, -wr, 0.030), M['InteriorGlow'], bevel_w=0.004))
-    sw.append(car_lib.make_cyl('SW_Column', 0.032, 0.24, (0, 0, -0.155),
-                               M['Interior'], axis='Z', verts=18))
+    sw.append(car_lib.make_box('SW_Band', (0.040, 0.012, 0.018),
+                               (0, -wr, 0.014), M['InteriorAccent'], bevel_w=0.005))
+    sw.append(car_lib.make_box('SW_Marker', (0.014, 0.010, 0.010),
+                               (0, -wr, 0.024), M['InteriorGlow'], bevel_w=0.003))
+    sw.append(car_lib.make_cyl('SW_Column', 0.030, 0.22, (0, 0, -0.14),
+                               M['Interior'], axis='Z', verts=20))
     sw_mesh = car_lib.join_objects(sw, 'SteerWheel_Mesh')
     sw_mesh.parent = sw_empty
     sw_mesh.location = (0, 0, 0)
@@ -679,7 +717,7 @@ def build_interior(M, body_empty, ck):
     eye = bpy.data.objects.new('DriverEye', None)
     bpy.context.scene.collection.objects.link(eye)
     eye.parent = body_empty
-    eye.location = (0, eye_y, eye_z)
+    eye.location = (eye_x, eye_y, eye_z)
     return interior, sw_empty, eye
 
 

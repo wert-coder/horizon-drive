@@ -24,10 +24,10 @@ const outDir = process.argv[3] ?? 'qa-pov';
 mkdirSync(outDir, { recursive: true });
 
 const VEHICLES = [
-  { id: 'hatch', eye: [0, 1.12, 0.02], fov: 68, near: 0.05, hood: [0, 1.16, 0.72], paint: 0xd9dde2 },
-  { id: 'gt', eye: [0, 1.16, 0.12], fov: 68, near: 0.05, hood: [0, 1.24, 0.82], paint: 0xc4121f },
-  { id: 'muscle', eye: [0, 1.2, 0.08], fov: 66, near: 0.05, hood: [0, 1.3, 0.9], paint: 0xd8a018 },
-  { id: 'trail', eye: [0, 1.52, 0.18], fov: 68, near: 0.05, hood: [0, 1.62, 0.95], paint: 0x14493c },
+  { id: 'hatch', eye: [0.35, 1.11, 0.0], fov: 68, near: 0.05, hood: [0, 1.16, 0.72], paint: 0xd9dde2 },
+  { id: 'gt', eye: [0.36, 1.065, -0.02], fov: 68, near: 0.05, hood: [0, 1.24, 0.82], paint: 0xc4121f },
+  { id: 'muscle', eye: [0.37, 1.075, -0.02], fov: 66, near: 0.05, hood: [0, 1.3, 0.9], paint: 0xd8a018 },
+  { id: 'trail', eye: [0.4, 1.55, 0.08], fov: 68, near: 0.05, hood: [0, 1.62, 0.95], paint: 0x14493c },
 ];
 const MODES = ['chase', 'far', 'hood', 'driver'];
 const STEER_RATIO = 3.6;

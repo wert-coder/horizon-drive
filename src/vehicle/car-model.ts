@@ -252,11 +252,19 @@ export async function loadCarModel(url = 'models/car.glb'): Promise<CarModel> {
   // view it would block the dashboard and show the body paint where the
   // lower dash should be. The cockpit mesh carries its own dash, pillars,
   // headliner and door cards, so the shell is hidden while inside.
+  // Walk the whole Body subtree (not just direct children) so exterior
+  // accessories under helper empties (roof racks, bull bars, mirrors) are
+  // hidden too while in driver view.
   const exteriorMeshes: THREE.Object3D[] = [];
-  for (const child of body.children) {
-    if (child === interior || child === steerWheel || child === driverEye) continue;
-    if ((child as THREE.Mesh).isMesh) exteriorMeshes.push(child);
-  }
+  const collectExterior = (node: THREE.Object3D): void => {
+    if (node === interior || node === steerWheel || node === driverEye) return;
+    if ((node as THREE.Mesh).isMesh) {
+      exteriorMeshes.push(node);
+      return;
+    }
+    for (const child of node.children) collectExterior(child);
+  };
+  for (const child of body.children) collectExterior(child);
 
   let driverView = false;
   let interiorShown = false;

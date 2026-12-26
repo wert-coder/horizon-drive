@@ -160,26 +160,29 @@ TRAIL_CANOPY = [
 ]
 
 
-def resolve_cockpit(raw, canopy, roof_zone, inset=0.032):
+def resolve_cockpit(raw, canopy, roof_zone, inset=0.028):
     """Derive pillars / header / roof lining from the canopy stations so the
     cockpit always fits under the greenhouse, and scale the steering wheel
     position from the driver eye."""
     cy = fl._interp_canopy
     header_y = roof_zone[0] + 0.015
     wb_h, base_h, top_h = cy(canopy, header_y)
-    header_z = top_h - inset - 0.018
-    header_hw = wb_h * 0.93 - 0.025
+    header_z = top_h - inset - 0.013
+    header_hw = wb_h * 0.93 - 0.022
     cowl_y = canopy[0][0]
-    yb = cowl_y + 0.03
+    yb = cowl_y + 0.025
     wb_b, base_b, _ = cy(canopy, yb)
-    ap_base = (wb_b * 0.93, yb, base_b + 0.035)
-    ap_top = (header_hw - 0.015, header_y + 0.012, header_z + 0.018)
+    ap_base = (wb_b * 0.94, yb, base_b + 0.03)
+    ap_top = (header_hw - 0.004, header_y + 0.010, header_z + 0.004)
     by = raw['b_pillar_y']
     wb_bp, base_bp, top_bp = cy(canopy, by)
-    bp = (wb_bp * 0.93, by, raw['door_top_z'] - 0.02,
-          wb_bp * 0.90, by + 0.03, top_bp - inset - 0.045)
+    bp = (wb_bp * 0.94, by, raw['door_top_z'] - 0.02,
+          wb_bp * 0.91, by + 0.03, top_bp - inset - 0.04)
     rear_y = raw['cabin_rear_y']
     rear_top = cy(canopy, rear_y)[2] - inset - 0.005
+    mirror_y = raw.get('mirror_y', header_y + raw.get('mirror_dy', 0.052))
+    mirror_z = raw.get('mirror_z', header_z - raw.get('mirror_dz', 0.007))
+    mirror_x = raw.get('mirror_x', raw.get('eye_x', 0.0) - 0.15)
     ck = dict(raw)
     ck.update(
         wheel_y=raw['eye_y'] - raw['wheel_dist'],
@@ -187,8 +190,9 @@ def resolve_cockpit(raw, canopy, roof_zone, inset=0.032):
         wheel_tilt=R(raw['wheel_tilt_deg']) - math.pi / 2,
         header_y=header_y, header_z=header_z, header_hw=header_hw,
         pillar_base=ap_base, pillar_top=ap_top, b_pillar=bp,
-        mirror_y=header_y + raw.get('mirror_dy', 0.07),
-        mirror_z=header_z - raw.get('mirror_dz', 0.048),
+        mirror_x=mirror_x, mirror_y=mirror_y, mirror_z=mirror_z,
+        mirror_mount_y=header_y + 0.024, mirror_mount_z=header_z - 0.004,
+        mirror_show=raw.get('mirror_show', True),
         headliner_y0=header_y, headliner_y1=rear_y,
         ceiling_stations=canopy, ceiling_inset=raw.get('ceiling_inset', inset),
         cabin_rear_y=rear_y, rear_wall_top=rear_top,
@@ -203,13 +207,13 @@ VEHICLES = {
         wheel_radius=0.36, arch_f=0.405, arch_r=0.415, tire_f=0.285, tire_r=0.315,
         wheel_segs=56, wheel_detail=2,
         cockpit=dict(
-            eye_y=-0.12, eye_z=1.16, hw=0.80, floor_z=0.22,
+            eye_x=0.36, eye_y=0.02, eye_z=1.065, hw=0.80, floor_z=0.22,
             dash_front=-0.885, dash_rear=-0.83, dash_top=0.965,
-            cluster_z=0.905, cluster_w=0.25, cluster_h=0.078,
-            wheel_dist=0.48, wheel_drop=0.29, wheel_r=0.185, wheel_tilt_deg=22,
+            cluster_z=0.925, cluster_w=0.235, cluster_h=0.066,
+            wheel_dist=0.52, wheel_drop=0.305, wheel_r=0.175, wheel_tilt_deg=22,
             seat_x=0.36, console_top=0.57, door_top_z=0.885,
             b_pillar_y=0.60, cabin_rear_y=1.34,
-            ceiling_inset=0.028,
+            ceiling_inset=0.028, ceiling_drop=0.09,
         ),
     ),
     'hatch': dict(
@@ -218,14 +222,15 @@ VEHICLES = {
         wheel_radius=0.31, arch_f=0.395, arch_r=0.395, tire_f=0.20, tire_r=0.20,
         wheel_segs=44, wheel_detail=1,
         cockpit=dict(
-            eye_y=-0.02, eye_z=1.12, hw=0.78, floor_z=0.22,
+            eye_x=0.35, eye_y=0.00, eye_z=1.11, hw=0.78, floor_z=0.22,
             dash_front=-0.695, dash_rear=-0.605, dash_top=0.862,
-            cluster_z=0.90, cluster_w=0.25, cluster_h=0.076,
-            hood_depth=0.055, hood_raise=0.016, hood_rot=-2.0,
-            wheel_dist=0.50, wheel_drop=0.29, wheel_r=0.175, wheel_tilt_deg=24,
+            cluster_z=0.955, cluster_w=0.225, cluster_h=0.062,
+            hood_depth=0.075, hood_raise=0.021, hood_rot=-2.0,
+            wheel_dist=0.50, wheel_drop=0.33, wheel_r=0.17, wheel_tilt_deg=24,
             seat_x=0.35, console_top=0.56, door_top_z=0.835,
             b_pillar_y=0.48, cabin_rear_y=1.42,
-            ceiling_drop=0.20,
+            mirror_show=False,
+            ceiling_drop=0.09,
         ),
     ),
     'muscle': dict(
@@ -234,13 +239,14 @@ VEHICLES = {
         wheel_radius=0.36, arch_f=0.43, arch_r=0.44, tire_f=0.25, tire_r=0.31,
         wheel_segs=48, wheel_detail=1,
         cockpit=dict(
-            eye_y=-0.08, eye_z=1.20, hw=0.82, floor_z=0.23,
+            eye_x=0.37, eye_y=0.02, eye_z=1.075, hw=0.82, floor_z=0.23,
             dash_front=-0.90, dash_rear=-0.78, dash_top=0.91,
-            cluster_z=0.90, cluster_w=0.27, cluster_h=0.08,
-            wheel_dist=0.46, wheel_drop=0.30, wheel_r=0.19, wheel_tilt_deg=20,
+            cluster_z=0.96, cluster_w=0.245, cluster_h=0.068,
+            hood_raise=0.021,
+            wheel_dist=0.50, wheel_drop=0.345, wheel_r=0.18, wheel_tilt_deg=20,
             seat_x=0.37, console_top=0.60, door_top_z=0.865,
             b_pillar_y=0.74, cabin_rear_y=1.42,
-            ceiling_inset=0.028,
+            ceiling_inset=0.028, ceiling_drop=0.09,
         ),
     ),
     'trail': dict(
@@ -249,13 +255,14 @@ VEHICLES = {
         wheel_radius=0.40, arch_f=0.49, arch_r=0.49, tire_f=0.28, tire_r=0.28,
         wheel_segs=44, wheel_detail=1,
         cockpit=dict(
-            eye_y=-0.18, eye_z=1.52, hw=0.88, floor_z=0.58,
-            dash_front=-0.875, dash_rear=-0.79, dash_top=1.17,
-            cluster_z=1.262, cluster_w=0.28, cluster_h=0.080,
-            wheel_dist=0.42, wheel_drop=0.31, wheel_r=0.20, wheel_tilt_deg=20,
+            eye_x=0.40, eye_y=-0.08, eye_z=1.55, hw=0.88, floor_z=0.58,
+            dash_front=-0.875, dash_rear=-0.79, dash_top=1.24,
+            cluster_z=1.345, cluster_w=0.245, cluster_h=0.068,
+            hood_depth=0.085, hood_raise=0.008, mirror_dz=0.04,
+            wheel_dist=0.52, wheel_drop=0.405, wheel_r=0.185, wheel_tilt_deg=20,
             seat_x=0.40, console_top=0.98, door_top_z=1.215,
             b_pillar_y=0.42, cabin_rear_y=0.70,
-            ceiling_drop=0.24,
+            ceiling_drop=0.10,
         ),
     ),
 }
