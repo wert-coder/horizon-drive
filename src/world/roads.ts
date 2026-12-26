@@ -1136,7 +1136,8 @@ function nearestOnSpline(spline: RoadSpline, x: number, z: number): NearestAncho
 }
 
 /** Interpolated centerline pose at an exact arc length on a spline. */
-interface ArcPose {
+/** Exact-arc centerline pose (world x/y/z, unit tangent x/z, wrapped arc). */
+export interface ArcPose {
   x: number;
   y: number;
   z: number;
@@ -2482,6 +2483,23 @@ export class Roads implements RoadBlendQuery {
   /** Interpolate the centerline pose at an exact arc length into `arcPose`. */
   private poseAtArc(spline: RoadSpline, s: number): ArcPose {
     return poseAtArc(spline, s, this.arcPose);
+  }
+
+  /**
+   * Public exact-arc centerline pose for QA/debug tooling (interpolated from
+   * the committed spline samples, not the 3 m sample grid). Returns a copy.
+   */
+  centerlinePose(spline: RoadSpline, s: number): ArcPose {
+    const p = poseAtArc(spline, s, this.arcPose);
+    return { x: p.x, y: p.y, z: p.z, tx: p.tx, tz: p.tz, s: p.s };
+  }
+
+  /** Centreline pose by spline id (null when unknown). */
+  centerlinePoseById(id: string, s: number): ArcPose | null {
+    for (let i = 0; i < this.splines.length; i++) {
+      if (this.splines[i].id === id) return this.centerlinePose(this.splines[i], s);
+    }
+    return null;
   }
 
   /**

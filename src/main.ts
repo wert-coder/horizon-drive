@@ -15,6 +15,8 @@ import type {
 } from './core/types';
 import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
+import type { RoadSurfaceHit } from './world/roads';
+import type { RoadProfile } from './shared/road-profile';
 import { PropSystem } from './world/props';
 import { SkySystem } from './world/sky';
 import { WildlifeSystem } from './world/wildlife';
@@ -815,6 +817,7 @@ declare global {
       teleport(x: number, z: number, yaw?: number): void;
       roadPoints(stride?: number): Array<{ id: string; width: number; points: number[][] }>;
       roadwayBlockers(): number;
+      roadsDebug: RoadsDebugHook;
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
@@ -1044,6 +1047,187 @@ function summarizeCollider(c: Collider): ColliderSummary {
     prevX: r3(c.prevX ?? c.x),
     prevZ: r3(c.prevZ ?? c.z),
     prevYaw: r3(c.prevYaw ?? c.yaw ?? 0),
+  };
+}
+
+interface RoadsDebugHook {
+  revision: number;
+  splines: Array<{
+    id: string;
+    width: number;
+    closed: boolean;
+    length: number;
+    kind: RoadProfile['kind'];
+    profile: RoadProfile;
+    openings: Array<{
+      junctionId: string;
+      connectorId: string;
+      connectorEnd: 'start' | 'end';
+      hostArc: number;
+      halfSpan: number;
+      start: number;
+      end: number;
+    }>;
+  }>;
+  topology: Array<{
+    id: string;
+    connectorId: string;
+    hostId: string;
+    hostArc: number;
+    connectorEnd: 'start' | 'end';
+    mouthHalfWidth: number;
+    mouthArcStart: number;
+    mouthArcEnd: number;
+    trimStart: number;
+    trimEnd: number;
+    priority: 'host' | 'connector';
+    laneLinkCount: number;
+  }>;
+  medianRuns: Array<{
+    splineId: string;
+    halfWidth: number;
+    height: number;
+    thickness: number;
+    points: number;
+  }>;
+  surfaces(
+    x: number,
+    z: number,
+    radius?: number,
+  ): Array<{
+    splineId: string;
+    kind: RoadProfile['kind'];
+    distance: number;
+    lateral: number;
+    arc: number;
+    onPavement: boolean;
+    onApron: boolean;
+    surfaceY: number;
+    priority: number;
+  }>;
+  nearby(
+    x: number,
+    z: number,
+    radius?: number,
+  ): Array<{
+    splineId: string;
+    kind: RoadProfile['kind'];
+    distance: number;
+    lateral: number;
+    arc: number;
+  }>;
+  nearest(
+    x: number,
+    z: number,
+    maxDistance?: number,
+  ): {
+    splineId: string;
+    index: number;
+    distance: number;
+    x: number;
+    y: number;
+    z: number;
+    tx: number;
+    tz: number;
+  } | null;
+  poseAtArc(
+    splineId: string,
+    arc: number,
+  ): { x: number; y: number; z: number; tx: number; tz: number; s: number } | null;
+  openingMargin(splineId: string, arc: number): number | null;
+  nearJunction(x: number, z: number, margin?: number): boolean;
+}
+
+function createRoadsDebug(roads: Roads): RoadsDebugHook {
+  const splineById = (id: string) => roads.splines.find((s) => s.id === id) ?? null;
+  const mapSurface = (h: RoadSurfaceHit) => ({
+    splineId: h.spline.id,
+    kind: h.profile.kind,
+    distance: h.distance,
+    lateral: h.lateral,
+    arc: h.arc,
+    onPavement: h.onPavement,
+    onApron: h.onApron,
+    surfaceY: h.surfaceY,
+    priority: h.priority,
+  });
+  return {
+    get revision() {
+      return roads.revision;
+    },
+    get splines() {
+      return roads.splines.map((spline) => ({
+        id: spline.id,
+        width: spline.width,
+        closed: spline.closed,
+        length: spline.length,
+        kind: roads.profileOf(spline).kind,
+        profile: roads.profileOf(spline),
+        openings: roads.junctionOpenings(spline).map((o) => ({
+          junctionId: o.junctionId,
+          connectorId: o.connectorId,
+          connectorEnd: o.connectorEnd,
+          hostArc: o.hostArc,
+          halfSpan: o.halfSpan,
+          start: o.start,
+          end: o.end,
+        })),
+      }));
+    },
+    get topology() {
+      return roads.topology.map((t) => ({
+        id: t.id,
+        connectorId: t.connector.id,
+        hostId: t.host.id,
+        hostArc: t.hostArc,
+        connectorEnd: t.connectorEnd,
+        mouthHalfWidth: t.mouthHalfWidth,
+        mouthArcStart: t.mouthArcStart,
+        mouthArcEnd: t.mouthArcEnd,
+        trimStart: t.trimStart,
+        trimEnd: t.trimEnd,
+        priority: t.priority,
+        laneLinkCount: t.laneLinks?.length ?? 0,
+      }));
+    },
+    get medianRuns() {
+      return roads.medianRuns.map((r) => ({
+        splineId: r.spline.id,
+        halfWidth: r.halfWidth,
+        height: r.height,
+        thickness: r.thickness,
+        points: r.points.length,
+      }));
+    },
+    surfaces: (x, z, radius = 30) => roads.querySurfaces(x, z, radius).map(mapSurface),
+    nearby: (x, z, radius = 30) =>
+      roads.nearbyRoads(x, z, radius).map((h) => ({
+        splineId: h.spline.id,
+        kind: h.profile.kind,
+        distance: h.distance,
+        lateral: h.lateral,
+        arc: h.arc,
+      })),
+    nearest: (x, z, maxDistance = 50) => {
+      const hit = roads.closest(x, z, maxDistance);
+      if (!hit) return null;
+      return {
+        splineId: hit.spline.id,
+        index: hit.index,
+        distance: hit.distance,
+        x: hit.point.x,
+        y: hit.point.y,
+        z: hit.point.z,
+        tx: hit.tangent.x,
+        tz: hit.tangent.z,
+      };
+    },
+    poseAtArc: (splineId, arc) => roads.centerlinePoseById(splineId, arc),
+    openingMargin: (splineId, arc) => {
+      const spline = splineById(splineId);
+      return spline ? roads.openingMargin(spline, arc) : null;
+    },
+    nearJunction: (x, z, margin = 0) => roads.nearJunction(x, z, margin),
   };
 }
 
@@ -1371,6 +1555,7 @@ window.__HD__ = {
     }));
   },
   roadwayBlockers: () => props.countRoadwayBlockers(),
+  roadsDebug: createRoadsDebug(roads),
 };
 
 const boot = document.getElementById('boot');
