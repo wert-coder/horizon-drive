@@ -105,8 +105,15 @@ until each release is approved.
   pass, `qa:visual` pass, `qa:handling` 9/9, `qa:crash` 11/11, `qa:damage`
   36/36, `qa:garage` 10/10, `qa:mobile` 20/20, `qa:sprint` pass,
   `qa:preview` 21/21, `qa:pov` 106/106.
+- **W19b added (user request 2026-12-26)**: garage live 3D vehicle preview
+  that updates as the selected vehicle/paint changes (from title and pause;
+  pause previews the pending selection without mutating the run) + a
+  rendering/overall performance pass (material/env reuse, program pre-warm,
+  model cache, `renderer.info`/frame-time budgets, no gameplay regression).
+  Plan: `docs/plans/multiplayer-v2.md` §5.4/§11.5, wave table, `docs/TASKS.md`.
 - Next: W18 roads/junctions/highway/streaming, W19 Horizon Ring + Time
-  Trial (v0.6.0), then W20–W23 (v0.7.0).
+  Trial, W19b garage live preview + performance pass (v0.6.0), then W20–W23
+  (v0.7.0).
 
 ## How to resume in a fresh session
 

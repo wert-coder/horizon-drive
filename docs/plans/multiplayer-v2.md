@@ -523,6 +523,14 @@ thresholds stay meaningful.
   run/restart; show note). Mobile: garage fits 390×844 and 844×390, buttons
   ≥ 38 px, no overlap with touch controls when closed; title fit checks
   updated in `qa:mobile`.
+- **Live preview while changing settings (user request, 2026-12-26, W19b)**:
+  the garage shows a real 3D preview of the currently highlighted vehicle
+  and paint swatch and updates immediately on every vehicle/paint change —
+  model swap, paint, lighting, framing and stats without leaving or
+  reopening the garage — both from the title and from pause. Mobile shows
+  the same preview in a compact panel. Preview rendering must stay cheap
+  (shared showroom stage, no duplicate GLB/material loads, paused world
+  simulation) and never lower gameplay frame rate.
 - Multiplayer lobby reuses the same picker.
 
 ### 5.5 Model pipeline (Blender)
@@ -1185,6 +1193,41 @@ best persistence; countdown lock; game over/restart; reset/exit restores
 static world; minimap/HUD correctness; frame budget with circuit loaded;
 mobile Time Trial entry fit.
 
+### 11.5 Garage live vehicle preview & rendering/performance pass (W19b)
+
+User request (2026-12-26): "when selecting diff vehicle show preview as i
+change setting for new vehicle and also optimize rendering and overall game
+and performance must not suffer". Added as **W19b**, before the v0.6.0
+release. Swarm if subagents are available; otherwise orchestrator solo.
+
+- **Live preview UX**: garage sub-view (title + pause) renders the selected
+  vehicle in a dedicated showroom/turntable view that is visually present
+  behind/next to the garage card (reworked layout so the card/scrim does not
+  hide the car). Changing vehicle card or paint swatch (click, keyboard,
+  touch) swaps the displayed model/paint live in the same frame sequence,
+  updates name/meta/stats/description, and never remounts the garage UI.
+  From pause, the preview must show the *pending* selection (not the
+  unchanged mid-run car) without mutating the active run's vehicle. Pause
+  exits/garage-back restore the pre-existing camera and game view.
+  `__HD__` hooks (`garageSelect`, `garagePreviewState`) return the preview
+  vehicle/paint/model-loaded/render flags for QA.
+- **Rendering optimization**: shared vehicle-material/lighting setup (no
+  per-switch shader compilation stalls — pre-warm or reuse programs),
+  dispose-safe preview scene, model cache keyed by vehicle id, lower-cost
+  showroom lighting/reflection (reuse PMREM env), instancing/merge review
+  where measured, minimap/collider/texture reuse, `renderer.info` audit
+  (calls/triangles/programs/textures/geometries) before/after; keep 60 fps
+  budget in showroom and gameplay (measure frame times in `qa:garage` /
+  `qa:roads`).
+- **Overall performance must not suffer**: no new runtime deps; allocation-
+  free hot paths; no duplicate GLBs; profile gameplay frame time in static,
+  endless, and circuit (W18/W19) loads and assert headroom in QA; document
+  budgets and measured numbers.
+- **QA**: extend `qa:garage` (live preview swap on every vehicle/paint,
+  model loaded flag, pause-garage preview ≠ active run, layout not covering
+  preview, mobile fit, renderer.info/frame-time assertions) and keep the
+  full local + live QA matrix green.
+
 ---
 
 ## 12. Multiplayer architecture (v0.7.0)
@@ -1418,6 +1461,7 @@ files exclusively per wave; files touched in multiple waves are sequenced.
 | **W17** | Vehicle agent: `src/vehicle/car.ts` solver (two-circle static, swept/adaptive, vertical range, convergence, reset depenetration, boundary normals) · World agent: `src/world/props.ts`, `src/game/endless.ts` (rails/piers/decor colliders/teleport clamp), `src/world/wildlife.ts`, `src/world/roads.ts` (curb/collider hooks if needed) · Traffic agent: `src/vehicle/traffic.ts` (NPC-vs-static, SAT) · Camera agent: `src/camera/chase.ts` boom clearance · Orchestrator: `src/main.ts` frame order/moving collider sync, `qa:solid`, update `qa:crash`/`qa:aaa`/`qa:endless` | **Solidity, borders, anti-phasing**: schema v2 + shape-aware broadphase, geometry-matched colliders for all objects, thin capsule rails, visible world boundary barrier, swept/adaptive player vs statics/moving NPCs, two-circle body everywhere, NPC/deer solidity, camera clearance | W13, W15, W16 | `qa:solid` green (body-accurate penetration ≤0.05 m, rail gaps 0.02–0.12 m, boundary mesh/normal, 300/400 km/h sweep, moving-collider ordering, NPC soak, deer cooldown, camera clearance, drive-through regressions); existing QA green; check/build/deploy/live |
 | **W18** | World agent: `src/world/roads.ts`, `src/world/terrain.ts`, `src/world/props.ts` (topology openings/terminals), `src/game/endless.ts` (streaming/normals/tiles/skirt/bridge/anchor), `src/game/sprint.ts` · Interface agent: `src/ui/hud.ts` minimap/cache · Orchestrator: `qa:roads`, update `qa:aaa`/`qa:endless`/`qa:sprint`, docs lane text | **Roads, junctions, highway, streaming**: RoadProfile + JunctionTopology, exact trims/aprons/caps, multi-spline surface resolver, median/paint, terrain carve/surface, topology openings, budgeted streaming/dirty tiles/seam normals/skirt, plane-crossing sprint gates, profile minimap | W12, W16, W17 | `qa:roads` green (junction overlap/clearance/height error, opening alignment, streaming frame time/zero stale, shoulder/bridge gaps, sprint wrong-way/opposite-lane/bounds, minimap/profile); existing QA green; deploy/live |
 | **W19** | World agent: `src/game/circuit.ts`, `src/game/race-session.ts` · Interface agent: `src/ui/hud.ts` race HUD/circuit map, `src/ui/menus.ts` Time Trial entry, `src/ui/ui.css` · Orchestrator: `src/main.ts` worldKind circuit/Time Trial/best-lap key/hooks, `qa:circuit` + QA updates | **Horizon Ring circuit + solo Time Trial**: circuit world, barriers/gantry/grid/sectors/minimap, shared race rules, Time Trial mode with countdown/laps/best lap/game over/restart/exit | W13, W14, W17, W18 | `qa:circuit` green (closed loop, barriers solid, sector/lap order, shortcut rejection, timing/best persistence, game over/restart, exit restores static world, minimap/HUD, frame budget); full local + live QA matrix; release v0.6.0 after review/approval/tag/deploy/live verify |
+| **W19b** | Orchestrator/Interface: `src/ui/menus.ts`, `src/ui/ui.css`, `src/main.ts` (showroom preview scene/camera, garage hooks), `src/vehicle/car-model.ts` (model cache/material reuse/preview instance), `src/core/engine.ts` (render audit), `scripts/qa-garage.mjs` | **Garage live vehicle preview + rendering/performance pass** (user request 2026-12-26): live 3D preview updates on every vehicle/paint change from title and pause, showroom layout not hiding the car, pause preview of pending selection without mutating the run; shared materials/env, program pre-warm, model cache, renderer.info + frame-time budgets; overall gameplay performance must not regress | W19 (can start after W18) | `qa:garage` green incl. preview swaps from title + pause + mobile fit + renderer.info/frame-time budgets; full local + live QA matrix, docs, deploy |
 
 ### v0.7.0 — live multiplayer race
 
@@ -1431,7 +1475,9 @@ files exclusively per wave; files touched in multiple waves are sequenced.
 Dependencies: W12 blocks all. W14/W15/W16 can proceed in parallel after
 W12/W13 as files allow; W17 must land before circuit (barriers/solidity) and
 after W16 (traffic collisions); W18 after W16/W17 for `endless.ts`/`props.ts`;
-W19 last before v0.6.0. W20 needs DO eligibility; W21–W23 stack on W20/W19.
+W19 then W19b (garage live preview + rendering/performance pass, added
+2026-12-26) last before v0.6.0. W20 needs DO eligibility; W21–W23 stack on
+W20/W19.
 
 ---
 
@@ -1461,7 +1507,7 @@ branch committed and reported before merge. No raw captures/PII in commits.
 
 | Script | Coverage |
 |---|---|
-| `qa:garage` | 4 vehicles distinct caps/mass/HP/paint, select/persist/reload, fallback model, mobile garage fit |
+| `qa:garage` | 4 vehicles distinct caps/mass/HP/paint, select/persist/reload, fallback model, mobile garage fit, W19b live preview (title + pause, every vehicle/paint swap), showroom visibility/frame-time/renderer.info budgets |
 | `qa:lanes` | Opposing lane sides, lane centers/safe margins, blind-spot-free lane changes, no crab, contact recovery, recycle occupancy, U-turn/connector continuity, SAT overlaps 0 |
 | `qa:solid` | Body-accurate penetration ≤0.05 m, rail gaps 0.02–0.12 m, boundary mesh/normal, drive-through regressions (hay/bench/billboard/plinth/delineator/pier), 300/400 km/h sweep across dt, moving-collider ordering, NPC static/rail soak, deer cooldown, camera clearance, substep budget, true SAT roadway blockers |
 | `qa:roads` | Junction trim overlap/clearance/height error, topology openings, streaming frame budget/stale tiles/normals/skirt, shoulder/bridge gaps, sprint gate direction/lateral, minimap profile/cache |

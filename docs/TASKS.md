@@ -292,6 +292,9 @@ Implementation lives on `feat/v0.6-foundation`; `main` stays at `47df423`
       normals, skirt, plane-crossing sprint gates, minimap
 - [ ] W19 Horizon Ring circuit + solo Time Trial + race rules; release
       v0.6.0 after approval
+- [ ] W19b Garage live vehicle preview as settings change (title + pause) +
+      rendering/overall performance pass (user request 2026-12-26; see
+      `docs/plans/multiplayer-v2.md` §5.4/§11.5)
 - [ ] W20 Worker + Durable Object room skeleton, protocol, local dev proxy
       (requires DO eligibility)
 - [ ] W21 Multiplayer lobby + race sync + remote car rendering
