@@ -24,7 +24,8 @@
     "qa:garage": "node scripts/qa-garage.mjs",
     "qa:damage": "node scripts/qa-damage.mjs",
     "qa:pov": "node scripts/qa-pov.mjs",
-    "qa:solid": "node scripts/qa-solid.mjs"
+    "qa:solid": "node scripts/qa-solid.mjs",
+    "qa:roads": "node scripts/qa-roads.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
