@@ -194,14 +194,19 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
 
 ## Current status
 
-- Game is fully playable: title → drive → drift/boost → crash → pause →
-  save & quit → reload → continue, plus Horizon Sprint and Endless Highway
-  from title or pause.
-- Hero car: hand-modelled Blender sports coupe (`public/models/car.glb`,
-  built by `tools/blender/build_car.py` + `car_lib.py`), loaded through
-  `src/vehicle/car-model.ts` with per-instance paint, brake/reverse/boost
-  lights, headlight glow and crash wear. Procedural fallback stays if the
-  GLB is missing. Same GLB powers the traffic cars with distinct paints.
+- Game is fully playable: title → garage (4 vehicles + paints) → free roam /
+  Endless Highway / Horizon Sprint → drift/boost → damage → crash → Game
+  Over/restart → pause → save & quit → reload → continue, with four camera
+  modes incl. driver-eye POV and touch controls.
+- Vehicles: four hand-modelled Blender GLBs (`public/models/{gt,hatch,muscle,
+  trail}.glb`; `car.glb` = GT, built by `tools/blender/build_fleet.py` +
+  `fleet_lib.py` + `fleet_cars.py`), loaded through `src/vehicle/car-model.ts`
+  with per-instance paint, cockpit nodes, brake/reverse/boost lights,
+  headlight glow and crash wear. Procedural fallback stays if a GLB is
+  missing. The same fleet powers traffic cars with distinct paints.
+- Damage & POV: `DAMAGE_RULES.k` 0.29 with staged effects, wear, critical leak
+  and mode-aware Game Over/restart; `CHASE/FAR/HOOD/DRIVER` cameras with LHD
+  cockpit interiors and persisted camera settings.
 - Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
   paint/glass tuned for the game's tone mapping.
 - World: 4 km² terrain with carved road beds, 10 splines — 3+3-lane highway
@@ -415,8 +420,9 @@ eligibility gate before W20). Process: `docs/RELEASES.md`, history:
   stores healthy HP, rejects wrecked states (≤0), never clamps upward on
   save, and clamps low HP up to ≥25% on load (Continue).
 - Link previews: Open Graph + Twitter `summary_large_image` metadata,
-  canonical URL, VideoGame JSON-LD (copy updated in v0.5.0 for elevated
-  viaducts and the 96-car fleet), and a generated 1200×630 `public/og.jpg`
+  canonical URL, VideoGame JSON-LD (copy updated for the v0.6.0 four-car
+  garage, damage, driver-eye POV and 96-car traffic), and a generated
+  1200×630 `public/og.jpg`
   (title key art with the menu chrome hidden). `npm run og` regenerates it
   against a local preview; `npm run qa:preview` validates tags and image.
 - QA: `npm run check`, `build`, `qa`, `qa:sprint`, `qa:aaa` (22 checks),
