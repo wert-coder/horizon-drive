@@ -231,8 +231,10 @@ function validateFleet(cars, tag, acc) {
       if (c.phase === 'change') {
         if (c.targetLane === c.lane) note(acc, `${tag} change same lane #${c.index}`);
         if (Math.abs(c.targetLane - c.lane) !== 1) note(acc, `${tag} change jump ${c.lane}->${c.targetLane} #${c.index}`);
-        const a = c.dir * (c.lane + 0.5) * c.laneWidth;
-        const b = c.dir * (c.targetLane + 0.5) * c.laneWidth;
+        // Compare own-side signed distance (dir * lateral) with own-side lane
+        // offsets, so backward-traffic (-1) lane changes validate the same way.
+        const a = (c.lane + 0.5) * c.laneWidth;
+        const b = (c.targetLane + 0.5) * c.laneWidth;
         const lo = Math.min(a, b) - 0.3;
         const hi = Math.max(a, b) + 0.3;
         if (c.dir * c.lateral < lo || c.dir * c.lateral > hi) {
