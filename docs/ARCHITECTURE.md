@@ -785,3 +785,50 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   contrast, reduced motion, FPS toggle) with additive save migration, and
   accessibility layers (live regions, focus/gamepad menu navigation). No
   new dependencies.
+- **Road Character and Air-Time** (`docs/plans/airtime-roads.md`, PLAN M8;
+  planned 2026-12-27): pure `src/shared/road-character.ts` (feature kinds,
+  quintic envelopes, authoring caps, zone rules, deterministic hash/deck
+  helpers, pure evaluator) + catalog/deck data; `src/world/roads.ts` applies
+  feature lift after grade limiting (junction heights pinned) to sample
+  heights/ribbons/shoulders/rails/trims/colliders + embankment skirts and
+  merged non-solid chevron decals/jump signs; `src/game/endless.ts` adds a
+  pure `featureLift(s)` beside `bridgeLift(s)` in every ribbon/shoulder/
+  rail/outer-tile/collider/traffic lookup with a seeded slot deck; Sprint
+  inherits highway features (versioned record key `highway-sprint-v2`);
+  `src/vehicle/car.ts` vertical state machine (`grounded → launchPending →
+  airborne → landing → grounded` hysteresis, single landing event, landing
+  scrub ≤ 3.5%, capped/floored chip damage only > 14.5 m/s vertical, boost
+  drain gated on grounded, body jolt/heave) + additive `telemetry` air
+  fields; `src/camera/chase.ts` landing kick via existing `shake()` and
+  optional reduced-motion-aware air FOV; HUD air-time toast only (no
+  permanent panel). Ring TT/MP, `worker/*`, `src/net/*`, race rules stay
+  untouched (Ring flat). New `qa:airtime` suite.
+- **Mobile Touch Controls and Maps** (`docs/plans/mobile-controls-and-maps.md`,
+  PLAN M9; planned 2026-12-27, lands inside UIX phases): `src/ui/touch.ts`
+  keeps its DOM hooks (`data-touch`, `data-tap`, `.hd-touch-*`) and gains
+  `data-hand`, slide-steer on the steering cluster, release-all on
+  blur/visibility/orientationchange, `touchControls` override and layout
+  debug; `src/ui/ui.css` moves to tokenised zone grid (`--hd-safe-*`,
+  `--touch-*`) with flat Pit Board touch surfaces (no `backdrop-filter`),
+  orientation/hand rules and a map tile + sheet; `src/ui/hud.ts` adds a
+  shared compact-map painter (cached rasters, offscreen sprites, DPR cap 2,
+  80 ms throttle, movement threshold, zero draws hidden) and the Map Sheet
+  (pan/pinch/+/−/recenter/close; single-player pauses, MP race tile
+  disabled); `src/save/save.ts` adds additive settings `touchHand` and
+  `touchControls`; `index.html` drops the viewport zoom block;
+  `__HD__.touchLayout()` + snapshot fields. No changes in
+  `src/vehicle/*`, `src/camera/*`, `src/world/*`, `src/net/*`, `worker/*`.
+  New `qa:ui` layout-matrix suite + updated `qa:mobile`.
+- **Performance Optimization** (`docs/plans/performance-optimization.md`,
+  PLAN M10; planned 2026-12-27): measurement-first `scripts/qa-perf.mjs` +
+  `scripts/perf-budgets.mjs` (`npm run qa:perf`) and `__HD__.perfDebug()`;
+  `src/core/engine.ts` gains `high`/`standard`/`mobile` render tiers with
+  Auto detection (preserving `low`/`high` API + snapshot), half-res bloom /
+  skipped zero-strength speed pass, per-tier shadow size/cadence/casters,
+  DPR caps and adaptive resolution with recovery; scene batching/LOD/
+  instancing for traffic and static props; material/program consolidation;
+  FX pools and allocation-free hot paths; tiered Endless chunk slices and
+  deferred boot; HUD DOM/canvas write gating and removal of every
+  `backdrop-filter`/blur; CSS/GLB/bundle diet. Gameplay, physics, rules and
+  high-tier look unchanged. `qa:perf` becomes a required gate in every
+  later milestone phase.

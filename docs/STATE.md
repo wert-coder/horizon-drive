@@ -35,7 +35,9 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
 `v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not
 deployed; Surroundings Overhaul plan approved; HUD/UI/UX direction revised
-to "Pit Board" with rendered mockups pending sign-off — docs only).
+to "Pit Board" with rendered mockups pending sign-off; three follow-up plans
+added — M8 Road Character & Air-Time, M9 Mobile Touch Controls & Maps, M10
+Performance Optimization — planning only, docs only).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -739,6 +741,58 @@ integration, QA and commits.
      Pause has no mode switching (modes only on Title); HUD scale S/M/L,
      High contrast, Reduced motion, FPS toggle approved. Phases `UIX-01…07`
      in `docs/TASKS.md` (land W22 first).
+   - `docs/plans/airtime-roads.md` (PLAN M8) — **planned 2026-12-27**:
+     vertically interesting roads with real geometry-driven air time.
+     Free Roam 4 jump-grade features (highway ×2 incl. Sprint, connector-
+     origin, mountain) + ~9 character features (dips/whoops/rollers);
+     Endless seeded deterministic feature deck (one jump-grade feature per
+     1,600 m bridge cycle from 1,520 m, first 900 m gentle, typical spacing
+     480–800 m); Sprint inherits highway features with ≥ 45 m gate/landing
+     clearance and best-time key `highway-sprint-v2`; **Ring TT + MP stay
+     flat** (no worker/net/rules changes). Vertical only — horizontal
+     splines, widths, paint, junctions/landmarks unchanged; M6's road freeze
+     remains for M6. RC-01 car vertical state machine (no chatter, single
+     landing event, landing scrub ≤ 3.5%, chip damage only > 14.5 m/s
+     vertical capped/floored, boost gated in air, body jolt), RC-02 Free
+     Roam features + embankments + chevrons/signs, RC-03 Endless deck,
+     RC-04 Sprint/feedback, RC-05 sweep. New `qa:airtime`; tasks `RC-00…05`.
+     Planning only.
+   - `docs/plans/mobile-controls-and-maps.md` (PLAN M9) — **planned
+     2026-12-27**: proper mobile touch-control placement (tokenised zone
+     grid, default right-handed steering bottom-left / pedals+aux
+     bottom-right / camera+pause top-right / clock top-left / compact map
+     top-left under clock / tower top-right; left-handed mirror setting;
+     size floors aux ≥ 52×48, GAS ≥ 64, BRAKE ≥ 50, camera/pause ≥ 48, map
+     ≥ 88; ≥ 8 px gaps; `--hd-safe-*` tokens; slide-steer, release-all on
+     blur/cancel/orientationchange, `visualViewport` handling; flat Pit
+     Board touch styling, no blur/glass) + maps on mobile (always-visible
+     compact map tile in every driving mode replacing hide-on-touch, tap
+     opens full Map Sheet with pan/pinch/+/−/recenter/close; single-player
+     pauses, MP race tile disabled; pinch zoom re-enabled in menus/sheet,
+     never on driving controls). Settings `Touch layout`, `Touch controls`;
+     hooks `data-touch-hand`, `__HD__.touchLayout()`, snapshot
+     `touchHand`/`touchMapVisible`/`mapExpanded`. Lands inside UIX phases
+     (`MB-01…05` ≈ UIX-01/02/03/05/06/07); new `qa:ui`; tasks `MB-00…05`.
+     Planning only.
+   - `docs/plans/performance-optimization.md` (PLAN M10) — **planned
+     2026-12-27**: measure first with new `qa:perf` + `scripts/perf-budgets.mjs`
+     (desktop 1440×900/1920×1080 high+low; phone 390×844 DPR 2 4× CPU
+     throttle auto), then `high`/`standard`/`mobile` tiers with Auto
+     detection, composer/bloom/speed-pass/shadow/DPR changes, adaptive
+     resolution with recovery, traffic/static prop batching + LOD, material/
+     program consolidation, FX pools + allocation-free hot paths, tiered
+     streaming slices, deferred boot, zero `backdrop-filter`, DOM/canvas
+     write gating, CSS and GLB diet. Budget ceilings: ≤ 400 calls / ≤ 2.2M
+     tris / p95 ≤ 20 ms desktop high (hard 450 / 2.5M); ≤ 180 calls /
+     ≤ 1.2M tris / ≥ 45 fps throttled / bloom off phone; JS gzip ≤ 330 KB,
+     CSS gzip ≤ 16 KB, GLBs ≤ 5.6 MB. Gameplay/handling/rules unchanged.
+     Phases `PF-00…06`; `qa:perf` becomes a required gate for every later
+     milestone. Planning only.
+   - Recommended order after v0.8.0: **PF-00 baseline → M8 core
+     (RC-01…RC-03) → M6 Phase 1 → remaining M6 phases with M7/M9/PF
+     workstreams interleaved** (SO-01 starts after M8 core so the
+     unchanged-road baseline is final; M9 MB-01/02 land with UIX-01/02;
+     PF-03 aligns with UIX-01/02).
 
 ## Known issues
 

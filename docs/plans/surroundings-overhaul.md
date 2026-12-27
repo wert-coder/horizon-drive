@@ -23,6 +23,17 @@ Hard constraints:
 - Roads, lanes, paint, barriers, guardrails, junctions, traffic lanes and
   collisions stay consistent across every environment. The road profile
   (`src/shared/road-profile.ts`) remains the single source of truth.
+- **Road shape is frozen in this milestone.** Elevation, crests, jumps and
+  other vertical road character are owned by the separate **Road Character
+  and Air-Time** milestone (PLAN M8, `docs/plans/airtime-roads.md`). M6 only
+  places dressing on the surface it is given; new props/buildings must
+  sample the road/terrain surface height rather than assume flat ground so
+  the two milestones compose in either order.
+- **Measurements, budgets and mobile map/control specs** come from PLAN M10
+  (`docs/plans/performance-optimization.md`: `qa:perf`, tier budgets, no
+  new shader programs without approval) and PLAN M9
+  (`docs/plans/mobile-controls-and-maps.md`: compact map tile + Map Sheet
+  consume the M6 region-tint layer unchanged).
 - Transitions are gradual: no sudden swaps, no visible pop-in in the near
   field. Ground, vegetation, buildings, props, sky tint, fog and lighting
   blend through in-between zones.
@@ -216,7 +227,14 @@ geometry/paint/barriers are never part of the transition.
 - **Roads**: no change to spline control points, elevation, width,
   profiles, lane math, paint, guardrails or junction topology. Shoulder
   dressing (dirt/sand/pavement colour) is visual only, outside the traffic
-  corridor.
+  corridor. This freeze is a property of M6 itself, not the end state of
+  the roads: PLAN M8 (`docs/plans/airtime-roads.md`) is the milestone that
+  adds vertical road character (crests, dips, tabletops, whoops) after M6's
+  or alongside its core phases. Recommended order after v0.8.0 is M8 core
+  (RC-01…RC-03) → M6 Phase 1 so M6's unchanged-road baseline is captured
+  after the road shape is final; if M6 Phase 1 lands first, M6 chunk/prop
+  builders simply sample the road surface height (already required above)
+  and RC rebases with no contract change.
 - **Colliders**: reuse the W17 schema (circle/capsule/OBB). Every solid
   building, wall, lamp, sign, tree trunk, rock, fence, bale, silo and planter
   near playable/reachable space gets a collider; symbols/panels/fronds stay
@@ -447,7 +465,30 @@ the orchestrator chose and noted it.
    v0.8.0 once all phases pass, following the normal release/approval
    process; no version number is committed here.
 
+10. **Related milestones added 2026-12-27 after the user's follow-up
+    requests** (each has its own plan and phase IDs; all planning only):
+    - **PLAN M8 — Road Character & Air-Time**
+      (`docs/plans/airtime-roads.md`, tasks `RC-00…RC-05`): makes roads
+      vertically interesting (crests, dips, tabletop jumps, whoops,
+      rollers) in Free Roam, Endless Highway and Sprint; **roads in M6
+      itself stay frozen**; horizon Ring (TT + multiplayer) stays flat.
+    - **PLAN M9 — Mobile Touch Controls & Maps**
+      (`docs/plans/mobile-controls-and-maps.md`, tasks `MB-00…MB-05`):
+      proper control placement/sides (right- or left-handed mirroring,
+      safe areas, size floors) and an always-available compact map + Map
+      Sheet on mobile; lands inside M7/UIX phases and reuses M6's region
+      tint layer.
+    - **PLAN M10 — Performance Optimization**
+      (`docs/plans/performance-optimization.md`, tasks `PF-00…PF-06`):
+      `qa:perf` measurement harness + budgets first, then quality tiers,
+      post-processing/shadow/DPR changes, scene batching/LOD, HUD/CSS blur
+      removal, streaming/GC work and boot/bundle/GLB diet. Every M6/M7/M8/M9
+      phase runs `qa:perf` once it exists and must fit its tier budgets.
+    Recommended order after v0.8.0: **PF-00 baseline → M8 core (RC-01…03) →
+    M6 Phase 1 → remaining M6 phases with M7/M9/PF workstreams interleaved**.
+
 **Approval status:** plan approved 2026-12-27; Phase 1 may start on a feature
 branch from `main` (or the agreed current base) after the normal idle-machine
 checks; each phase still requires the listed QA + full serial matrix before
-merge approval.
+merge approval. The three follow-up plans (M8/M9/M10) are planning only and
+await implementation approval.

@@ -639,3 +639,199 @@ then the full serial local QA matrix before merge approval.
       audit, day/night visual sweep, docs/handoff/release prep. QA: full
       serial matrix (`qa:*` incl. `qa:race`) + live QA after approved
       deploy
+
+## Future milestone — Road Character and Air-Time (planned 2026-12-27, planning only)
+
+Plan: `docs/plans/airtime-roads.md` (PLAN M8). Vertical road character only:
+roads in Surroundings Overhaul (M6) stay frozen; this milestone owns
+elevation. Horizon Ring (TT + multiplayer) stays flat — no `worker/*`,
+`src/net/*`, `src/shared/race-rules.ts` or protocol changes. Each code
+phase runs `npm run check`, `npm run check:worker`, `npm run build`,
+`qa:airtime` + listed suites, then the full serial local QA matrix before
+merge approval, and updates docs + handoff. New `qa:airtime` suite (pure
+contract + browser probes); one-time flat-road probe re-baselines are
+documented in the same phase. Recommended order after v0.8.0:
+PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
+
+- [ ] RC-00 Phase 0 — approve plan, feature vocabulary/limits, catalog
+      counts (Free Roam 4 jump-grade + ~9 character features; Endless
+      seeded deck; Sprint inherits highway; Ring flat), landing/damage/cue
+      rules (docs only)
+- [ ] RC-01 Phase 1 — shared feature contract (`src/shared/road-character.ts`
+      + catalog/deck data skeleton) and car vertical state machine
+      (`grounded→launchPending→airborne→landing→grounded` hysteresis,
+      single landing event, airTime/airDistance telemetry, landing scrape
+      ≤ 3.5%, hard-landing chip damage only > 14.5 m/s vertical capped at
+      3% maxHP / 4 HP and floored at 15% maxHP, boost drain gated on
+      grounded, body heave/jolt, snapshot/`airtimeDebug()` hooks);
+      `qa:airtime` contract + synthetic-profile physics probe; **no
+      authored features in the world yet**. QA: `qa:airtime`, `qa:handling`,
+      `qa:crash`, `qa:pov`, `qa:damage`, `qa:perf` (when available), full
+      matrix
+- [ ] RC-02 Phase 2 — Free Roam vertical features: authored catalog
+      (highway ×2 tabletop + crest + dip + whoops + roller; connector-origin
+      tabletop + dip/roller; mountain crest/tabletop + crests + whoops;
+      valley whoops/roller/dip; town calm), feature lift applied after grade
+      limiting with junction heights pinned, raised embankments/skirts,
+      rails following lift, painted chevron decals + roadside jump signs
+      (merged, non-solid), `roadCharacterDebug`, QA probes on all 4
+      jump-grade features. QA: `qa:airtime`, `qa:roads`, `qa:solid`,
+      `qa:handling`, `qa:crash`, `qa:pov`, `qa:damage`, `qa:visual`,
+      `qa:aaa`, `qa:mobile`, `qa:perf`; full matrix
+- [ ] RC-03 Phase 3 — Endless Highway deterministic feature deck:
+      pure `featureLift(s)` beside `bridgeLift(s)` in ribbon/shoulder/rail/
+      outer-tile/collider/traffic lookups, slot rules (first roller ~420 m;
+      first 900 m gentle; Slot A jump-grade + optional Slot B per 1,600 m
+      cycle from 1,520 m; deterministic curvature fallback), embankment
+      skirts, chunk-merged dressing, airborne-over-traffic vertical overlap
+      rule, `getState()`/debug deck, save/reload determinism, 0–15 km sweep.
+      QA: `qa:airtime`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`,
+      `qa:crash`, `qa:visual`, `qa:mobile`, `qa:perf`; full matrix
+- [ ] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: gate
+      clearance ≥ 45 m from jump envelopes, ≥ 1 jump-grade feature between
+      gates, best-time key versioned `highway-sprint-v2`, air-time toast
+      (`AIR 0.84 S · 47 M`, ≥ 0.35 s, one DOM update per jump; later via M7
+      ToastRail), chase landing kick via `shake()` scaled by camera shake,
+      optional eased air FOV widen off in reduced motion, optional landing/
+      wind audio on existing nodes, POV/chase clearance sweep. QA:
+      `qa:airtime`, `qa:sprint`, `qa:pov`, `qa:circuit`, `qa:race`, `qa:damage`,
+      `qa:visual`, `qa:mobile`, `qa:perf`; full matrix
+- [ ] RC-05 Phase 5 — perf/visual sweep (day/night, M6 fog compatibility if
+      present), catalog/constants freeze + hash, docs/QA/ARCHITECTURE/STATE
+      updates, handoff, release prep per `docs/RELEASES.md`. QA: full serial
+      matrix incl. `qa:airtime`, `qa:perf`, `qa:race`; live QA after approved
+      deploy
+
+## Future milestone — Mobile Touch Controls and Maps (planned 2026-12-27, planning only)
+
+Plan: `docs/plans/mobile-controls-and-maps.md` (PLAN M9). Lands inside the
+M7/UIX phases (mapping in plan §8): MB-01 with UIX-01/02, MB-02 with
+UIX-02/03, MB-03 with UIX-05, MB-04 with UIX-06, MB-05 with UIX-07.
+Preserve every QA selector/hook (`data-touch`, `data-tap`, `.hd-touch*`,
+`.hd-bl`, `.hd-map-canvas`, `.hd-map-mode`, `MapDebug`, snapshot fields);
+additive hooks only (`data-touch-hand`, `__HD__.touchLayout()`, snapshot
+`touchHand`/`touchMapVisible`/`mapExpanded`, settings `touchHand`/
+`touchControls`). No input-mapping or physics change. New `qa:ui` suite +
+`qa:mobile` updates; screenshots per viewport/hand/mode.
+
+- [ ] MB-00 Phase 0 — approve plan (docs only): right-handed default
+      (steer bottom-left, pedals+aux bottom-right, camera/pause top-right,
+      clock top-left, compact map top-left under clock, tower top-right),
+      left-handed mirror setting, size floors, always-on compact map + Map
+      Sheet, pinch zoom in menus/sheet only, settings additions
+- [ ] MB-01 Phase 1 — layout tokens + hand setting + always-on compact map
+      (lands with UIX-01/02): `--hd-safe-*` and touch tokens; zone DOM with
+      `data-hand`, slide-steer on the steering cluster, release-all on
+      pointercancel/blur/visibilitychange/orientationchange; flat Pit Board
+      touch CSS (zero `backdrop-filter`/blur/gradients); utility pair
+      top-right; compact map tile (≥ 88 px) always visible on touch with
+      shared cached-raster painter (DPR ≤ 2, 80 ms throttle, movement
+      threshold, 0 draws hidden); remove viewport zoom block;
+      `__HD__.touchLayout()`; `qa:mobile` updates + `qa:ui` skeleton, `pan`
+      safe-area simulation. QA: `qa:mobile`, `qa:ui`, `qa:roads`, `qa:pov`,
+      `qa`, `qa:visual`, `qa:aaa`, `qa:perf`; full matrix
+- [ ] MB-02 Phase 2 — full HUD grid + mode panels on touch (with UIX-02/03):
+      ModeStrip (portrait full-width row / landscape centre), tower under
+      utility, toast/alert reserved slot, HUD scale S/M/L on touch, notch
+      simulation, portrait/landscape/tablet tokens, complete overlap matrix
+      over 6 viewports × 2 hands × Free Roam/Endless/Sprint/Ring TT/MP.
+      QA: `qa:ui`, `qa:mobile`, `qa:damage`, `qa:endless`, `qa:sprint`,
+      `qa:circuit`, `qa:race`, `qa:visual`, `qa:pov`, `qa:perf`; full matrix
+- [ ] MB-03 Phase 3 — Map Sheet + mode map layers (with UIX-05): tap tile
+      (or Pause → Map) opens sheet with pan/pinch/+/−/recenter/close 48×48/
+      legend/scale/north; single-player pauses; MP race tile
+      `aria-disabled` (never pauses a live race); Free Roam crop, Endless
+      ribbon, Sprint gate ticks, Ring sectors/start, MP rivals; M6 region
+      tint hook; cached raster reuse + draw counters; focus restore. QA:
+      `qa:ui`, `qa:mobile`, `qa:roads`, `qa:sprint`, `qa:circuit`,
+      `qa:endless`, `qa:race`, `qa:visual`, `qa:perf`; full matrix
+- [ ] MB-04 Phase 4 — touch feel & device polish (with UIX-06): hit padding,
+      slide-steer tuning, haptics, `visualViewport`/URL-bar handling,
+      hybrid tablet `touchControls` toggle, tablet sizes, landscape/short
+      viewport polish, physical iOS Safari + Android Chrome checklist in
+      handoff. QA: `qa:mobile`, `qa:ui`, `qa:pov`, `qa:garage`, `qa:race`,
+      `qa:sprint`, `qa:circuit`, `qa:visual`, `qa:perf`; full matrix
+- [ ] MB-05 Phase 5 — accessibility + final polish + release prep (with
+      UIX-07): keyboard/gamepad map activation + live text for next
+      gate/sector, contrast/high-contrast on touch, reduced motion removes
+      press scale/animations, final screenshots, docs/handoff/release
+      prep per `docs/RELEASES.md`. QA: full serial matrix incl. `qa:ui`,
+      `qa:mobile`, `qa:perf`, `qa:race`; live QA after approved deploy
+
+## Future milestone — Performance Optimization (planned 2026-12-27, planning only)
+
+Plan: `docs/plans/performance-optimization.md` (PLAN M10). Measure first:
+`qa:perf` + `scripts/perf-budgets.mjs` land before optimisation code and
+become a required gate in every later M6/M7/M8/M9 phase and the release
+checklist. Gameplay, handling, physics, race rules, saves, world layout and
+high-tier visual identity unchanged; budgets in plan §2.2 (desktop high
+≤ 400 calls / ≤ 2.2M tris / p95 ≤ 20 ms; phone auto ≤ 180 calls / ≤ 1.2M
+tris / ≥ 45 fps at 4× CPU throttle; JS gzip ≤ 330 KB, CSS gzip ≤ 16 KB,
+GLBs ≤ 5.6 MB, `backdrop-filter` count 0). Each phase: feature branch,
+`check`, `check:worker`, `build`, `qa:perf` + listed suites, full serial
+matrix, before/after tables in handoff.
+
+- [ ] PF-00 Phase 0 — baseline, harness & budgets (measurement only):
+      `scripts/qa-perf.mjs` + `scripts/perf-budgets.mjs` + `npm run qa:perf`;
+      scenarios (title/boot, Free Roam day, Endless ≥ 2 chunks + bridge with
+      traffic, Sprint, Ring TT, Garage, overlays, Map Sheet), desktop
+      1440×900 + 1920×1080 high/low, phone 390×844 DPR 2 `hasTouch` with 4×
+      CDP CPU throttle + unthrottled; metrics fps/p50/p95/p99, slow-frame
+      counts, draw calls/tris/renderScale, `getRenderInfo()`, long tasks,
+      heap, chunk slice ms, HUD/map/gauge draw counters, boot timings,
+      dist gzip/raw sizes + GLB sizes; `__HD__.perfDebug()` + additive
+      snapshot counters; baseline table in `docs/QA.md`, budgets frozen.
+      QA: `qa:perf` (baseline green, two runs within ±3%), `qa` smoke; full
+      matrix not needed beyond no-regression confirmation
+- [ ] PF-01 Phase 1 — render pipeline & quality tiers: speed/vignette pass
+      skipped at zero strength, half-res bloom on high (tuned to match
+      look) and off on standard/mobile, adaptive resolution with hysteresis
+      and recovery (`1 → 0.85 → 0.75`, floor 0.6 mobile / 0.75 desktop high),
+      per-tier DPR caps, shadow size/cadence/caster pruning, composer
+      anti-aliasing review, fog/far caps on mobile, `high`/`standard`/
+      `mobile` tier table + Auto detection + `?quality=`/`?tier=` override
+      preserving `low`/`high` snapshot compatibility. QA: `qa:perf`,
+      `qa:visual`, `qa:garage`, `qa:circuit`, `qa:pov`, `qa:aaa`,
+      `qa:mobile`, `qa:ui` (when present); full matrix
+- [ ] PF-02 Phase 2 — scene draw calls, triangles, materials: traffic fleet
+      LOD/instancing, static prop/scenery merge + `InstancedMesh`, road/
+      terrain/skirt merges, distance/frustum culling, shadow caster caps,
+      material/program consolidation (shared caches, PMREM reuse/dispose),
+      wildlife/FX pools; keep output deterministic and visuals/colliders
+      identical. QA: `qa:perf`, `qa:endless`, `qa:roads`, `qa:solid`,
+      `qa:lanes`, `qa:circuit`, `qa:garage`, `qa:visual`, `qa:aaa`,
+      `qa:mobile`; full matrix
+- [ ] PF-03 Phase 3 — HUD, DOM & CSS (align with UIX-01/02 + M9): remove
+      all `backdrop-filter`/blur (count 0, flat Pit Board surfaces), gate
+      DOM writes on value change, cache strings/classes, gauge/map caches
+      + cadence budgets (map ≤ 25/s desktop, ≤ 12.5/s mobile, 0 hidden;
+      gauge ≤ 30/s / 20/s), pool toast nodes, CSS trim to tokens (≤ 100 KB
+      raw / ≤ 16 KB gzip target), instrumentation counters. QA: `qa:perf`,
+      `qa:mobile`, `qa:ui`, `qa:visual`, `qa:roads`, `qa:pov`, `qa:damage`,
+      `qa:sprint`, `qa:race`, `qa:aaa`; full matrix
+- [ ] PF-04 Phase 4 — streaming, CPU & GC: heap/allocation audit in Free
+      Roam/Endless/Ring, convert hot-path allocations to scratch/typed
+      arrays, particle/FX pools, chunk build phase measurement/caching,
+      tiered slice budgets (2.5 / 2.0 / 1.5 ms), never start a second phase
+      in an over-budget frame, deferred init, bounded caches + disposal on
+      mode transitions, worker offload only if measured need remains (pure
+      deterministic typed-array output + main-thread fallback). QA:
+      `qa:perf`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`,
+      `qa:handling`, `qa:crash`, `qa:circuit`; full matrix
+- [ ] PF-05 Phase 5 — phone tier & device pass: validate Auto mobile tier
+      under CPU throttle + reference phone, orientation/resize stability,
+      thermal/battery 10-minute sanity pass, Settings → Graphics
+      `Auto/High/Low` row wired with M7, manual device checklist in
+      handoff. QA: `qa:perf`, `qa:mobile`, `qa:ui`, `qa:garage`,
+      `qa:circuit`, `qa:race`, `qa:sprint`, `qa:endless`, `qa:visual`;
+      full matrix
+- [ ] PF-06 Phase 6 — boot, bundle, assets + guardrail rollout: JS bundle
+      audit/tree-shake/dead code, boot ordering (title interactive before
+      full world/model warm-up, active vehicle ≤ 1.5 MB preload, idle-warm
+      showroom/other models, audio graph on first gesture), GLB diet in
+      Blender tooling (weld/drop interiors/compress within 5.6 MB, no new
+      runtime deps; after fleet realism is merged), final CSS trim, freeze
+      budgets in `scripts/perf-budgets.mjs`, add `qa:perf` to every phase
+      and release checklist, docs/handoff/release prep per
+      `docs/RELEASES.md`. QA: full serial matrix incl. `qa:perf`,
+      `qa:race`, `qa:ui`; live QA after approved deploy

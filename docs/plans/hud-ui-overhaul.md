@@ -6,6 +6,18 @@ to "Pit Board" (orchestrator decision) and rendered mockups produced
 `docs/surroundings-overhaul` (from `main` at `bdf3034`, v0.7.0 + W21 merged;
 W22 results/rematch UI is landing on `feat/v0.8-w22`).
 
+**Companion plans (added 2026-12-27):** the detailed touch-control placement,
+handedness, mobile map and Map Sheet specification lives in
+[`docs/plans/mobile-controls-and-maps.md`](mobile-controls-and-maps.md)
+(PLAN M9, tasks `MB-00…MB-05`); it lands inside Phase 1/2/5/6 below and
+extends §3.10, §4.4 and Phase rows 2/5/6. Performance budgets, quality tiers
+and the `qa:perf` harness live in
+[`docs/plans/performance-optimization.md`](performance-optimization.md)
+(PLAN M10, tasks `PF-00…PF-06`); its HUD/CSS workstream (PF-03) is aligned
+with Phase 1/2. Road shape/air-time feedback for the HUD lives in
+[`docs/plans/airtime-roads.md`](airtime-roads.md) (PLAN M8; air-time toast
+only, Phase 5 toast rail).
+
 Scope: title screen, garage, pause, settings, Game Over, Sprint finish card,
 in-game HUD (speed, gear, damage, boost, timers, laps/sectors, gate arrow),
 minimaps, prompts/notifications, and touch controls — plus the multiplayer
@@ -337,6 +349,14 @@ frozen wreck is expensive on phones).
   fixed pixel offsets and the viewport meta disables pinch zoom
   (`maximum-scale=1, user-scalable=no`).
 
+> **Detailed spec (2026-12-27):** `docs/plans/mobile-controls-and-maps.md`
+> (PLAN M9) expands this section into the full zone grid, tokenised sizes
+> and spacing (portrait/landscape/tablet, right- and left-handed mirroring),
+> safe-area tokens, slide-steer/release-all behaviour, always-on compact map
+> + expandable Map Sheet, settings additions (`Touch layout`,
+> `Touch controls`) and the `qa:ui` viewport/hand matrix. Where this document
+> and M9 differ on touch layout/map details, M9 is the detailed spec.
+
 ### 3.11 Prompts, toasts and feedback
 
 - Toast host (`role=status aria-live=polite`) is 9–10 px text, top-centre
@@ -538,7 +558,12 @@ and glow:
 ```
 
 - Map is **always available** on touch (compact 96 px square under the
-  clock), never hidden and never overlapping another cluster.
+  clock), never hidden and never overlapping another cluster. Tapping it opens
+  the Map Sheet (single-player pauses; disabled during an active MP race);
+  see `docs/plans/mobile-controls-and-maps.md` §3 for the full map spec.
+  The default handedness is right-handed (steer bottom-left, pedals+aux
+  bottom-right); Settings → Controls → Touch layout mirrors the two thumb
+  clusters for left-handed play.
 - Portrait mode panels (Sprint timer / Ring laps): one full-width
   `ModeStrip` `x 12 → 378` between the top row and the map/tower grid
   (height 64–72 px); grid zones guarantee zero overlap with the map, tower,
@@ -813,11 +838,11 @@ approval.
 |---|---|---|---|
 | **0 — Audit, direction & mockups** | This document + decisions in §7 + rendered mockups in `docs/plans/mockups/` | Mockups reviewed/signed off (direction already chosen by orchestrator per user's "use different, decide") | Docs only |
 | **1 — Foundation, tokens, Settings, accessibility plumbing** | New "Pit Board" token layer (paper/board/signal/type/space) and shared primitives (paper buttons, ink-bordered inputs, segmented, slider, switch, paper sheet + solid dim, focus ring, safe-area frame); refactor Settings to paper sheet with category rail/tabs + mobile sheet; add Display/Accessibility options (HUD scale, high contrast, reduced motion, FPS toggle); settings schema migration; remove zoom block; fix settings overflow | Settings fits 1280×720 + 390×844 + 844×390 with ≥ 44 px controls, readable 13–14 px text, no clipped rows, keyboard/touch usable | `qa`, `qa:mobile`, `qa:pov` (settings camera + mobile camera button), `qa:visual`, `qa:garage` (settings unaffected) |
-| **2 — Core in-game HUD** | Mode-aware HUD shell; opaque timing-board cluster (`SpeedTower`: tabular speed + gear + segmented boost + `HealthRule`); canvas scale via HUD scale; remove keyboard cheat-sheet + FPS from default; damage/critical hazard banner + non-colour cues; driver-view adaptation; touch layout grid zones with always-visible map; fix Sprint/Ring overlaps; toasts moved to collision-free slot | On desktop + both phone orientations, HUD clusters never intersect; every HUD text sits on an opaque board; critical damage is obvious (icon+word+colour); no text < 11 px; speed/gear readable at S/M/L; FPS off by default; all existing HUD data hooks intact | `qa`, `qa:damage`, `qa:endless`, `qa:mobile`, `qa:aaa`, `qa:visual`, `qa:pov`, `qa:roads` (minimap debug), optional new `qa:ui` |
+| **2 — Core in-game HUD** | Mode-aware HUD shell; opaque timing-board cluster (`SpeedTower`: tabular speed + gear + segmented boost + `HealthRule`); canvas scale via HUD scale; remove keyboard cheat-sheet + FPS from default; damage/critical hazard banner + non-colour cues; driver-view adaptation; touch layout grid zones with always-visible map (detailed in M9 `MB-01`/`MB-02`); fix Sprint/Ring overlaps; toasts moved to collision-free slot | On desktop + both phone orientations, HUD clusters never intersect; every HUD text sits on an opaque board; critical damage is obvious (icon+word+colour); no text < 11 px; speed/gear readable at S/M/L; FPS off by default; all existing HUD data hooks intact | `qa`, `qa:damage`, `qa:endless`, `qa:mobile`, `qa:aaa`, `qa:visual`, `qa:pov`, `qa:roads` (minimap debug), new `qa:ui` (M9 `MB-01`/`MB-02`), `qa:perf` when available |
 | **3 — Menus: Title, Pause, Game Over, Garage (settings already done)** | Apply paper tokens/components; title hierarchy + 1280×720/phone fit; pause IA (session summary, **mode switching removed from Pause** — modes only on Title after Quit to Title, 48 px rows, controls reference); Game Over paper sheet; garage layout/stat bars/paint names/44 px swatches/equipped state; landscape compact cards | All targets ≥ 44 px; no viewport overflow at 1280×720, 390×844, 844×390; title menu ≤ 380 px tall on portrait; Pause has no mode-switch entries; garage/stat/paint changes still persist; selectors intact | `qa`, `qa:garage`, `qa:damage`, `qa:aaa`, `qa:visual`, `qa:mobile`, `qa:pov` |
 | **4 — Mode HUDs, finish cards, multiplayer & W22 results** | Sprint panel + finish `ResultCard` actions; Time Trial/Ring race panel + finish card + results; Endless extras; Multiplayer setup redesign (2-column desktop, compact phone/landscape, 44–48 px inputs/swatches, proper code field), leave confirm, W22 results/rematch/respawn overlay using shared components | Sprint/TT finish reachable by tap/click/keyboard/gamepad; HUD panels never hidden by overlaps; MP create/join/quick/vehicle/paint flows pass desktop+mobile; W22 results/rematch selectors pass | `qa:sprint`, `qa:circuit`, `qa:endless`, `qa:race`, `qa:damage`, `qa:mobile`, `qa:visual`, `qa:aaa` |
-| **5 — Minimap system + notifications** | One minimap renderer (day/night adaptive contrast, route/gate/sector/start markers, pick-up Surroundings region tints when that milestone lands); toast/banner system with priority queue; wrong-way/respawn/finish/critical alerts; input-aware hints (keyboard/gamepad/touch) | Map readable day/night on all modes & devices; markers match world state; toasts never overlap mode panels; critical/wrong-way/respawn clear without colour-only | `qa:roads`, `qa:sprint`, `qa:circuit`, `qa`, `qa:visual`, `qa:mobile`, `qa:aaa` |
-| **6 — Touch controls + responsive polish** | Touch layout grid both orientations; aux buttons ≥ 48 px high; GAS/BRAKE/steer sizing; safe-area insets verified; landscape menus; no pinch zoom block; tap target sweep | Tap targets ≥ 44 px everywhere; controls clear of speedo/health/map/toasts; portrait and landscape phone flows for title/settings/garage/pause/race all fit | `qa:mobile`, `qa:garage`, `qa:sprint`, `qa:circuit`, `qa:pov`, `qa:race`, `qa:visual`, `qa:ui` |
+| **5 — Minimap system + notifications** | One minimap renderer (day/night adaptive contrast, route/gate/sector/start markers, pick-up Surroundings region tints when that milestone lands) shared by desktop, compact touch map and Map Sheet (M9 `MB-03`: pan/zoom/recenter, single-player pause, MP race disabled); toast/banner system with priority queue; wrong-way/respawn/finish/critical alerts; input-aware hints (keyboard/gamepad/touch) | Map readable day/night on all modes & devices; markers match world state; toasts never overlap mode panels; critical/wrong-way/respawn clear without colour-only | `qa:roads`, `qa:sprint`, `qa:circuit`, `qa`, `qa:visual`, `qa:mobile`, `qa:aaa`, `qa:ui` (M9 `MB-03`), `qa:perf` |
+| **6 — Touch controls + responsive polish** | Touch layout grid both orientations (M9 `MB-01`/`MB-02`/`MB-04`: hand setting/mirroring, token sizes/floors, slide-steer, release-all, safe-area tokens, tablet sizes); aux buttons ≥ 48 px high; GAS/BRAKE/steer sizing; safe-area insets verified; landscape menus; no pinch zoom block; tap target sweep | Tap targets ≥ 44 px everywhere; controls clear of speedo/health/map/toasts; portrait and landscape phone flows for title/settings/garage/pause/race all fit | `qa:mobile`, `qa:garage`, `qa:sprint`, `qa:circuit`, `qa:pov`, `qa:race`, `qa:visual`, `qa:ui`, `qa:perf` |
 | **7 — Accessibility & final polish** | End-to-end HUD scale/high contrast/reduced motion, screen-reader live regions + canvas labels, focus traps/restoration, gamepad menu navigation, contrast audit, visual sweep day/night, docs/handoff, release prep per `docs/RELEASES.md` | Full serial QA matrix green (0 console issues) + manual checklist across 1440×900, 1280×720, 390×844, 844×390 in all modes; accessibility checks pass; release-ready docs | Full matrix: all `qa:*` incl. `qa:race`, `qa:pov`, `qa:garage`, `qa:circuit`, `qa:sprint`, `qa:endless`, `qa:mobile`, `qa:visual`, `qa:damage`, `qa:aaa`, `qa:solid`, `qa:lanes`, `qa:handling`, `qa:crash`, `qa:performance`-budget suites, `qa:preview` |
 
 ---
