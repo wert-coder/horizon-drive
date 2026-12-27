@@ -1,0 +1,1154 @@
+// Browser-client checks for `qa:race`: drives real Chromium multiplayer
+// clients through the lobby, countdown, race sync, reconciliation, leave
+// confirmation and mobile layouts. Imported by scripts/qa-race.mjs.
+import { chromium } from 'playwright-core';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+export function findChromium() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const bundled = chromium.executablePath();
+  if (existsSync(bundled)) return bundled;
+  const roots = [
+    join(homedir(), 'Library/Caches/ms-playwright'),
+    join(homedir(), '.cache/ms-playwright'),
+  ];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    for (const dir of readdirSync(root).filter((d) => d.startsWith('chromium-')).sort().reverse()) {
+      const candidates = [
+        join(root, dir, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
+        join(root, dir, 'chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
+        join(root, dir, 'chrome-linux/chrome'),
+      ];
+      for (const candidate of candidates) if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+const QUICK_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{5}$/;
+
+export async function runBrowserQa({ baseUrl, check, fmt, sleep }) {
+  const browser = await chromium.launch({
+    executablePath: findChromium(),
+    headless: true,
+    args: ['--use-angle=metal', '--enable-webgl', '--ignore-gpu-blocklist', '--mute-audio'],
+  });
+  try {
+    await runDesktop(browser, { baseUrl, check, fmt, sleep });
+    await runMobile(browser, { baseUrl, check, fmt, sleep });
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function openBrowser(browser, baseUrl, label, opts = {}) {
+  const context = await browser.newContext({
+    viewport: opts.viewport ?? { width: 1280, height: 800 },
+    ...(opts.mobile ? { hasTouch: true, isMobile: true, deviceScaleFactor: 1 } : {}),
+  });
+  const page = await context.newPage();
+  const issues = [];
+  const warnings = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error') issues.push(`[console.error] ${m.text()}`);
+    else if (m.type() === 'warning') warnings.push(m.text());
+  });
+  page.on('pageerror', (e) => issues.push(`[pageerror] ${e.message}`));
+  page.on('requestfailed', (r) => {
+    const failure = r.failure()?.errorText ?? 'failed';
+    if (failure !== 'net::ERR_ABORTED') issues.push(`[requestfailed] ${r.url()} ${failure}`);
+  });
+  await page.goto(baseUrl, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 30000 });
+  if (opts.throttle) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: opts.throttle,
+      downloadThroughput: 3_000_000,
+      uploadThroughput: 1_500_000,
+      connectionType: 'cellular3g',
+    });
+  }
+  return { label, context, page, issues, warnings };
+}
+
+const mpState = (c) => c.page.evaluate(() => window.__HD__?.multiplayer() ?? null);
+const physState = (c) => c.page.evaluate(() => window.__HD__?.physics() ?? null);
+const snapState = (c) => c.page.evaluate(() => window.__HD__?.snapshot() ?? null);
+const hudState = (c) => c.page.evaluate(() => window.__HD__?.multiplayerHud() ?? null);
+
+async function openMpView(c, name, vehicle, paintIdx) {
+  await c.page.locator('.hd-title button[data-action="multiplayer"]:visible').first().click();
+  await c.page.waitForSelector('[data-view="multiplayer"].hd-active', { timeout: 6000 });
+  await c.page.fill('[data-mp="name"]', name);
+  await c.page.locator(`.hd-mp-car[data-vehicle="${vehicle}"]`).click();
+  await c.page.locator('[data-view="multiplayer"] [data-action="mp-paint"]').nth(paintIdx).click();
+  await c.page.waitForFunction(
+    (v) => document.querySelector('.hd-mp-car.hd-selected')?.dataset.vehicle === v,
+    vehicle,
+    { timeout: 3000 },
+  );
+}
+
+function waitLobby(c, count, timeout = 15000) {
+  return c.page.waitForFunction(
+    (n) => {
+      const s = window.__HD__?.multiplayer();
+      return !!s && s.phase === 'lobby' && s.connected === true && s.roster.length === n && !!s.roomCode;
+    },
+    count,
+    { timeout },
+  );
+}
+
+function lobbyDom(c) {
+  return c.page.evaluate(() => {
+    const view = document.querySelector('[data-view="multiplayer"]');
+    const q = (sel) => view.querySelector(sel);
+    const rows = [...view.querySelectorAll('.hd-mp-player')].map((row) => ({
+      name: row.querySelector('.hd-mp-player-name')?.textContent ?? '',
+      meta: row.querySelector('.hd-mp-player-meta')?.textContent ?? '',
+      host: !!row.querySelector('.hd-badge-host'),
+      you: !!row.querySelector('.hd-badge-you'),
+      away: !!row.querySelector('.hd-badge-away'),
+      ready: !!row.querySelector('.hd-badge-ready.hd-on'),
+      readyText: row.querySelector('.hd-badge-ready')?.textContent ?? '',
+      local: row.classList.contains('hd-local'),
+      swatch: row.querySelector('.hd-mp-player-swatch')?.style.getPropertyValue('--swatch') ?? '',
+    }));
+    const startBtn = q('[data-action="mp-start"]');
+    const readyBtn = q('[data-action="mp-ready"]');
+    const leaveBtn = q('[data-action="mp-leave"]');
+    const shown = (el) => !!el && !el.hidden && el.offsetParent !== null;
+    const errorEl = q('[data-mp="error"]');
+    return {
+      conn: q('[data-mp="conn"]')?.dataset.state ?? '',
+      setupHidden: q('[data-mp="setup-actions"]')?.hidden ?? null,
+      lobbyHidden: q('[data-mp="lobby"]')?.hidden ?? null,
+      room: (q('[data-mp="room"]')?.textContent ?? '').trim(),
+      count: (q('[data-mp="count"]')?.textContent ?? '').trim(),
+      lapsNote: (q('[data-mp="laps-note"]')?.textContent ?? '').trim(),
+      startSub: (q('[data-mp="start-sub"]')?.textContent ?? '').trim(),
+      status: (q('[data-mp="status"]')?.textContent ?? '').trim(),
+      error: errorEl && !errorEl.hidden ? (errorEl.textContent ?? '') : '',
+      rows,
+      startVisible: shown(startBtn),
+      readyVisible: shown(readyBtn),
+      leaveVisible: shown(leaveBtn),
+    };
+  });
+}
+
+function measureLayout(page, rootSelector) {
+  return page.evaluate((sel) => {
+    const vw = innerWidth;
+    const vh = innerHeight;
+    const root = sel ? document.querySelector(sel) : document;
+    const items = [...root.querySelectorAll('button, input')]
+      .filter((n) => n.offsetParent !== null && getComputedStyle(n).visibility !== 'hidden')
+      .map((n) => {
+        const r = n.getBoundingClientRect();
+        return {
+          key: n.dataset.action || n.dataset.mp || String(n.className).split(' ')[0] || n.tagName.toLowerCase(),
+          x: r.x,
+          y: r.y,
+          w: r.width,
+          h: r.height,
+          r: r.right,
+          b: r.bottom,
+        };
+      });
+    const overlaps = [];
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i];
+        const b = items[j];
+        if (a.x < b.r - 0.5 && b.x < a.r - 0.5 && a.y < b.b - 0.5 && b.y < a.b - 0.5) {
+          overlaps.push(`${a.key}/${b.key}`);
+        }
+      }
+    }
+    return {
+      vw,
+      vh,
+      count: items.length,
+      small: items
+        .filter((it) => it.w < 38 || it.h < 38)
+        .map((it) => `${it.key}:${Math.round(it.w)}x${Math.round(it.h)}`),
+      off: items
+        .filter((it) => it.x < -0.5 || it.y < -0.5 || it.r > vw + 0.5 || it.b > vh + 0.5)
+        .map((it) => `${it.key}@${Math.round(it.x)},${Math.round(it.y)} ${Math.round(it.w)}x${Math.round(it.h)}`),
+      overlaps,
+      docW: document.documentElement.scrollWidth,
+    };
+  }, rootSelector);
+}
+
+async function runDesktop(browser, { baseUrl, check, fmt, sleep }) {
+  const A = await openBrowser(browser, baseUrl, 'A');
+  const B = await openBrowser(browser, baseUrl, 'B', { throttle: 80 });
+  const C = await openBrowser(browser, baseUrl, 'C');
+  let D = null;
+  try {
+    // ---- CREATE ROOM ------------------------------------------------------
+    await openMpView(A, 'HostAce', 'muscle', 1);
+    await A.page.locator('[data-action="mp-create"]:visible').click();
+    await waitLobby(A, 1);
+    const roomCode = ((await A.page.locator('[data-mp="room"]').textContent()) ?? '').trim();
+    const aLobby = await lobbyDom(A);
+    check(
+      'browser: CREATE ROOM opens a private host lobby (muscle, midnight blue)',
+      QUICK_CODE_RE.test(roomCode) &&
+        aLobby.room === roomCode &&
+        aLobby.count === '1/8' &&
+        aLobby.conn === 'connected' &&
+        aLobby.rows.length === 1 &&
+        aLobby.rows[0].name === 'HostAce' &&
+        aLobby.rows[0].meta === 'RIDGEBACK GT' &&
+        aLobby.rows[0].host === true &&
+        aLobby.rows[0].you === true &&
+        aLobby.rows[0].local === true &&
+        aLobby.rows[0].swatch === '#0f2a4a' &&
+        aLobby.setupHidden === true &&
+        aLobby.lobbyHidden === false &&
+        aLobby.startVisible === true &&
+        aLobby.readyVisible === true &&
+        aLobby.leaveVisible === true &&
+        aLobby.lapsNote === 'YOU CHOOSE 2–5 LAPS' &&
+        aLobby.error === '',
+      fmt({ roomCode, count: aLobby.count, rows: aLobby.rows, start: aLobby.startVisible, note: aLobby.lapsNote }),
+    );
+
+    await A.page.locator('[data-action="mp-laps"][data-laps="4"]:visible').click();
+    await A.page.waitForFunction(
+      () => (document.querySelector('[data-mp="start-sub"]')?.textContent ?? '').includes('4 LAPS'),
+      null,
+      { timeout: 4000 },
+    );
+    const aLaps = await A.page.evaluate(() => ({
+      sub: (document.querySelector('[data-mp="start-sub"]')?.textContent ?? '').trim(),
+      selected: document.querySelector('[data-action="mp-laps"].hd-selected')?.dataset.laps ?? '',
+    }));
+    check(
+      'browser: host lap selector switches the room to 4 laps',
+      aLaps.sub.includes('LAUNCH COUNTDOWN') && aLaps.sub.includes('4 LAPS') && aLaps.selected === '4',
+      fmt(aLaps),
+    );
+
+    // ---- JOIN ROOM (throttled client) ------------------------------------
+    await openMpView(B, 'ThrottleBee', 'hatch', 2);
+    await B.page.fill('[data-mp="code"]', roomCode);
+    await B.page.locator('[data-action="mp-join"]:visible').click();
+    await waitLobby(B, 2, 20000);
+    await waitLobby(A, 2, 10000);
+    const bLobby = await lobbyDom(B);
+    const aLobby2 = await lobbyDom(A);
+    const bMp0 = await mpState(B);
+    const bLapDisabled = await B.page
+      .locator('[data-action="mp-laps"]:visible')
+      .evaluateAll((nodes) => nodes.map((n) => n.disabled));
+    const bHostRow = bLobby.rows.find((r) => r.name === 'HostAce');
+    const bSelfRow = bLobby.rows.find((r) => r.name === 'ThrottleBee');
+    check(
+      'browser: JOIN ROOM syncs 2-driver roster with vehicles, paints and host badge',
+      bLobby.room === roomCode &&
+        bLobby.count === '2/8' &&
+        bLobby.rows.length === 2 &&
+        !!bHostRow &&
+        bHostRow.meta === 'RIDGEBACK GT' &&
+        bHostRow.host === true &&
+        bHostRow.you === false &&
+        bHostRow.local === false &&
+        bHostRow.swatch === '#0f2a4a' &&
+        !!bSelfRow &&
+        bSelfRow.meta === 'PULSE HATCH' &&
+        bSelfRow.host === false &&
+        bSelfRow.you === true &&
+        bSelfRow.local === true &&
+        bSelfRow.swatch === '#d9dde2' &&
+        bLobby.lapsNote === 'HOST SETS LAPS · 4' &&
+        bLobby.startVisible === false &&
+        bLobby.readyVisible === true &&
+        bLobby.leaveVisible === true &&
+        bLapDisabled.length === 4 &&
+        bLapDisabled.every(Boolean) &&
+        aLobby2.rows.length === 2 &&
+        aLobby2.count === '2/8' &&
+        aLobby2.rows.find((r) => r.name === 'ThrottleBee')?.swatch === '#d9dde2' &&
+        aLobby2.lapsNote === 'YOU CHOOSE 2–5 LAPS' &&
+        aLobby2.startSub.includes('4 LAPS') &&
+        bMp0.roster.find((p) => p.name === 'ThrottleBee')?.vehicle === 'hatch' &&
+        bMp0.roster.find((p) => p.name === 'ThrottleBee')?.paint === 0xd9dde2 &&
+        bMp0.roster.find((p) => p.name === 'HostAce')?.paint === 0x0f2a4a,
+      fmt({
+        count: bLobby.count,
+        rows: bLobby.rows,
+        note: bLobby.lapsNote,
+        start: bLobby.startVisible,
+        aSub: aLobby2.startSub,
+      }),
+    );
+
+    // ---- QUICK RACE matchmaking (C + D) ----------------------------------
+    await openMpView(C, 'QuickCat', 'trail', 1);
+    await C.page.locator('[data-action="mp-quick"]:visible').click();
+    await waitLobby(C, 1, 15000);
+    const quickCode = ((await C.page.locator('[data-mp="room"]').textContent()) ?? '').trim();
+    const cQuickMp = await mpState(C);
+    D = await openBrowser(browser, baseUrl, 'D');
+    await openMpView(D, 'QuickDog', 'gt', 0);
+    await D.page.locator('[data-action="mp-quick"]:visible').click();
+    await waitLobby(D, 2, 15000);
+    await waitLobby(C, 2, 10000);
+    const dQuickMp = await mpState(D);
+    const cQuickLobby = await lobbyDom(C);
+    check(
+      'browser: QUICK RACE pairs two searching clients in one auto-matched room',
+      QUICK_CODE_RE.test(quickCode) &&
+        quickCode !== roomCode &&
+        cQuickMp.roomCode === quickCode &&
+        dQuickMp.roomCode === quickCode &&
+        dQuickMp.roster.length === 2 &&
+        cQuickLobby.count === '2/8' &&
+        cQuickLobby.rows.length === 2 &&
+        cQuickLobby.rows.some((r) => r.name === 'QuickCat' && r.meta === 'TRAILHAWK 4X4' && r.host === true && r.you === true) &&
+        cQuickLobby.rows.some((r) => r.name === 'QuickDog' && r.meta === 'HORIZON GT' && r.host === false && r.you === false) &&
+        cQuickLobby.startVisible === true,
+      fmt({
+        quickCode,
+        hostRoom: roomCode,
+        cQuick: cQuickMp.roomCode,
+        dQuick: dQuickMp.roomCode,
+        rows: cQuickLobby.rows.map((r) => `${r.name}:${r.meta}:${r.host ? 'H' : ''}`),
+      }),
+    );
+
+    await D.page.locator('[data-action="mp-leave"]:visible').click();
+    await D.page.waitForFunction(
+      () => {
+        const snap = window.__HD__?.snapshot();
+        const s = snap?.multiplayer;
+        return snap?.mode === 'title' && s?.phase === 'idle' && s?.roomCode === null && s?.inWorld === false;
+      },
+      null,
+      { timeout: 8000 },
+    );
+    await D.page.waitForFunction(
+      () => document.querySelector('[data-view="title"]')?.classList.contains('hd-active') ?? false,
+      null,
+      { timeout: 5000 },
+    );
+    await waitLobby(C, 1, 8000);
+    const dLeft = await D.page.evaluate(() => ({
+      title: document.querySelector('[data-view="title"]')?.classList.contains('hd-active') ?? false,
+      mp: document.querySelector('[data-view="multiplayer"]')?.classList.contains('hd-active') ?? false,
+      raceHud: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+    }));
+    const dIssues = [...D.issues];
+    const dWarnings = [...D.warnings];
+    await D.context.close();
+    D = null;
+    check(
+      'browser: LEAVE ROOM in the lobby returns to title and shrinks the remaining roster',
+      dLeft.title === true &&
+        dLeft.mp === false &&
+        dLeft.raceHud === false &&
+        dIssues.length === 0 &&
+        (await mpState(C)).roster.length === 1,
+      fmt({ dLeft, dIssues, dWarnings }),
+    );
+
+    // ---- C leaves the quick room, then joins A by code -------------------
+    await C.page.locator('[data-action="mp-leave"]:visible').click();
+    await C.page.waitForFunction(
+      () => {
+        const snap = window.__HD__?.snapshot();
+        return (
+          snap?.mode === 'title' &&
+          snap.multiplayer.phase === 'idle' &&
+          snap.multiplayer.roomCode === null &&
+          (document.querySelector('[data-view="title"]')?.classList.contains('hd-active') ?? false)
+        );
+      },
+      null,
+      { timeout: 8000 },
+    );
+    await sleep(350);
+    await openMpView(C, 'QuickCat', 'trail', 1);
+    await C.page.fill('[data-mp="code"]', roomCode);
+    await C.page.locator('[data-action="mp-join"]:visible').click();
+    await waitLobby(C, 3, 15000);
+    await waitLobby(A, 3, 10000);
+    await waitLobby(B, 3, 10000);
+    const lobbyA3 = await lobbyDom(A);
+    const [aMp3, bMp3, cMp3] = await Promise.all([mpState(A), mpState(B), mpState(C)]);
+    check(
+      'browser: third driver joins by code; all clients converge on the 3-driver roster',
+      lobbyA3.count === '3/8' &&
+        lobbyA3.rows.length === 3 &&
+        lobbyA3.rows.filter((r) => r.host).length === 1 &&
+        lobbyA3.rows.find((r) => r.host)?.name === 'HostAce' &&
+        lobbyA3.rows.find((r) => r.name === 'ThrottleBee')?.meta === 'PULSE HATCH' &&
+        lobbyA3.rows.find((r) => r.name === 'ThrottleBee')?.swatch === '#d9dde2' &&
+        lobbyA3.rows.find((r) => r.name === 'QuickCat')?.meta === 'TRAILHAWK 4X4' &&
+        lobbyA3.rows.find((r) => r.name === 'QuickCat')?.swatch === '#0f2a4a' &&
+        lobbyA3.rows.find((r) => r.name === 'QuickCat')?.you === false &&
+        aMp3.roomCode === roomCode &&
+        bMp3.roomCode === roomCode &&
+        cMp3.roomCode === roomCode &&
+        [aMp3, bMp3, cMp3].every((m) => m.phase === 'lobby' && m.roster.length === 3) &&
+        aMp3.roster.find((p) => p.name === 'QuickCat')?.vehicle === 'trail' &&
+        bMp3.roster.find((p) => p.name === 'QuickCat')?.paint === 0x0f2a4a &&
+        cMp3.roster.find((p) => p.name === 'ThrottleBee')?.vehicle === 'hatch',
+      fmt({
+        count: lobbyA3.count,
+        rows: lobbyA3.rows.map((r) => `${r.name}:${r.meta}:${r.host ? 'H' : '-'}:${r.swatch}`),
+        rooms: [aMp3.roomCode, bMp3.roomCode, cMp3.roomCode],
+      }),
+    );
+
+    // ---- READY toggles ----------------------------------------------------
+    await B.page.locator('[data-action="mp-ready"]:visible').click();
+    await C.page.locator('[data-action="mp-ready"]:visible').click();
+    await A.page.waitForFunction(
+      () => (window.__HD__?.multiplayer().roster.filter((p) => p.ready).length ?? 0) === 2,
+      null,
+      { timeout: 8000 },
+    );
+    const readyA = await lobbyDom(A);
+    await B.page.locator('[data-action="mp-ready"]:visible').click();
+    await A.page.waitForFunction(
+      () => (window.__HD__?.multiplayer().roster.filter((p) => p.ready).length ?? 0) === 1,
+      null,
+      { timeout: 8000 },
+    );
+    const unreadyA = await lobbyDom(A);
+    await B.page.locator('[data-action="mp-ready"]:visible').click();
+    await A.page.waitForFunction(
+      () => (window.__HD__?.multiplayer().roster.filter((p) => p.ready).length ?? 0) === 2,
+      null,
+      { timeout: 8000 },
+    );
+    const readyA2 = await lobbyDom(A);
+    const bReadyLabel = ((await B.page.locator('[data-mp="ready-label"]').textContent()) ?? '').trim();
+    check(
+      'browser: READY toggles broadcast to the host',
+      readyA.rows.filter((r) => r.ready).length === 2 &&
+        readyA.rows.find((r) => r.name === 'HostAce')?.ready === false &&
+        readyA.rows.find((r) => r.name === 'ThrottleBee')?.ready === true &&
+        readyA.rows.find((r) => r.name === 'QuickCat')?.ready === true &&
+        unreadyA.rows.filter((r) => r.ready).length === 1 &&
+        unreadyA.rows.find((r) => r.name === 'ThrottleBee')?.ready === false &&
+        readyA2.rows.filter((r) => r.ready).length === 2 &&
+        bReadyLabel === 'CANCEL READY',
+      fmt({
+        ready: readyA.rows.map((r) => `${r.name}:${r.readyText}`),
+        cancelled: unreadyA.rows.map((r) => `${r.name}:${r.readyText}`),
+        bReadyLabel,
+      }),
+    );
+
+    // ---- START -> countdown lock -----------------------------------------
+    const startAt = Date.now();
+    await A.page.locator('[data-action="mp-start"]:visible').click();
+    for (const c of [A, B, C]) {
+      await c.page.waitForFunction(() => window.__HD__?.multiplayer().phase === 'countdown', null, {
+        timeout: 8000,
+      });
+    }
+    const countdownSyncMs = Date.now() - startAt;
+    for (const c of [A, B, C]) {
+      await c.page.waitForFunction(
+        () =>
+          window.__HD__?.snapshot().mode === 'playing' &&
+          (window.__HD__?.multiplayerHud()?.phase ?? '') === 'countdown',
+        null,
+        { timeout: 6000 },
+      );
+    }
+    const cd = await Promise.all(
+      [A, B, C].map((c) =>
+        c.page.evaluate(() => {
+          const snap = window.__HD__.snapshot();
+          const hud = window.__HD__.multiplayerHud();
+          const raceEl = document.querySelector('.hd-race');
+          const rc = raceEl.getBoundingClientRect();
+          return {
+            mode: snap.mode,
+            locked: snap.controlsLocked,
+            hudPhase: hud?.phase ?? null,
+            totalLaps: hud?.totalLaps ?? null,
+            totalRacers: hud?.totalRacers ?? null,
+            position: hud?.position ?? null,
+            raceActive: raceEl?.classList.contains('hd-active') ?? false,
+            raceOnline: raceEl?.classList.contains('hd-race-online') ?? false,
+            raceDisplay: raceEl ? getComputedStyle(raceEl).display : '',
+            raceBox: { x: Math.round(rc.x), y: Math.round(rc.y), w: Math.round(rc.width), h: Math.round(rc.height) },
+            menuOpen: document.querySelector('.hd-menu')?.classList.contains('hd-open') ?? false,
+            net: (document.querySelector('.hd-race [data-mp-race="net"]')?.textContent ?? '').trim(),
+            pos: (document.querySelector('.hd-race [data-mp-race="pos"]')?.textContent ?? '').trim(),
+            standings: [...document.querySelectorAll('.hd-race-standing')].filter(
+              (r) => !r.hidden && r.offsetParent !== null,
+            ).length,
+            localRow: (document.querySelector('.hd-race-standing.hd-local')?.textContent ?? '')
+              .replace(/\s+/g, ' ')
+              .trim(),
+            modeLabel: (document.querySelector('.hd-race-mode')?.textContent ?? '').trim(),
+          };
+        }),
+      ),
+    );
+    const netRe = new RegExp(`^ROOM ${roomCode} · \\d+ MS$`);
+    check(
+      'browser: START drops all 3 clients into a locked countdown with MP race HUD',
+      countdownSyncMs < 4000 &&
+        cd.every(
+          (s) =>
+            s.mode === 'playing' &&
+            s.locked === true &&
+            s.hudPhase === 'countdown' &&
+            s.totalLaps === 4 &&
+            s.totalRacers === 3 &&
+            s.position >= 1 &&
+            s.position <= 3 &&
+            s.raceActive === true &&
+            s.raceOnline === true &&
+            s.raceDisplay !== 'none' &&
+            s.raceBox.w > 100 &&
+            s.raceBox.h > 40 &&
+            s.raceBox.x >= 0 &&
+            s.raceBox.y >= 0 &&
+            s.menuOpen === false &&
+            netRe.test(s.net) &&
+            /^\d\/3$/.test(s.pos) &&
+            s.standings === 3 &&
+            s.localRow.length > 0 &&
+            s.modeLabel === 'MULTIPLAYER',
+        ),
+      fmt({ countdownSyncMs, hud: cd }),
+    );
+
+    const p0 = await physState(A);
+    await A.page.keyboard.down('KeyW');
+    await sleep(700);
+    const p1 = await physState(A);
+    const aDuring = await mpState(A);
+    const movedLocked = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    check(
+      'browser: car stays parked on the grid while W is held in countdown',
+      aDuring.phase === 'countdown' && movedLocked < 0.05,
+      fmt({
+        phase: aDuring.phase,
+        moved: +movedLocked.toFixed(3),
+        inputSeq: aDuring.inputSeq,
+        ackSeq: aDuring.ackSeq,
+      }),
+    );
+
+    for (const c of [A, B, C]) {
+      await c.page.waitForFunction(
+        () => window.__HD__?.multiplayer().phase === 'racing' && window.__HD__.snapshot().controlsLocked === false,
+        null,
+        { timeout: 12000 },
+      );
+    }
+    const goMs = Date.now() - startAt;
+    check(
+      'browser: ~4 s countdown releases every client at GO',
+      goMs >= 3300 && goMs <= 9000,
+      `${goMs} ms from START (countdown sync ${countdownSyncMs} ms)`,
+    );
+
+    // ---- replicated driving (A holds W from countdown) -------------------
+    await sleep(1500);
+    const p2 = await physState(A);
+    const snapA = await snapState(A);
+    const mpAfterGo = await mpState(A);
+    const aDriveDist = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+    check(
+      'browser: held throttle moves the local car after GO and inputs stream',
+      aDriveDist > 0.5 &&
+        snapA.speedKph > 1 &&
+        mpAfterGo.phase === 'racing' &&
+        mpAfterGo.ackSeq > 0 &&
+        mpAfterGo.inputSeq >= mpAfterGo.ackSeq &&
+        snapA.sessionFlags.raceActive === true,
+      fmt({
+        dist: +aDriveDist.toFixed(2),
+        speedKph: snapA.speedKph,
+        inputSeq: mpAfterGo.inputSeq,
+        ackSeq: mpAfterGo.ackSeq,
+        fps: snapA.fps,
+      }),
+    );
+
+    const b1 = await mpState(B);
+    const remoteA1 = b1.remotes.find((r) => r.name === 'HostAce');
+    check(
+      'browser: peers render remote cars exterior-only with matching vehicle/paint',
+      b1.remotes.length === 2 &&
+        !!remoteA1 &&
+        remoteA1.hasModel === true &&
+        remoteA1.visible === true &&
+        remoteA1.interiorVisible === false &&
+        remoteA1.glassVisible === true &&
+        remoteA1.vehicle === 'muscle' &&
+        remoteA1.paint === mpAfterGo.self.paint &&
+        remoteA1.steerPivots === 2 &&
+        Math.abs(remoteA1.y - 0.06) < 0.25,
+      fmt({
+        latencyMs: b1.latencyMs,
+        aPaint: mpAfterGo.self.paint,
+        remotes: b1.remotes.map((r) => ({
+          name: r.name,
+          vehicle: r.vehicle,
+          paint: r.paint,
+          model: r.hasModel,
+          visible: r.visible,
+          interior: r.interiorVisible,
+          y: r.y,
+        })),
+      }),
+    );
+    await sleep(900);
+    const b2 = await mpState(B);
+    const remoteA2 = b2.remotes.find((r) => r.name === 'HostAce');
+    const remoteADist = Math.hypot(remoteA2.x - remoteA1.x, remoteA2.z - remoteA1.z);
+    await A.page.keyboard.up('KeyW');
+    check(
+      'browser: throttled client interpolates moving remote cars and advancing snapshots',
+      remoteADist > 0.2 &&
+        remoteA2.wheelSpin !== remoteA1.wheelSpin &&
+        b2.snapshots.count > 0 &&
+        b2.snapshots.latestTick > b1.snapshots.latestTick &&
+        b2.latencyMs >= 0,
+      fmt({
+        dist: +remoteADist.toFixed(2),
+        spin: [remoteA1.wheelSpin, remoteA2.wheelSpin],
+        snapshots: [b1.snapshots.count, b2.snapshots.count],
+        ticks: [b1.snapshots.latestTick, b2.snapshots.latestTick],
+        latencyMs: b2.latencyMs,
+      }),
+    );
+
+    const a1 = await mpState(A);
+    const remoteB1 = a1.remotes.find((r) => r.name === 'ThrottleBee');
+    const remoteC1 = a1.remotes.find((r) => r.name === 'QuickCat');
+    check(
+      'browser: host renders both remote cars with correct body styles',
+      a1.remotes.length === 2 &&
+        !!remoteB1 &&
+        remoteB1.vehicle === 'hatch' &&
+        remoteB1.hasModel === true &&
+        remoteB1.visible === true &&
+        remoteB1.interiorVisible === false &&
+        !!remoteC1 &&
+        remoteC1.vehicle === 'trail' &&
+        remoteC1.hasModel === true &&
+        remoteC1.visible === true &&
+        remoteC1.interiorVisible === false,
+      fmt(a1.remotes.map((r) => `${r.name}:${r.vehicle}:${r.hasModel ? 'M' : '-'}:${r.visible ? 'V' : '-'}:${r.interiorVisible ? 'I' : 'ext'}`)),
+    );
+
+    await B.page.keyboard.down('KeyW');
+    await sleep(1300);
+    const a2 = await mpState(A);
+    const remoteB2 = a2.remotes.find((r) => r.name === 'ThrottleBee');
+    const bPhys = await physState(B);
+    const bSnap = await snapState(B);
+    const bMp = await mpState(B);
+    await B.page.keyboard.up('KeyW');
+    const remoteBDist = remoteB2 ? Math.hypot(remoteB2.x - remoteB1.x, remoteB2.z - remoteB1.z) : 0;
+    check(
+      'browser: throttled client drives itself and its remote moves for the host',
+      remoteBDist > 0.2 &&
+        remoteB2.wheelSpin !== remoteB1.wheelSpin &&
+        bSnap.speedKph > 1 &&
+        bSnap.sessionFlags.raceActive === true &&
+        bMp.ackSeq > 0 &&
+        Math.abs(remoteB2.y - 0.06) < 0.25,
+      fmt({
+        dist: +remoteBDist.toFixed(2),
+        bSpeed: bSnap.speedKph,
+        spin: [remoteB1.wheelSpin, remoteB2.wheelSpin],
+        bAck: bMp.ackSeq,
+        bPhys: { x: +bPhys.x.toFixed(2), y: +bPhys.y.toFixed(2), z: +bPhys.z.toFixed(2) },
+        remote: remoteB2 && { x: remoteB2.x, y: remoteB2.y, z: remoteB2.z },
+      }),
+    );
+
+    const raceHud = await A.page.evaluate(() => {
+      const raceEl = document.querySelector('.hd-race');
+      const rc = raceEl.getBoundingClientRect();
+      const rows = [...document.querySelectorAll('.hd-race-standing')].filter(
+        (r) => !r.hidden && r.offsetParent !== null,
+      );
+      return {
+        display: getComputedStyle(raceEl).display,
+        online: raceEl.classList.contains('hd-race-online'),
+        box: {
+          x: Math.round(rc.x),
+          y: Math.round(rc.y),
+          w: Math.round(rc.width),
+          h: Math.round(rc.height),
+          vw: innerWidth,
+          vh: innerHeight,
+        },
+        net: (document.querySelector('.hd-race [data-mp-race="net"]')?.textContent ?? '').trim(),
+        pos: (document.querySelector('.hd-race [data-mp-race="pos"]')?.textContent ?? '').trim(),
+        mode: (document.querySelector('.hd-race-mode')?.textContent ?? '').trim(),
+        lap: (document.querySelector('.hd-race [data-race="lap"]')?.textContent ?? '').trim(),
+        rows: rows.map((r) => ({
+          text: (r.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          local: r.classList.contains('hd-local'),
+          pos: (r.querySelector('.hd-race-standing-pos')?.textContent ?? '').trim(),
+          name: (r.querySelector('.hd-race-standing-name')?.textContent ?? '').trim(),
+          meta: (r.querySelector('.hd-race-standing-meta')?.textContent ?? '').trim(),
+        })),
+      };
+    });
+    check(
+      'browser: racing HUD shows room/latency chip, live position and 3-driver standings',
+      raceHud.display !== 'none' &&
+        raceHud.online === true &&
+        raceHud.box.w > 100 &&
+        raceHud.box.h > 40 &&
+        raceHud.box.x >= 0 &&
+        raceHud.box.y >= 0 &&
+        raceHud.box.x + raceHud.box.w <= raceHud.box.vw &&
+        raceHud.box.y + raceHud.box.h <= raceHud.box.vh &&
+        netRe.test(raceHud.net) &&
+        /^\d\/3$/.test(raceHud.pos) &&
+        raceHud.mode === 'MULTIPLAYER' &&
+        /^\d\/4$/.test(raceHud.lap) &&
+        raceHud.rows.length === 3 &&
+        raceHud.rows.filter((r) => r.local).length === 1 &&
+        raceHud.rows.some((r) => r.local && r.name === 'HostAce') &&
+        raceHud.rows.every((r, i) => r.pos === String(i + 1)),
+      fmt(raceHud),
+    );
+
+    // ---- reconciliation snap ---------------------------------------------
+    const beforeSnap = await mpState(A);
+    await A.page.evaluate(() => window.__HD__.multiplayerSnapError(25, 0));
+    await A.page.waitForFunction(
+      (before) => (window.__HD__?.multiplayer().snapShakeCount ?? 0) > before,
+      beforeSnap.snapShakeCount,
+      { timeout: 4000 },
+    );
+    const afterSnap = await mpState(A);
+    check(
+      'browser: predicted-position error beyond 3 m triggers reconciliation snap',
+      afterSnap.snapShakeCount > beforeSnap.snapShakeCount &&
+        Number.isFinite(afterSnap.reconcile.dist) &&
+        afterSnap.reconcile.dist >= 0 &&
+        afterSnap.ackSeq > beforeSnap.ackSeq &&
+        afterSnap.phase === 'racing',
+      fmt({
+        snapShake: [beforeSnap.snapShakeCount, afterSnap.snapShakeCount],
+        reconcile: afterSnap.reconcile,
+        ack: [beforeSnap.ackSeq, afterSnap.ackSeq],
+      }),
+    );
+
+    // ---- Esc leave confirmation ------------------------------------------
+    const tBefore = (await hudState(A))?.raceTime ?? 0;
+    await A.page.keyboard.press('Escape');
+    await A.page.waitForFunction(
+      () =>
+        (document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false) &&
+        window.__HD__?.snapshot().multiplayer.leavePrompt === true,
+      null,
+      { timeout: 3000 },
+    );
+    await sleep(400);
+    const tAfter = (await hudState(A))?.raceTime ?? 0;
+    const leavePrompt = await A.page.evaluate(() => {
+      const snap = window.__HD__.snapshot();
+      return {
+        mode: snap.mode,
+        paused: snap.sessionFlags.paused,
+        phase: snap.multiplayer.phase,
+        leavePrompt: snap.multiplayer.leavePrompt,
+        locked: snap.controlsLocked,
+        leaveActive: document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false,
+        raceHud: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+        net: (document.querySelector('.hd-race [data-mp-race="net"]')?.textContent ?? '').trim(),
+      };
+    });
+    check(
+      'browser: Esc opens leave-race confirmation without pausing the race',
+      leavePrompt.mode === 'playing' &&
+        leavePrompt.paused === false &&
+        leavePrompt.phase === 'racing' &&
+        leavePrompt.leavePrompt === true &&
+        leavePrompt.locked === false &&
+        leavePrompt.leaveActive === true &&
+        leavePrompt.raceHud === true &&
+        netRe.test(leavePrompt.net) &&
+        tAfter - tBefore > 0.15,
+      fmt({ ...leavePrompt, clock: [tBefore, tAfter] }),
+    );
+
+    await A.page.keyboard.press('Escape');
+    await A.page.waitForFunction(
+      () =>
+        window.__HD__?.snapshot().multiplayer.leavePrompt === false &&
+        !(document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false),
+      null,
+      { timeout: 3000 },
+    );
+    const resumed = await A.page.evaluate(() => {
+      const snap = window.__HD__.snapshot();
+      return {
+        mode: snap.mode,
+        phase: snap.multiplayer.phase,
+        paused: snap.sessionFlags.paused,
+        leavePrompt: snap.multiplayer.leavePrompt,
+        locked: snap.controlsLocked,
+        menuOpen: document.querySelector('.hd-menu')?.classList.contains('hd-open') ?? false,
+      };
+    });
+    check(
+      'browser: Esc again dismisses leave prompt and keeps racing',
+      resumed.mode === 'playing' &&
+        resumed.phase === 'racing' &&
+        resumed.paused === false &&
+        resumed.leavePrompt === false &&
+        resumed.locked === false &&
+        resumed.menuOpen === false,
+      fmt(resumed),
+    );
+
+    await C.page.keyboard.press('Escape');
+    await C.page.waitForFunction(
+      () =>
+        (document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false) &&
+        window.__HD__?.snapshot().multiplayer.leavePrompt === true,
+      null,
+      { timeout: 3000 },
+    );
+    await C.page.locator('[data-action="leave-cancel"]:visible').click();
+    await C.page.waitForFunction(
+      () =>
+        window.__HD__?.snapshot().multiplayer.leavePrompt === false &&
+        !(document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false),
+      null,
+      { timeout: 3000 },
+    );
+    const cCancelled = await C.page.evaluate(() => {
+      const snap = window.__HD__.snapshot();
+      return {
+        mode: snap.mode,
+        phase: snap.multiplayer.phase,
+        leavePrompt: snap.multiplayer.leavePrompt,
+        locked: snap.controlsLocked,
+      };
+    });
+    check(
+      'browser: KEEP RACING button dismisses the leave confirmation',
+      cCancelled.mode === 'playing' &&
+        cCancelled.phase === 'racing' &&
+        cCancelled.leavePrompt === false &&
+        cCancelled.locked === false,
+      fmt(cCancelled),
+    );
+
+    await C.page.keyboard.press('Escape');
+    await C.page.waitForFunction(
+      () =>
+        (document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false) &&
+        window.__HD__?.snapshot().multiplayer.leavePrompt === true,
+      null,
+      { timeout: 3000 },
+    );
+    await C.page.locator('[data-action="leave-confirm"]:visible').click();
+    await C.page.waitForFunction(
+      () => {
+        const snap = window.__HD__?.snapshot();
+        return (
+          snap?.mode === 'title' &&
+          snap.multiplayer.phase === 'idle' &&
+          snap.multiplayer.roomCode === null &&
+          (document.querySelector('[data-view="title"]')?.classList.contains('hd-active') ?? false)
+        );
+      },
+      null,
+      { timeout: 8000 },
+    );
+    const cLeft = await C.page.evaluate(() => {
+      const snap = window.__HD__.snapshot();
+      return {
+        mode: snap.mode,
+        paused: snap.sessionFlags.paused,
+        world: snap.world,
+        phase: snap.multiplayer.phase,
+        roomCode: snap.multiplayer.roomCode,
+        inWorld: snap.multiplayer.inWorld,
+        leavePrompt: snap.multiplayer.leavePrompt,
+        raceActive: snap.sessionFlags.raceActive,
+        circuit: snap.circuit?.active ?? null,
+        title: document.querySelector('[data-view="title"]')?.classList.contains('hd-active') ?? false,
+        raceHud: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+        leaveView: document.querySelector('[data-view="leave"]')?.classList.contains('hd-active') ?? false,
+      };
+    });
+    check(
+      'browser: LEAVE RACE returns the leaver to a clean title state',
+      cLeft.mode === 'title' &&
+        cLeft.paused === false &&
+        cLeft.world === 'static' &&
+        cLeft.phase === 'idle' &&
+        cLeft.roomCode === null &&
+        cLeft.inWorld === false &&
+        cLeft.leavePrompt === false &&
+        cLeft.raceActive === false &&
+        cLeft.circuit === false &&
+        cLeft.title === true &&
+        cLeft.raceHud === false &&
+        cLeft.leaveView === false,
+      fmt(cLeft),
+    );
+
+    await A.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return !!s && s.roster.length === 2 && !s.remotes.some((r) => r.name === 'QuickCat');
+      },
+      null,
+      { timeout: 6000 },
+    );
+    await B.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return !!s && s.roster.length === 2 && !s.remotes.some((r) => r.name === 'QuickCat');
+      },
+      null,
+      { timeout: 6000 },
+    );
+    const aAfter = await mpState(A);
+    const bAfter = await mpState(B);
+    await sleep(300);
+    const aAfter2 = await mpState(A);
+    check(
+      'browser: remaining peers drop the leaver, keep racing and keep receiving snapshots',
+      aAfter.roster.length === 2 &&
+        bAfter.roster.length === 2 &&
+        aAfter.phase === 'racing' &&
+        bAfter.phase === 'racing' &&
+        aAfter.remotes.length === 1 &&
+        bAfter.remotes.length === 1 &&
+        aAfter.remotes[0]?.name === 'ThrottleBee' &&
+        bAfter.remotes[0]?.name === 'HostAce' &&
+        aAfter2.snapshots.latestTick > aAfter.snapshots.latestTick,
+      fmt({
+        aRoster: aAfter.roster.map((p) => p.name),
+        bRoster: bAfter.roster.map((p) => p.name),
+        aPhase: aAfter.phase,
+        bPhase: bAfter.phase,
+        aRemotes: aAfter.remotes.map((r) => r.name),
+        bRemotes: bAfter.remotes.map((r) => r.name),
+        ticks: [aAfter.snapshots.latestTick, aAfter2.snapshots.latestTick],
+      }),
+    );
+
+    const browserIssues = [A, B, C].flatMap((c) => c.issues.map((i) => `${c.label}: ${i}`));
+    const browserWarnings = [A, B, C].flatMap((c) => c.warnings.map((i) => `${c.label}: ${i}`));
+    check(
+      'browser: no console errors or page errors across multiplayer clients',
+      browserIssues.length === 0,
+      browserIssues.length === 0
+        ? browserWarnings.length
+          ? `warnings: ${browserWarnings.slice(0, 3).join(' | ')}`
+          : 'clean'
+        : browserIssues.slice(0, 5).join(' | '),
+    );
+    console.log(
+      `browser metrics: room=${roomCode} countdownSync=${countdownSyncMs}ms go=${goMs}ms ` +
+        `aSpeed=${(await snapState(A)).speedKph}kph bSpeed=${bSnap.speedKph}kph bLatency=${b2.latencyMs}ms ` +
+        `snapshots=${b2.snapshots.count} fps=${(await snapState(A)).fps} warnings=${browserWarnings.length}`,
+    );
+  } finally {
+    for (const c of [A, B, C]) {
+      if (c) await c.context.close().catch(() => {});
+    }
+    if (D) await D.context.close().catch(() => {});
+  }
+}
+
+async function settle(page) {
+  await page
+    .waitForFunction(
+      () => document.getAnimations().every((a) => a.playState !== 'running'),
+      null,
+      { timeout: 3000 },
+    )
+    .catch(() => {});
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+  );
+}
+
+async function runMobile(browser, { baseUrl, check, fmt, sleep }) {
+  const titleActions = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.hd-title button[data-action]')]
+        .filter((n) => n.offsetParent !== null)
+        .map((n) => {
+          const r = n.getBoundingClientRect();
+          return {
+            a: n.dataset.action,
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            in: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth,
+          };
+        }),
+    );
+
+  // ---- landscape phone (844x390) -----------------------------------------
+  {
+    const m = await openBrowser(browser, baseUrl, 'M-land', {
+      viewport: { width: 844, height: 390 },
+      mobile: true,
+    });
+    try {
+      const title = await titleActions(m.page);
+      check(
+        'mobile landscape: fresh title actions fit above the fold',
+        title.length === 7 && title.every((b) => b.in),
+        fmt(title.filter((b) => !b.in)),
+      );
+
+      await m.page.locator('.hd-title button[data-action="multiplayer"]:visible').first().tap();
+      await m.page.waitForSelector('[data-view="multiplayer"].hd-active', { timeout: 6000 });
+      await sleep(150);
+      await settle(m.page);
+      const setup = await measureLayout(m.page, '[data-view="multiplayer"]');
+      check(
+        'mobile landscape: multiplayer setup controls are >=38px, in view, no overlap',
+        setup.count >= 12 &&
+          setup.small.length === 0 &&
+          setup.off.length === 0 &&
+          setup.overlaps.length === 0 &&
+          setup.docW <= setup.vw,
+        fmt({ count: setup.count, vw: setup.vw, small: setup.small, off: setup.off, overlaps: setup.overlaps, docW: setup.docW }),
+      );
+
+      await m.page.fill('[data-mp="name"]', 'MobRacer');
+      await m.page.locator('[data-action="mp-create"]:visible').tap();
+      await waitLobby(m, 1, 12000);
+      await sleep(150);
+      await settle(m.page);
+      const lobby = await measureLayout(m.page, '[data-view="multiplayer"]');
+      const lobbyState = await lobbyDom(m);
+      check(
+        'mobile landscape: lobby fits with >=38px touch targets and no overlap',
+        lobby.count >= 8 &&
+          lobby.small.length === 0 &&
+          lobby.off.length === 0 &&
+          lobby.overlaps.length === 0 &&
+          lobbyState.rows.length === 1 &&
+          lobbyState.startVisible === true,
+        fmt({
+          count: lobby.count,
+          vw: lobby.vw,
+          vh: lobby.vh,
+          small: lobby.small,
+          off: lobby.off,
+          overlaps: lobby.overlaps,
+          docW: lobby.docW,
+        }),
+      );
+
+      await m.page.locator('[data-action="mp-leave"]:visible').tap();
+      await m.page.waitForFunction(
+        () => window.__HD__?.snapshot().mode === 'title' && window.__HD__.multiplayer().phase === 'idle',
+        null,
+        { timeout: 8000 },
+      );
+      await m.page.evaluate(() => window.__HD__.saveNow());
+      await m.page.reload({ waitUntil: 'load' });
+      await m.page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 30000 });
+      await sleep(500);
+      const title8 = await titleActions(m.page);
+      check(
+        'mobile landscape: saved title with 8 actions still fits above the fold',
+        title8.length === 8 && title8.some((b) => b.a === 'continue') && title8.every((b) => b.in),
+        fmt(title8),
+      );
+      check('mobile landscape: no console errors', m.issues.length === 0, m.issues.slice(0, 3).join(' | ') || 'clean');
+    } finally {
+      await m.context.close().catch(() => {});
+    }
+  }
+
+  // ---- portrait phone (390x844) ------------------------------------------
+  {
+    const m = await openBrowser(browser, baseUrl, 'M-port', {
+      viewport: { width: 390, height: 844 },
+      mobile: true,
+    });
+    try {
+      const title = await titleActions(m.page);
+      check(
+        'mobile portrait: title actions fit above the fold',
+        title.length === 7 && title.every((b) => b.in),
+        fmt(title.filter((b) => !b.in)),
+      );
+
+      await m.page.locator('.hd-title button[data-action="multiplayer"]:visible').first().tap();
+      await m.page.waitForSelector('[data-view="multiplayer"].hd-active', { timeout: 6000 });
+      await sleep(150);
+      await settle(m.page);
+      const setup = await measureLayout(m.page, '[data-view="multiplayer"]');
+      check(
+        'mobile portrait: multiplayer setup controls are >=38px, in view, no overlap',
+        setup.count >= 12 &&
+          setup.small.length === 0 &&
+          setup.off.length === 0 &&
+          setup.overlaps.length === 0 &&
+          setup.docW <= setup.vw,
+        fmt({ count: setup.count, vw: setup.vw, small: setup.small, off: setup.off, overlaps: setup.overlaps, docW: setup.docW }),
+      );
+
+      await m.page.fill('[data-mp="name"]', 'MobPort');
+      await m.page.locator('[data-action="mp-create"]:visible').tap();
+      await waitLobby(m, 1, 12000);
+      await sleep(150);
+      await settle(m.page);
+      const lobby = await measureLayout(m.page, '[data-view="multiplayer"]');
+      check(
+        'mobile portrait: lobby fits with >=38px touch targets and no overlap',
+        lobby.count >= 8 &&
+          lobby.small.length === 0 &&
+          lobby.off.length === 0 &&
+          lobby.overlaps.length === 0 &&
+          lobby.docW <= lobby.vw,
+        fmt({
+          count: lobby.count,
+          vw: lobby.vw,
+          vh: lobby.vh,
+          small: lobby.small,
+          off: lobby.off,
+          overlaps: lobby.overlaps,
+          docW: lobby.docW,
+        }),
+      );
+
+      await m.page.locator('[data-action="mp-leave"]:visible').tap();
+      await m.page.waitForFunction(
+        () => window.__HD__?.snapshot().mode === 'title' && window.__HD__.multiplayer().phase === 'idle',
+        null,
+        { timeout: 8000 },
+      );
+      check('mobile portrait: no console errors', m.issues.length === 0, m.issues.slice(0, 3).join(' | ') || 'clean');
+    } finally {
+      await m.context.close().catch(() => {});
+    }
+  }
+}

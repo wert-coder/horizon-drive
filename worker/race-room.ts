@@ -1,21 +1,37 @@
 /**
  * RaceRoom Durable Object — one room per 5-character code.
  *
- * W20 skeleton: WebSocket Hibernation API, hello/roster/welcome, reconnect
- * tokens inside the 15 s grace window, ping/pong and 20 Hz placeholder
- * snapshots on a 30 Hz alarm tick. Lobby controls, movement replication,
- * race rules, damage and results arrive in W21/W22 on top of this state.
+ * W21: WebSocket Hibernation API, hello/roster/welcome, reconnect tokens
+ * inside the 15 s grace window, ping/pong, lobby controls (ready/vehicle/
+ * paint, host laps 2–5, host start), synchronized 4 s countdown → GO, input /
+ * state streaming at 20 Hz with per-player `ackSeq` echoes and 20 Hz snapshot
+ * broadcasts on a 30 Hz alarm tick. Server-authoritative progress (sector /
+ * lap) uses the shared race rules. Cap/corridor validation, contact damage,
+ * wrecks, respawn and results arrive in W22 on top of this state.
  */
 
-import { CIRCUIT_GRID_SLOTS } from '../src/shared/circuit-path';
 import {
+  CIRCUIT_ASPHALT_ELEVATION,
+  CIRCUIT_GRID_SLOTS,
+  sectorAt,
+  type CircuitGridSlot,
+} from '../src/shared/circuit-path';
+import {
+  advanceRacerProgress,
+  clampLaps,
+  createRacerProgress,
+  type RacerProgress,
+} from '../src/shared/race-rules';
+import { specOf } from '../src/shared/vehicle-specs';
+import {
+  CAR_FLAG_DISCONNECTED,
   DEFAULT_LAPS,
   MAX_MESSAGE_BYTES,
   MAX_PLAYERS,
   PROTOCOL_VERSION,
   RECONNECT_GRACE_MS,
+  RACE_COUNTDOWN_MS,
   TICK_HZ,
-  VEHICLES,
   defaultPaintFor,
   isRecord,
   isVehicleId,
@@ -39,10 +55,34 @@ import {
 const TICK_INTERVAL_MS = Math.max(1, Math.round(1000 / TICK_HZ));
 const MAX_MESSAGES_PER_SEC = 120;
 const RATE_WINDOW_MS = 1000;
+/** Persist in-race transient state about once per second (30 ticks). */
+const PERSIST_EVERY_TICKS = 30;
 
 const CLOSE_REPLACED = 4001;
 const CLOSE_ROOM_FULL = 4003;
+const CLOSE_ROOM_IN_PROGRESS = 4004;
 const CLOSE_RATE_LIMIT = 4008;
+
+interface PlayerInput {
+  seq: number;
+  steer: number;
+  throttle: number;
+  brake: number;
+  handbrake: boolean;
+  boost: boolean;
+}
+
+interface PlayerState {
+  seq: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  steer: number;
+  flags: number;
+}
 
 interface RoomPlayer {
   id: number;
@@ -55,6 +95,11 @@ interface RoomPlayer {
   connected: boolean;
   disconnectedAt: number;
   slot: number;
+  /** Highest input `seq` processed for this player (echoed per snapshot). */
+  ackSeq: number;
+  input: PlayerInput | null;
+  state: PlayerState | null;
+  progress: RacerProgress | null;
 }
 
 interface StoredRoom {
@@ -63,6 +108,10 @@ interface StoredRoom {
   laps: number;
   tick: number;
   nextPlayerId: number;
+  /** Server epoch ms when the countdown ends (phase === 'countdown'). */
+  countdownEndsAt: number;
+  /** Server epoch ms of GO / race clock zero (phase === 'race'). */
+  raceStartedAt: number;
   players: RoomPlayer[];
 }
 
@@ -80,6 +129,8 @@ function freshRoom(code: string): StoredRoom {
     laps: DEFAULT_LAPS,
     tick: 0,
     nextPlayerId: 1,
+    countdownEndsAt: 0,
+    raceStartedAt: 0,
     players: [],
   };
 }
@@ -111,6 +162,18 @@ function isStoredRoom(value: unknown): value is StoredRoom {
 
 function isRoomPhase(value: unknown): value is RoomPhase {
   return value === 'lobby' || value === 'countdown' || value === 'race' || value === 'results';
+}
+
+/** Fill fields added after W20 when rehydrating an older stored room. */
+function normalizeStoredRoom(room: StoredRoom): void {
+  if (!Number.isFinite(room.countdownEndsAt)) room.countdownEndsAt = 0;
+  if (!Number.isFinite(room.raceStartedAt)) room.raceStartedAt = 0;
+  for (const p of room.players) {
+    if (!Number.isFinite(p.ackSeq)) p.ackSeq = 0;
+    if (p.input === undefined) p.input = null;
+    if (p.state === undefined) p.state = null;
+    if (p.progress === undefined) p.progress = null;
+  }
 }
 
 function readAttachment(ws: WebSocket): SocketAttachment {
@@ -150,6 +213,10 @@ function randomToken(): string {
   return token;
 }
 
+function clampNumber(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
 export class RaceRoom implements DurableObject {
   private readonly state: DurableObjectState;
   private readonly env: Env;
@@ -164,6 +231,7 @@ export class RaceRoom implements DurableObject {
     this.ready = state.blockConcurrencyWhile(async () => {
       const saved = await state.storage.get<StoredRoom>('room');
       if (isStoredRoom(saved) && isRoomPhase(saved.phase)) {
+        normalizeStoredRoom(saved);
         this.room = saved;
       }
     });
@@ -258,12 +326,23 @@ export class RaceRoom implements DurableObject {
       case 'lobby':
         await this.handleLobby(player, msg);
         break;
+      case 'start':
+        await this.handleStart(ws, player, msg);
+        break;
+      case 'input':
+        this.handleInput(player, msg);
+        break;
+      case 'state':
+        this.handleState(player, msg);
+        break;
+      case 'returnLobby':
+        await this.handleReturnLobby(ws, player);
+        break;
       case 'leave':
         await this.handleLeave(ws, player);
         break;
       default:
-        // Lobby start, input/state, hit, wreck, finish and returnLobby are
-        // validated and applied by W21/W22 on top of this room skeleton.
+        // hit/wreck/respawnAck/finish are validated and applied by W22.
         break;
     }
   }
@@ -304,10 +383,19 @@ export class RaceRoom implements DurableObject {
     }
     if (pruned) this.broadcastLobby();
 
+    // Countdown → race transition: synchronized GO at the scheduled startAt.
+    if (this.room.phase === 'countdown' && now >= this.room.countdownEndsAt) {
+      await this.beginRace();
+    }
+
     if (this.room.players.some((p) => p.connected)) {
       this.room.tick += 1;
-      // 30 Hz ticks, 20 Hz snapshots: skip every third tick (1.5-tick cadence).
+      if (this.room.phase === 'race') this.advanceProgress(now);
+      // 30 Hz ticks, 20 Hz snapshots: skip every third tick.
       if (this.room.tick % 3 !== 1) this.broadcastSnapshot();
+      if (this.room.phase === 'race' && this.room.tick % PERSIST_EVERY_TICKS === 0) {
+        await this.persist();
+      }
       // Keep the average cadence at 30 Hz across alarm scheduling overhead;
       // reset after a long pause instead of bursting catch-up ticks.
       if (this.nextTickAt === 0 || now - this.nextTickAt >= TICK_INTERVAL_MS * 2) {
@@ -360,6 +448,11 @@ export class RaceRoom implements DurableObject {
         this.closeSocket(ws, CLOSE_ROOM_FULL, 'room full');
         return;
       }
+      if (this.room.phase !== 'lobby') {
+        this.sendError(ws, 'room_in_progress', 'Race already in progress');
+        this.closeSocket(ws, CLOSE_ROOM_IN_PROGRESS, 'race in progress');
+        return;
+      }
       const id = this.allocatePlayerId();
       const slot = this.allocateSlot();
       const vehicle = msg.vehicle;
@@ -375,6 +468,10 @@ export class RaceRoom implements DurableObject {
         connected: true,
         disconnectedAt: 0,
         slot,
+        ackSeq: 0,
+        input: null,
+        state: null,
+        progress: null,
       };
       this.room.players.push(player);
       this.room.nextPlayerId = Math.max(this.room.nextPlayerId, id + 1);
@@ -383,17 +480,154 @@ export class RaceRoom implements DurableObject {
     writeAttachment(ws, { playerId: player.id, token: player.token, rateStart: attachment.rateStart, rateCount: attachment.rateCount });
     await this.persist();
     this.send(ws, this.welcomeMessage(player));
+    // Resync a resumed seat that reconnects mid-countdown or mid-race.
+    if (this.room.phase === 'countdown') {
+      this.send(ws, { t: 'countdown', startAt: this.room.countdownEndsAt });
+    } else if (this.room.phase === 'race') {
+      this.send(ws, { t: 'go', startAt: this.room.raceStartedAt });
+    }
     this.broadcastLobby();
     this.broadcastSnapshot();
     await this.scheduleAlarm();
   }
 
   private async handleLobby(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'lobby' }>): Promise<void> {
+    // Vehicle / paint / ready only apply while the room is still in the lobby.
+    if (this.room.phase !== 'lobby') return;
     player.ready = msg.ready;
     if (isVehicleId(msg.vehicle)) player.vehicle = msg.vehicle;
     if (isValidPaint(msg.paint)) player.paint = msg.paint;
+    // Host owns the lap count (2..5); broadcast the updated room config.
+    if (player.host && typeof msg.laps === 'number') this.room.laps = clampLaps(msg.laps);
     await this.persist();
     this.broadcastLobby();
+  }
+
+  private async handleStart(ws: WebSocket, player: RoomPlayer, msg: Extract<ClientMessage, { t: 'start' }>): Promise<void> {
+    if (!player.host) {
+      this.sendError(ws, 'not_host', 'Only the host can start the race');
+      return;
+    }
+    if (this.room.phase !== 'lobby') {
+      this.sendError(ws, 'bad_phase', 'Race is not in the lobby');
+      return;
+    }
+    const now = Date.now();
+    this.room.laps = clampLaps(msg.laps);
+    this.room.phase = 'countdown';
+    this.room.countdownEndsAt = now + RACE_COUNTDOWN_MS;
+    this.room.raceStartedAt = 0;
+    for (const p of this.room.players) {
+      p.ready = false;
+      p.ackSeq = 0;
+      p.input = null;
+      p.state = null;
+      p.progress = null;
+    }
+    await this.persist();
+    this.broadcastLobby();
+    this.sendToAll({ t: 'countdown', startAt: this.room.countdownEndsAt });
+    this.broadcastSnapshot();
+    await this.scheduleAlarm();
+  }
+
+  private handleInput(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'input' }>): void {
+    if (this.room.phase !== 'countdown' && this.room.phase !== 'race') return;
+    const seq = Math.trunc(msg.seq);
+    if (!Number.isFinite(seq) || seq <= player.ackSeq) return;
+    player.ackSeq = seq;
+    // During the countdown inputs are acked but never applied: cars stay on
+    // the grid until the server flips the phase to `race` at GO.
+    if (this.room.phase !== 'race') return;
+    player.input = {
+      seq,
+      steer: clampNumber(msg.steer, -1, 1),
+      throttle: clampNumber(msg.throttle, 0, 1),
+      brake: clampNumber(msg.brake, 0, 1),
+      handbrake: msg.handbrake === true,
+      boost: msg.boost === true,
+    };
+  }
+
+  private handleState(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'state' }>): void {
+    if (this.room.phase !== 'race') return;
+    const seq = Math.trunc(msg.seq);
+    if (!Number.isFinite(seq) || seq < 0) return;
+    if (player.state && seq < player.state.seq) return;
+    const spec = specOf(player.vehicle);
+    const maxSpeed = (spec.boostSpeedKph / 3.6) * 1.25 + 5;
+    const state: PlayerState = {
+      seq,
+      x: clampNumber(msg.x, -700, 700),
+      y: clampNumber(msg.y, -5, 40),
+      z: clampNumber(msg.z, -700, 700),
+      yaw: Number.isFinite(msg.yaw) ? Math.atan2(Math.sin(msg.yaw), Math.cos(msg.yaw)) : 0,
+      vx: clampNumber(msg.vx, -maxSpeed, maxSpeed),
+      vz: clampNumber(msg.vz, -maxSpeed, maxSpeed),
+      steer: clampNumber(msg.steer, -1, 1),
+      flags: clampNumber(Math.trunc(msg.flags), 0, 63) & ~CAR_FLAG_DISCONNECTED,
+    };
+    player.state = state;
+  }
+
+  private async handleReturnLobby(ws: WebSocket, player: RoomPlayer): Promise<void> {
+    if (!player.host) {
+      this.sendError(ws, 'not_host', 'Only the host can return to the lobby');
+      return;
+    }
+    if (this.room.phase === 'lobby') return;
+    this.resetToLobby();
+    await this.persist();
+    this.broadcastLobby();
+    this.broadcastSnapshot();
+    await this.scheduleAlarm();
+  }
+
+  private resetToLobby(): void {
+    this.room.phase = 'lobby';
+    this.room.countdownEndsAt = 0;
+    this.room.raceStartedAt = 0;
+    for (const p of this.room.players) {
+      p.ready = false;
+      p.ackSeq = 0;
+      p.input = null;
+      p.state = null;
+      p.progress = null;
+    }
+  }
+
+  private async beginRace(): Promise<void> {
+    this.room.phase = 'race';
+    this.room.raceStartedAt = this.room.countdownEndsAt;
+    for (const p of this.room.players) {
+      const grid = this.gridSlot(p);
+      if (!p.state) {
+        p.state = {
+          seq: 0,
+          x: grid.x,
+          y: CIRCUIT_ASPHALT_ELEVATION,
+          z: grid.z,
+          yaw: grid.yaw,
+          vx: 0,
+          vz: 0,
+          steer: 0,
+          flags: 0,
+        };
+      }
+      p.progress = createRacerProgress(grid.s, this.room.laps, String(p.id), p.name);
+    }
+    await this.persist();
+    this.broadcastLobby();
+    this.sendToAll({ t: 'go', startAt: this.room.raceStartedAt });
+  }
+
+  private advanceProgress(now: number): void {
+    const raceNow = Math.max(0, (now - this.room.raceStartedAt) / 1000);
+    for (const p of this.room.players) {
+      if (!p.progress || !p.state) continue;
+      if (p.progress.finished) continue;
+      advanceRacerProgress(p.progress, p.state.x, p.state.z, raceNow);
+    }
   }
 
   private async handleLeave(ws: WebSocket, player: RoomPlayer): Promise<void> {
@@ -434,6 +668,15 @@ export class RaceRoom implements DurableObject {
     const sorted = this.room.players.slice().sort((a, b) => a.slot - b.slot);
     const next = sorted.find((p) => p.connected) ?? sorted[0];
     for (const p of this.room.players) p.host = p === next;
+  }
+
+  /**
+   * Grid slot is the player's compact rank by seat slot, matching the
+   * `welcome.grid` order and the client's local grid index even after leaves.
+   */
+  private gridSlot(player: RoomPlayer): CircuitGridSlot {
+    const rank = Math.max(0, this.gridOrder().indexOf(player.id));
+    return CIRCUIT_GRID_SLOTS[rank % CIRCUIT_GRID_SLOTS.length];
   }
 
   private status(): {
@@ -514,23 +757,26 @@ export class RaceRoom implements DurableObject {
   private snapshotCars(): SnapshotCarTuple[] {
     const cars: SnapshotCarTuple[] = [];
     const players = this.room.players.slice().sort((a, b) => a.slot - b.slot);
+    const racing = this.room.phase === 'race';
     for (const p of players) {
-      const slot = CIRCUIT_GRID_SLOTS[p.slot % CIRCUIT_GRID_SLOTS.length];
+      const grid = this.gridSlot(p);
+      const state = racing ? p.state : null;
+      const prog = racing ? p.progress : null;
       const car: SnapshotCar = {
         id: p.id,
-        seq: 0,
-        x: slot.x,
-        y: 0,
-        z: slot.z,
-        yaw: slot.yaw,
-        vx: 0,
-        vz: 0,
-        steer: 0,
-        flags: p.connected ? 0 : 1,
-        hp: VEHICLES[p.vehicle].maxHp,
-        lap: 1,
-        sector: 0,
-        progress: slot.s,
+        seq: state ? state.seq : 0,
+        x: state ? state.x : grid.x,
+        y: state ? state.y : CIRCUIT_ASPHALT_ELEVATION,
+        z: state ? state.z : grid.z,
+        yaw: state ? state.yaw : grid.yaw,
+        vx: state ? state.vx : 0,
+        vz: state ? state.vz : 0,
+        steer: state ? state.steer : 0,
+        flags: (p.connected ? 0 : CAR_FLAG_DISCONNECTED) | (state ? state.flags : 0),
+        hp: specOf(p.vehicle).maxHp,
+        lap: prog ? clampNumber(prog.lap, 1, Math.max(1, prog.totalLaps)) : 1,
+        sector: prog ? prog.sector : sectorAt(grid.s),
+        progress: prog ? prog.distance : 0,
       };
       cars.push(toSnapshotTuple(car));
     }
@@ -542,13 +788,20 @@ export class RaceRoom implements DurableObject {
   }
 
   private broadcastSnapshot(): void {
-    this.sendToAll({
-      t: 'snapshot',
-      tick: this.room.tick,
-      serverTime: Date.now(),
-      ackSeq: 0,
-      cars: this.snapshotCars(),
-    });
+    const cars = this.snapshotCars();
+    const serverTime = Date.now();
+    for (const ws of this.state.getWebSockets()) {
+      const att = readAttachment(ws);
+      const player = this.playerForAttachment(att);
+      if (!player) continue;
+      this.send(ws, {
+        t: 'snapshot',
+        tick: this.room.tick,
+        serverTime,
+        ackSeq: player.ackSeq,
+        cars,
+      });
+    }
   }
 
   private sendToAll(message: ServerMessage): void {

@@ -29,6 +29,16 @@ export const INPUT_HZ = 20;
 export const RECONNECT_GRACE_MS = 15_000;
 export const PING_INTERVAL_MS = 5_000;
 export const SNAPSHOT_CAR_TUPLE_LENGTH = 14;
+/** Server-authoritative grid countdown before GO (3-2-1-GO). */
+export const RACE_COUNTDOWN_MS = 4_000;
+
+/** Snapshot car `flags` bits. Bit 0 = seat disconnected; bits 1.. = car state. */
+export const CAR_FLAG_DISCONNECTED = 1;
+export const CAR_FLAG_BOOSTING = 2;
+export const CAR_FLAG_DRIFTING = 4;
+export const CAR_FLAG_REVERSING = 8;
+export const CAR_FLAG_WRECKED = 16;
+export const CAR_FLAG_INVULN = 32;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -177,7 +187,7 @@ export type ClientMessage =
       room?: string;
       quick?: boolean;
     }
-  | { t: 'lobby'; ready: boolean; vehicle: VehicleId; paint: number }
+  | { t: 'lobby'; ready: boolean; vehicle: VehicleId; paint: number; laps?: number }
   | { t: 'start'; laps: number }
   | { t: 'returnLobby' }
   | {
@@ -374,6 +384,11 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const ready = booleanValue(data.ready);
       const paint = finiteNumber(data.paint);
       if (ready === null || !isVehicleId(data.vehicle) || paint === null) return null;
+      if (data.laps !== undefined) {
+        const laps = finiteNumber(data.laps);
+        if (laps === null) return null;
+        return { t: 'lobby', ready, vehicle: data.vehicle, paint, laps };
+      }
       return { t: 'lobby', ready, vehicle: data.vehicle, paint };
     }
     case 'start': {

@@ -3,8 +3,10 @@
 **Phase:** **v0.7.0 released** on `main` and live; **W20 (Worker +
 Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
 windscreen view fix done** on `fix/driver-view` at `88a7b50`
-(`docs/handoffs/cockpit-view-fix.md`), awaiting approval to land/deploy —
-W21 next (`feat/v0.8-w21` created from `a5147d9`, no code yet). W19
+(`docs/handoffs/cockpit-view-fix.md`); **W21 (live multiplayer lobby +
+race sync) done on `feat/v0.8-w21`** (branched from `e81652c`,
+`docs/handoffs/W21.md`), awaiting approval to merge — not deployed
+(production remains v0.7.0). W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
@@ -17,7 +19,12 @@ windscreen blockage on GT/Muscle: driver eye moved forward
 (`driverEye` z 0.05/0.18/0.18/0.20), resting pitch 4.3° → 2.0°, thinner
 flush roof header/A-pillars, tucked visors, mirror off by default, all four
 cockpit GLBs rebuilt, fallback cockpit overhead slab removed, `qa:pov`
-106/106 + all 17 local suites green. Last live release: **v0.7.0** (`8c94f03`), site
+106/106 + all 17 local suites green. W21 adds the multiplayer lobby/race UI
+and sync (quick/create/join, host laps 2–5, countdown lock, 20 Hz
+input/state streaming, echo reconciliation + snap, remote exterior cars,
+MP race HUD, no-pause Esc leave confirm, mobile layouts, `qa:race` 63/63
+incl. Chromium 3-client + mobile flows; full 16-suite serial matrix green).
+Last live release: **v0.7.0** (`8c94f03`), site
 https://horizon-drive.wert-coder.workers.dev — QA green locally and against
 production (0 console issues), live game bundle `assets/index-BsVTjM0d.js` +
 `assets/index-mhEZ1Ohd.css`, Worker version
@@ -27,7 +34,7 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-26.
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -43,8 +50,9 @@ deployed and was removed cleanly). Process: `docs/RELEASES.md`, history:
 `CHANGELOG.md`. Work happens on feature branches; `main` holds the latest
 released tag (`v0.7.0`, head `a5147d9`). W20 is merged to `main` (`a5147d9`)
 and not deployed to production. The driver windscreen view fix is done on
-`fix/driver-view` (`88a7b50`, not merged/deployed — awaiting approval). W21
-is next on `feat/v0.8-w21` (created from `a5147d9`, no code yet).
+`fix/driver-view` (`88a7b50`; `main` at `e81652c` records it merged, live
+remains v0.7.0). W21 is done on `feat/v0.8-w21` (branched from `e81652c`,
+`docs/handoffs/W21.md`, awaiting approval; not deployed).
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -305,7 +313,32 @@ is next on `feat/v0.8-w21` (created from `a5147d9`, no code yet).
   specs + `qa:pov`, removed the fallback overhead slab. `check`,
   `check:worker`, `build`, `qa:pov` 106/106 and all 17 local suites green.
   Awaiting approval to merge/deploy.
-- **v0.8.0** = W20–W23 multiplayer: W20 merged; W21–W23 next → v0.8.0.
+- **W21 done** on `feat/v0.8-w21` (`docs/handoffs/W21.md`, branched from
+  `e81652c`): Worker `RaceRoom` lobby laps 2–5 (host), host `start` →
+  `countdown` (4 s) → `go`/`race`, input acks + clamped state apply with
+  monotonic `seq`, server-side `advanceRacerProgress` in snapshot tuples,
+  busy-join close `4004 room_in_progress`, `returnLobby`/`clearRoom`,
+  1 Hz race persistence; protocol `laps?` + `RACE_COUNTDOWN_MS` +
+  `CAR_FLAG_*` + `CIRCUIT_ASPHALT_ELEVATION`; new `src/net/race-client.ts`
+  (20 Hz input/state streaming, 64-entry prediction history, >3 m or
+  countdown snap, 32-slot snapshot ring interpolated at 110 ms with
+  ≤150 ms extrapolation, exterior-only remote cars with wheel spin/steer,
+  allocation-free `update()`/`getHudData()`); `MULTIPLAYER_FEATURE_ENABLED
+  = true` (branch only); title `MULTIPLAYER RACE` → setup view (QUICK
+  RACE, CREATE ROOM, JOIN ROOM code input, display name, vehicle/paint
+  picker) → lobby (room code + copy, roster badges, host laps 2–5, READY,
+  host START, LEAVE ROOM, inline errors/retry) → in-race HUD
+  `MULTIPLAYER` + `ROOM <code> · N MS` + pos/lap/standings (`.hd-race.hd-
+  race-online`) with no pause — Esc opens KEEP RACING / LEAVE RACE without
+  pausing; mobile 844×390 / 390×844 controls ≥38 px, no overlap/overflow.
+  `scripts/qa-race-browser.mjs` (Chromium 3–4 clients, throttled remote,
+  CREATE/JOIN/QUICK, host laps, roster/vehicle/paint match, countdown lock
+  + GO, input streaming, interpolation, HUD DOM, 25 m snap, Esc/leave
+  flow, mobile) wired into `qa:race` → **63/63 checks**. Full serial
+  matrix (16 suites, Vite preview, idle machine) green, 0 console issues.
+  Not deployed; production stays v0.7.0.
+- **v0.8.0** = W20–W23 multiplayer: W20 merged; W21 done on
+  `feat/v0.8-w21` (awaiting approval); W22–W23 next → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -673,11 +706,13 @@ integration, QA and commits.
    `docs/handoffs/W20.md`, `qa:race` 31/31, full local matrix green via
    Worker routes; DO eligibility confirmed). W20 is merged to `main` at
    `a5147d9` (not yet deployed; production stays v0.7.0). **Cockpit
-   windscreen fix** is on `fix/driver-view` (`88a7b50`,
-   `docs/handoffs/cockpit-view-fix.md`): driver view on GT/Muscle now has an
-   open windscreen (moved eye, 2.0° pitch, thin header/A-pillars, no mirror
-   slab), `qa:pov` 106/106 + 17/17 local suites green; awaiting approval to
-   merge/deploy. Then W21–W23 → v0.8.0 on `feat/v0.8-w21`.
+   windscreen fix** is on `main` (`88a7b50`, `docs/handoffs/cockpit-view-
+   fix.md`): driver view on GT/Muscle now has an open windscreen.
+   **W21 is done on `feat/v0.8-w21`** (branched from `e81652c`,
+   `docs/handoffs/W21.md`): live lobby + race sync + MP HUD + browser QA,
+   `qa:race` 63/63 and the full 16-suite local matrix green; awaiting
+   approval to merge/deploy (production stays v0.7.0). Then W22–W23 →
+   v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -693,12 +728,13 @@ integration, QA and commits.
 - Live production is still v0.7.0, which includes W18c cockpit geometry but
   not the `fix/driver-view` windscreen fix (GT/Muscle header/visor/mirror
   still intrude in the driver camera live until the fix branch is deployed).
-- Multiplayer W20 is backend/transport only (`MULTIPLAYER_FEATURE_ENABLED =
-  false`, no UI import): snapshots are placeholder grid poses/tick
-  heartbeats; start/countdown, input/state sync, contact damage, respawn,
-  results, rematch and race-phase host migration are W21/W22. Not deployed to
-  production (remains v0.7.0). `qa:race` bootstraps local `wrangler@4` via
-  npx; `npx wrangler@4 deploy --dry-run` validated the bundle/config offline.
+- Multiplayer W21 (`MULTIPLAYER_FEATURE_ENABLED = true` on
+  `feat/v0.8-w21` only) supports lobby, host laps 2–5, countdown, input/state
+  streaming, remote cars and in-race HUD. Server validation is clamp-based
+  only: no corridor/cap/pose-delta anti-cheat, no authoritative
+  sector/lap/finish rejection, no contact damage, wreck/respawn, results or
+  rematch flow yet (W22). Not deployed to production (remains v0.7.0).
+  `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune

@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runBrowserQa } from './qa-race-browser.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argUrl = process.argv[2];
@@ -670,6 +671,26 @@ async function run() {
     `metrics: snapshot8=${snapshotBytes} bytes, welcome=${Buffer.byteLength(JSON.stringify(aWelcome))} bytes, ` +
       `tickRate=${tickRate.toFixed(1)}/s, snapshotRate=${snapshotRate.toFixed(1)}/s, avgTickGap=${avgGap.toFixed(2)}`,
   );
+
+  // ------------------------------------------------------------- browser clients
+  // Free every raw seat and clear quick rooms so browser clients start from a
+  // quiet worker (same shape as a real deployment after players leave).
+  for (const c of clients) {
+    if (c.closed || !c.ws || c.ws.readyState !== 1) continue;
+    try {
+      c.send({ t: 'leave' });
+    } catch {
+      /* already gone */
+    }
+  }
+  await Promise.all(
+    clients
+      .filter((c) => !c.closed && c.ws && c.ws.readyState <= 1)
+      .map((c) => c.waitClose(3000).catch(() => {})),
+  );
+  await sleep(250);
+
+  await runBrowserQa({ baseUrl, check, fmt, sleep });
 }
 
 try {

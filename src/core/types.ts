@@ -269,6 +269,11 @@ export interface RaceHudData {
   recordBestTotal?: number | null;
   newBestLap?: boolean;
   newBestTotal?: boolean;
+  /** Additive v0.8 multiplayer race: connection + latency telemetry. */
+  connection?: 'connected' | 'reconnecting' | 'offline';
+  latencyMs?: number;
+  /** Additive v0.8 multiplayer race: 5-char room code for the HUD chip. */
+  roomCode?: string;
 }
 
 export interface GameSettings {
@@ -323,6 +328,8 @@ export interface MenuCallbacks {
   onRaceRematch?(): void;
   /** Additive v0.7 multiplayer: leave room / disconnect from lobby or race. */
   onRaceLeave?(): void;
+  /** Additive v0.8 multiplayer: lobby display-name edited locally. */
+  onPlayerNameChange?(name: string): void;
 }
 
 export interface RaceConnectRequest {

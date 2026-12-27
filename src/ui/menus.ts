@@ -2,6 +2,7 @@ import type {
   CameraMode,
   GameOverSummary,
   GameSettings,
+  LobbyView,
   MenuCallbacks,
   PlayMode,
 } from '../core/types';
@@ -14,6 +15,7 @@ import {
   type VehicleId,
   type VehicleSpec,
 } from '../shared/vehicle-specs';
+import { normalizeRoomCode, sanitizeName } from '../shared/protocol';
 
 /**
  * Horizon Drive — title, pause and settings menus.
@@ -23,18 +25,36 @@ import {
  * persistence belongs to `main.ts`.
  *
  * QA contract (kept from wave 1/2 and extended):
- *  - `button[data-action]`: new, continue, endless, sprint, resume, restart,
- *    quit, save-quit (compatibility alias), settings, back, close-settings,
- *    reset-settings
+ *  - `button[data-action]`: new, continue, endless, sprint, time-trial,
+ *    garage, multiplayer, resume, restart, quit, save-quit (compatibility
+ *    alias), settings, back, close-settings, reset-settings, mp-back,
+ *    mp-quick, mp-create, mp-join, mp-copy, mp-laps, mp-ready, mp-start,
+ *    mp-rematch, mp-leave, mp-vehicle, mp-paint, leave-cancel,
+ *    leave-confirm
  *  - `[data-setting]`: quality (native <select> mirror), volume,
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, cameraMode
  *    (`button[data-camera="chase|far|hood|driver"]`), driverShake, muted
  */
 
-type MenuView = 'title' | 'pause' | 'settings' | 'garage' | 'gameover';
+type MenuView =
+  | 'title'
+  | 'pause'
+  | 'leave'
+  | 'settings'
+  | 'garage'
+  | 'multiplayer'
+  | 'gameover';
 type RootView = 'title' | 'pause';
 
-const VIEWS: MenuView[] = ['title', 'pause', 'settings', 'garage', 'gameover'];
+const VIEWS: MenuView[] = [
+  'title',
+  'pause',
+  'leave',
+  'settings',
+  'garage',
+  'multiplayer',
+  'gameover',
+];
 
 const RUN_MODE_LABELS: Readonly<Record<PlayMode, string>> = {
   free: 'FREE ROAM',
@@ -172,8 +192,16 @@ const MENU_HTML = `
             </span>
             <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
           </button>
-          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
+          <button type="button" class="hd-btn hd-btn-mp" data-action="multiplayer">
             <span class="hd-btn-index">07</span>
+            <span class="hd-btn-body">
+              <span class="hd-btn-label">MULTIPLAYER RACE <span class="hd-btn-tag">LIVE</span></span>
+              <span class="hd-btn-sub">QUICK RACE &middot; PRIVATE ROOM &middot; UP TO 8</span>
+            </span>
+            <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+          </button>
+          <button type="button" class="hd-btn hd-btn-ghost" data-action="settings">
+            <span class="hd-btn-index">08</span>
             <span class="hd-btn-body">
               <span class="hd-btn-label">SETTINGS</span>
               <span class="hd-btn-sub">DISPLAY &middot; AUDIO &middot; HANDLING</span>
@@ -308,6 +336,47 @@ const MENU_HTML = `
 
           <!-- Compatibility alias for QA/automation that targets save-quit. -->
           <button type="button" class="hd-quit-alias" data-action="save-quit" tabindex="-1" aria-hidden="true"></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="hd-view hd-pause hd-leave" data-view="leave" aria-label="Leave race">
+      <div class="hd-scrim hd-pause-scrim" aria-hidden="true"></div>
+      <div class="hd-pause-wrap">
+        <div class="hd-pause-card hd-leave-card">
+          <div class="hd-pause-main">
+            <div class="hd-kicker"><span class="hd-kicker-line"></span>HORIZON RING &middot; MULTIPLAYER RACE</div>
+            <h2 class="hd-pause-title">LEAVE RACE?</h2>
+            <p class="hd-pause-sub">The race keeps running while this is open. Leaving forfeits your grid slot and returns to the title.</p>
+            <div class="hd-cheats hd-cheats-desktop" aria-label="Multiplayer rules">
+              <span class="hd-cheats-title">MULTIPLAYER</span>
+              <div class="hd-cheats-grid">
+                <span><kbd>ESC</kbd>KEEP RACING</span>
+                <span><kbd>ENTER</kbd>NO PAUSE IN RACE</span>
+                <span><kbd>LEAVE</kbd>FORFEIT GRID SLOT</span>
+                <span><kbd>ROOM</kbd>RACE CONTINUES FOR OTHERS</span>
+              </div>
+            </div>
+          </div>
+          <div class="hd-pause-side">
+            <div class="hd-actions hd-actions-compact">
+              <button type="button" class="hd-btn hd-btn-primary" data-action="leave-cancel">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">KEEP RACING</span>
+                  <span class="hd-btn-sub">BACK TO THE CIRCUIT</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+              <button type="button" class="hd-btn hd-btn-ghost" data-action="leave-confirm">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">LEAVE RACE</span>
+                  <span class="hd-btn-sub">FORFEIT &middot; RETURN TO TITLE</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
+            </div>
+            <div class="hd-pause-foot"><kbd>ESC</kbd> TO KEEP RACING</div>
+          </div>
         </div>
       </div>
     </section>
@@ -539,6 +608,128 @@ const MENU_HTML = `
       </div>
     </section>
 
+    <section class="hd-view hd-multiplayer" data-view="multiplayer" aria-label="Multiplayer race">
+      <div class="hd-scrim hd-mp-scrim" aria-hidden="true"></div>
+      <div class="hd-mp-wrap">
+        <div class="hd-mp-card">
+          <header class="hd-mp-head">
+            <button type="button" class="hd-back" data-action="mp-back" aria-label="Back">
+              <span class="hd-back-icon" aria-hidden="true"></span>BACK
+            </button>
+            <div class="hd-mp-title">
+              <div class="hd-kicker">LIVE RACE &middot; UP TO 8 DRIVERS</div>
+              <h2>MULTIPLAYER</h2>
+            </div>
+            <div class="hd-mp-conn" data-mp="conn" data-state="offline">OFFLINE</div>
+          </header>
+          <div class="hd-mp-body">
+            <section class="hd-mp-pane hd-mp-driver" aria-label="Driver setup">
+              <div class="hd-mp-field">
+                <label class="hd-mp-label" for="hd-mp-name">DRIVER NAME</label>
+                <input class="hd-mp-input" id="hd-mp-name" data-mp="name" type="text" maxlength="14" placeholder="RACER" autocomplete="off" spellcheck="false" aria-label="Driver name">
+              </div>
+              <div class="hd-mp-field">
+                <span class="hd-mp-label">VEHICLE</span>
+                <div class="hd-mp-cars" role="listbox" aria-label="Vehicle"></div>
+              </div>
+              <div class="hd-mp-field">
+                <span class="hd-mp-label">PAINT</span>
+                <div class="hd-mp-swatches" role="radiogroup" aria-label="Paint colour"></div>
+              </div>
+            </section>
+            <section class="hd-mp-pane hd-mp-room" aria-label="Room">
+              <div class="hd-mp-setup" data-mp="setup-actions">
+                <div class="hd-mp-join-row">
+                  <input class="hd-mp-input hd-mp-code" data-mp="code" type="text" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-label="Room code">
+                  <button type="button" class="hd-btn hd-mp-btn" data-action="mp-join">
+                    <span class="hd-btn-body">
+                      <span class="hd-btn-label">JOIN ROOM</span>
+                      <span class="hd-btn-sub">PRIVATE 5-CHAR CODE</span>
+                    </span>
+                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                  </button>
+                </div>
+                <div class="hd-mp-actions-row">
+                  <button type="button" class="hd-btn hd-btn-primary hd-mp-btn" data-action="mp-quick">
+                    <span class="hd-btn-body">
+                      <span class="hd-btn-label">QUICK RACE</span>
+                      <span class="hd-btn-sub">AUTO-MATCH &middot; OPEN ROOMS</span>
+                    </span>
+                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                  </button>
+                  <button type="button" class="hd-btn hd-btn-mp hd-mp-btn" data-action="mp-create">
+                    <span class="hd-btn-body">
+                      <span class="hd-btn-label">CREATE ROOM</span>
+                      <span class="hd-btn-sub">PRIVATE CODE &middot; YOU HOST</span>
+                    </span>
+                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                  </button>
+                </div>
+                <p class="hd-mp-note" data-mp="setup-note">HORIZON RING CIRCUIT &middot; 2&ndash;5 LAPS &middot; NO PAUSE IN MULTIPLAYER</p>
+              </div>
+              <div class="hd-mp-lobby" data-mp="lobby" hidden>
+                <div class="hd-mp-roombar">
+                  <div class="hd-mp-code-wrap">
+                    <span class="hd-mp-label">ROOM CODE</span>
+                    <b class="hd-mp-room-code" data-mp="room">-----</b>
+                  </div>
+                  <button type="button" class="hd-mp-copy" data-action="mp-copy" aria-label="Copy room code">COPY</button>
+                  <span class="hd-mp-count" data-mp="count">1/8</span>
+                </div>
+                <div class="hd-mp-roster" data-mp="roster" role="list" aria-label="Room roster"></div>
+                <div class="hd-mp-laps-row">
+                  <span class="hd-mp-label">LAPS</span>
+                  <div class="hd-mp-laps" data-mp="laps" role="group" aria-label="Race laps">
+                    <button type="button" data-action="mp-laps" data-laps="2">2</button>
+                    <button type="button" data-action="mp-laps" data-laps="3">3</button>
+                    <button type="button" data-action="mp-laps" data-laps="4">4</button>
+                    <button type="button" data-action="mp-laps" data-laps="5">5</button>
+                  </div>
+                  <span class="hd-mp-laps-note" data-mp="laps-note">HOST SETS LAPS</span>
+                </div>
+                <div class="hd-mp-status" data-mp="status" role="status">WAITING IN LOBBY</div>
+              </div>
+              <div class="hd-mp-error" data-mp="error" role="status" aria-live="polite" hidden></div>
+              <div class="hd-mp-cta" data-mp="lobby-actions" hidden>
+                <button type="button" class="hd-btn hd-btn-primary hd-mp-btn" data-action="mp-ready">
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label" data-mp="ready-label">READY</span>
+                    <span class="hd-btn-sub" data-mp="ready-sub">LOCK IN YOUR GRID SLOT</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+                <button type="button" class="hd-btn hd-btn-mp hd-mp-btn" data-action="mp-start" data-mp="start" hidden>
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label">START RACE</span>
+                    <span class="hd-btn-sub" data-mp="start-sub">LAUNCH COUNTDOWN &middot; 3 LAPS</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+                <button type="button" class="hd-btn hd-btn-mp hd-mp-btn" data-action="mp-rematch" data-mp="rematch" hidden>
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label">RETURN TO LOBBY</span>
+                    <span class="hd-btn-sub">SET UP A REMATCH</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+                <button type="button" class="hd-btn hd-btn-ghost hd-mp-btn" data-action="mp-leave">
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label">LEAVE ROOM</span>
+                    <span class="hd-btn-sub">DISCONNECT &middot; BACK TO TITLE</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+              </div>
+            </section>
+          </div>
+          <footer class="hd-mp-foot">
+            <span class="hd-mp-hint">NO PAUSE IN MULTIPLAYER &middot; <kbd>ESC</kbd> CLOSE / LEAVE</span>
+            <span class="hd-mp-foot-code">V0.8 &middot; HORIZON RING CIRCUIT</span>
+          </footer>
+        </div>
+      </div>
+    </section>
+
     <section class="hd-view hd-gameover" data-view="gameover" aria-label="Game over">
       <div class="hd-scrim hd-gameover-scrim" aria-hidden="true"></div>
       <div class="hd-gameover-wrap">
@@ -675,8 +866,45 @@ export class Menus {
   private readonly goTimeEl: HTMLElement;
   private readonly goDriftEl: HTMLElement;
 
+  // Multiplayer setup / lobby (v0.8)
+  private readonly mpNameInput: HTMLInputElement;
+  private readonly mpCodeInput: HTMLInputElement;
+  private readonly mpCarsEl: HTMLElement;
+  private readonly mpSwatchesEl: HTMLElement;
+  private readonly mpSetupEl: HTMLElement;
+  private readonly mpLobbyEl: HTMLElement;
+  private readonly mpLobbyActionsEl: HTMLElement;
+  private readonly mpRoomEl: HTMLElement;
+  private readonly mpCountEl: HTMLElement;
+  private readonly mpRosterEl: HTMLElement;
+  private readonly mpLapsNoteEl: HTMLElement;
+  private readonly mpStatusEl: HTMLElement;
+  private readonly mpErrorEl: HTMLElement;
+  private readonly mpConnEl: HTMLElement;
+  private readonly mpReadyBtn: HTMLButtonElement;
+  private readonly mpReadyLabelEl: HTMLElement;
+  private readonly mpReadySubEl: HTMLElement;
+  private readonly mpStartBtn: HTMLButtonElement;
+  private readonly mpStartSubEl: HTMLElement;
+  private readonly mpRematchBtn: HTMLButtonElement;
+  private readonly mpLapButtons: HTMLButtonElement[];
+  private readonly mpSetupButtons: HTMLButtonElement[];
+  private readonly mpCopyBtn: HTMLButtonElement;
+  private readonly mpLeaveBtn: HTMLButtonElement;
+
   private garageVehicle: VehicleId = 'gt';
   private garagePaint = specOf('gt').defaultPaint;
+
+  private mpVehicle: VehicleId = 'gt';
+  private mpPaint = specOf('gt').defaultPaint;
+  private mpSwatchVehicle: VehicleId | null = null;
+  private mpLaps = 3;
+  private mpLocalReady = false;
+  private mpConnected = false;
+  private mpLobbyView: LobbyView | null = null;
+  private mpErrorText = '';
+  private mpConnState: 'offline' | 'connecting' | 'connected' | 'reconnecting' = 'offline';
+  private mpCopyTimer = 0;
 
   private open = false;
   private current: MenuView = 'title';
@@ -699,8 +927,10 @@ export class Menus {
     this.views = {
       title: this.must<HTMLElement>('[data-view="title"]'),
       pause: this.must<HTMLElement>('[data-view="pause"]'),
+      leave: this.must<HTMLElement>('[data-view="leave"]'),
       settings: this.must<HTMLElement>('[data-view="settings"]'),
       garage: this.must<HTMLElement>('[data-view="garage"]'),
+      multiplayer: this.must<HTMLElement>('[data-view="multiplayer"]'),
       gameover: this.must<HTMLElement>('[data-view="gameover"]'),
     };
     // The active view itself receives focus when a menu opens: it is the
@@ -767,7 +997,39 @@ export class Menus {
     this.goTimeEl = this.must<HTMLElement>('[data-go="time"]');
     this.goDriftEl = this.must<HTMLElement>('[data-go="drift"]');
 
+    this.mpNameInput = this.must<HTMLInputElement>('[data-mp="name"]');
+    this.mpCodeInput = this.must<HTMLInputElement>('[data-mp="code"]');
+    this.mpCarsEl = this.must<HTMLElement>('.hd-mp-cars');
+    this.mpSwatchesEl = this.must<HTMLElement>('.hd-mp-swatches');
+    this.mpSetupEl = this.must<HTMLElement>('[data-mp="setup-actions"]');
+    this.mpLobbyEl = this.must<HTMLElement>('[data-mp="lobby"]');
+    this.mpLobbyActionsEl = this.must<HTMLElement>('[data-mp="lobby-actions"]');
+    this.mpRoomEl = this.must<HTMLElement>('[data-mp="room"]');
+    this.mpCountEl = this.must<HTMLElement>('[data-mp="count"]');
+    this.mpRosterEl = this.must<HTMLElement>('[data-mp="roster"]');
+    this.mpLapsNoteEl = this.must<HTMLElement>('[data-mp="laps-note"]');
+    this.mpStatusEl = this.must<HTMLElement>('[data-mp="status"]');
+    this.mpErrorEl = this.must<HTMLElement>('[data-mp="error"]');
+    this.mpConnEl = this.must<HTMLElement>('[data-mp="conn"]');
+    this.mpReadyBtn = this.must<HTMLButtonElement>('[data-action="mp-ready"]');
+    this.mpReadyLabelEl = this.must<HTMLElement>('[data-mp="ready-label"]');
+    this.mpReadySubEl = this.must<HTMLElement>('[data-mp="ready-sub"]');
+    this.mpStartBtn = this.must<HTMLButtonElement>('[data-action="mp-start"]');
+    this.mpStartSubEl = this.must<HTMLElement>('[data-mp="start-sub"]');
+    this.mpRematchBtn = this.must<HTMLButtonElement>('[data-action="mp-rematch"]');
+    this.mpLapButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>('[data-action="mp-laps"]'),
+    );
+    this.mpSetupButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>(
+        '[data-action="mp-quick"], [data-action="mp-create"], [data-action="mp-join"]',
+      ),
+    );
+    this.mpCopyBtn = this.must<HTMLButtonElement>('[data-action="mp-copy"]');
+    this.mpLeaveBtn = this.must<HTMLButtonElement>('[data-action="mp-leave"]');
+
     this.buildGarage();
+    this.buildMultiplayer();
     this.bind();
     this.renderAll();
     this.renderGarage();
@@ -816,6 +1078,53 @@ export class Menus {
           break;
         case 'garage-paint':
           this.chooseGaragePaint(button.dataset.paint);
+          break;
+        case 'multiplayer':
+          this.openMultiplayer();
+          break;
+        case 'mp-back':
+          this.backFromMultiplayer();
+          break;
+        case 'mp-quick':
+          this.attemptConnect('quick');
+          break;
+        case 'mp-create':
+          this.attemptConnect('create');
+          break;
+        case 'mp-join':
+          this.attemptConnect('join');
+          break;
+        case 'mp-copy':
+          this.copyRoomCode();
+          break;
+        case 'mp-laps':
+          this.chooseMpLaps(button.dataset.laps);
+          break;
+        case 'mp-ready':
+          this.toggleMpReady();
+          break;
+        case 'mp-start':
+          if (this.mpLobbyView && this.isMpHost()) {
+            this.cb.onRaceStart?.(this.mpLaps);
+          }
+          break;
+        case 'mp-rematch':
+          this.cb.onRaceRematch?.();
+          break;
+        case 'mp-leave':
+          this.cb.onRaceLeave?.();
+          break;
+        case 'mp-vehicle':
+          this.chooseMpVehicle(button.dataset.vehicle);
+          break;
+        case 'mp-paint':
+          this.chooseMpPaint(button.dataset.paint);
+          break;
+        case 'leave-cancel':
+          this.cb.onResume?.();
+          break;
+        case 'leave-confirm':
+          this.cb.onLeaveRace?.();
           break;
         case 'resume':
           this.cb.onResume();
@@ -948,6 +1257,26 @@ export class Menus {
     this.driverShakeInput.addEventListener('input', onDriverShake);
     this.driverShakeInput.addEventListener('change', onDriverShake);
 
+    this.mpNameInput.addEventListener('input', () => {
+      const clean = this.mpNameInput.value.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 14);
+      if (clean !== this.mpNameInput.value) this.mpNameInput.value = clean;
+      this.cb.onPlayerNameChange?.(clean.trim());
+    });
+    this.mpCodeInput.addEventListener('input', () => {
+      const clean = this.mpCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      if (clean !== this.mpCodeInput.value) this.mpCodeInput.value = clean;
+      if (this.mpErrorText) this.setMpError('');
+    });
+    this.mpCodeInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.attemptConnect('join');
+      }
+    });
+    this.mpNameInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') event.preventDefault();
+    });
+
     // Window capture keeps Tab inside the modal even if a click on a card
     // background moves focus to the document body.
     window.addEventListener('keydown', this.onKeyDown, true);
@@ -988,12 +1317,22 @@ export class Menus {
   }
 
   private onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (!this.open || (this.current !== 'settings' && this.current !== 'garage')) return;
+    if (!this.open) return;
+    if (
+      this.current !== 'settings' &&
+      this.current !== 'garage' &&
+      this.current !== 'multiplayer' &&
+      this.current !== 'leave'
+    ) {
+      return;
+    }
     if (event.key !== 'Escape' && event.code !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     if (this.current === 'settings') this.backFromSettings();
-    else this.backFromGarage();
+    else if (this.current === 'garage') this.backFromGarage();
+    else if (this.current === 'multiplayer') this.backFromMultiplayer();
+    else this.cb.onResume?.();
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
@@ -1099,6 +1438,13 @@ export class Menus {
           ? 'RESTART TIME TRIAL &middot; FRESH CAR'
           : 'RESET TO THE COAST ROAD';
     this.showView('pause');
+  }
+
+  /** Multiplayer only: Esc opens the leave-race confirmation (no pause). */
+  showLeaveConfirm(): void {
+    this.syncSettings();
+    this.renderAll();
+    this.showView('leave');
   }
 
   hide(): void {
@@ -1251,11 +1597,481 @@ export class Menus {
       typeof paint === 'number' && Number.isFinite(paint) && spec.paints.includes(paint)
         ? paint
         : spec.defaultPaint;
+    if (!this.mpConnected) {
+      this.mpVehicle = this.garageVehicle;
+      this.mpPaint = this.garagePaint;
+      this.renderMultiplayer();
+    }
     this.renderGarage();
   }
 
   getGarage(): { vehicleId: VehicleId; paint: number } {
     return { vehicleId: this.garageVehicle, paint: this.garagePaint };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Multiplayer setup + lobby (v0.8)                                    */
+  /* ------------------------------------------------------------------ */
+
+  private buildMultiplayer(): void {
+    this.mpCarsEl.textContent = '';
+    for (const id of VEHICLE_IDS) {
+      const spec: VehicleSpec = VEHICLES[id];
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'hd-mp-car';
+      card.dataset.action = 'mp-vehicle';
+      card.dataset.vehicle = id;
+      card.setAttribute('role', 'option');
+      card.setAttribute('aria-selected', 'false');
+      const name = document.createElement('span');
+      name.className = 'hd-mp-car-name';
+      name.textContent = spec.name;
+      const meta = document.createElement('span');
+      meta.className = 'hd-mp-car-meta';
+      meta.textContent = `${spec.className} · ${spec.topSpeedKph} KM/H`;
+      card.append(name, meta);
+      this.mpCarsEl.appendChild(card);
+    }
+    this.renderMpSwatches();
+  }
+
+  private renderMpSwatches(): void {
+    if (this.mpSwatchVehicle === this.mpVehicle) return;
+    this.mpSwatchVehicle = this.mpVehicle;
+    const spec = specOf(this.mpVehicle);
+    this.mpSwatchesEl.textContent = '';
+    for (const paint of spec.paints) {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.className = 'hd-paint-swatch';
+      swatch.dataset.action = 'mp-paint';
+      swatch.dataset.paint = String(paint);
+      swatch.setAttribute('role', 'radio');
+      swatch.setAttribute('aria-checked', 'false');
+      const hex = `#${paint.toString(16).padStart(6, '0')}`;
+      swatch.style.setProperty('--swatch', hex);
+      swatch.setAttribute('aria-label', `Paint ${hex}`);
+      this.mpSwatchesEl.appendChild(swatch);
+    }
+  }
+
+  /** Prefill the driver name (remembered locally between sessions). */
+  setPlayerName(name: string): void {
+    if (document.activeElement === this.mpNameInput) return;
+    const clean = typeof name === 'string' ? name.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 14) : '';
+    if (this.mpNameInput.value !== clean) this.mpNameInput.value = clean;
+  }
+
+  /** Host-selected lap count currently shown in the lobby (2..5). */
+  getMpLaps(): number {
+    return this.mpLaps;
+  }
+
+  getPlayerNameInput(): string {
+    return sanitizeName(this.mpNameInput.value);
+  }
+
+  /** Open the multiplayer setup / lobby view from the title. */
+  private openMultiplayer(): void {
+    if (!this.open || this.current === 'multiplayer') return;
+    if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
+    if (!this.mpConnected) {
+      this.mpVehicle = this.garageVehicle;
+      this.mpPaint = this.garagePaint;
+      this.mpSwatchVehicle = null;
+      this.mpErrorText = '';
+      this.mpConnState = 'offline';
+    }
+    this.renderMultiplayer();
+    this.showView('multiplayer');
+    this.cb.onStartMultiplayer?.();
+  }
+
+  private backFromMultiplayer(): void {
+    if (this.mpConnected && this.mpLobbyView) {
+      if (this.mpLobbyView.phase === 'lobby') {
+        this.cb.onRaceLeave?.();
+        return;
+      }
+      // In-race overlay: close and resume driving (the race keeps running).
+      this.cb.onResume?.();
+      return;
+    }
+    if (this.mpConnState === 'connecting') {
+      this.cb.onRaceLeave?.();
+      return;
+    }
+    this.showView(this.previousView);
+  }
+
+  private attemptConnect(mode: 'quick' | 'create' | 'join'): void {
+    if (this.mpConnected || this.mpConnState === 'connecting') return;
+    const name = sanitizeName(this.mpNameInput.value);
+    if (this.mpNameInput.value !== name) this.mpNameInput.value = name;
+    let roomCode: string | undefined;
+    if (mode === 'join') {
+      const code = normalizeRoomCode(this.mpCodeInput.value);
+      if (!code) {
+        this.setMpError('ENTER A 5-CHARACTER ROOM CODE');
+        this.renderMultiplayer();
+        return;
+      }
+      roomCode = code;
+      this.mpCodeInput.value = code;
+    }
+    this.setMpError('');
+    this.mpConnState = 'connecting';
+    this.cb.onPlayerNameChange?.(name);
+    this.renderMultiplayer();
+    this.cb.onRaceConnect?.({
+      mode,
+      roomCode,
+      name,
+      vehicleId: this.mpVehicle,
+      paint: this.mpPaint,
+    });
+  }
+
+  private isMpHost(): boolean {
+    const view = this.mpLobbyView;
+    return !!view && !!view.localId && view.hostId === view.localId;
+  }
+
+  private isMpLocal(playerId: string): boolean {
+    const view = this.mpLobbyView;
+    return !!view && !!view.localId && view.localId === playerId;
+  }
+
+  private chooseMpVehicle(id: string | undefined): void {
+    const next = clampVehicleId(id, this.mpVehicle);
+    if (next === this.mpVehicle) return;
+    const spec = specOf(next);
+    this.mpVehicle = next;
+    this.mpPaint = spec.defaultPaint;
+    this.mpSwatchVehicle = null;
+    this.renderMultiplayer();
+    this.notifyMpPick();
+  }
+
+  private chooseMpPaint(value: string | undefined): void {
+    const paint = Number(value);
+    const spec = specOf(this.mpVehicle);
+    if (!Number.isFinite(paint) || !spec.paints.includes(paint)) return;
+    if (paint === this.mpPaint) return;
+    this.mpPaint = paint;
+    this.renderMultiplayer();
+    this.notifyMpPick();
+  }
+
+  private notifyMpPick(): void {
+    const view = this.mpLobbyView;
+    if (this.mpConnected && view && view.phase === 'lobby') {
+      this.cb.onRaceReady?.(this.mpLocalReady, this.mpVehicle, this.mpPaint);
+    }
+  }
+
+  private toggleMpReady(): void {
+    const view = this.mpLobbyView;
+    if (!this.mpConnected || !view || view.phase !== 'lobby') return;
+    this.mpLocalReady = !this.mpLocalReady;
+    this.renderMultiplayer();
+    this.cb.onRaceReady?.(this.mpLocalReady, this.mpVehicle, this.mpPaint);
+  }
+
+  private chooseMpLaps(value: string | undefined): void {
+    const view = this.mpLobbyView;
+    if (!view || view.phase !== 'lobby' || !this.isMpHost()) return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    const laps = Math.max(2, Math.min(5, Math.round(n)));
+    if (laps === this.mpLaps) return;
+    this.mpLaps = laps;
+    this.renderMultiplayer();
+    this.notifyMpPick();
+  }
+
+  private copyRoomCode(): void {
+    const view = this.mpLobbyView;
+    if (!view) return;
+    const code = view.roomCode;
+    const done = (): void => {
+      this.mpCopyBtn.textContent = 'COPIED';
+      if (this.mpCopyTimer) window.clearTimeout(this.mpCopyTimer);
+      this.mpCopyTimer = window.setTimeout(() => {
+        this.mpCopyTimer = 0;
+        this.mpCopyBtn.textContent = 'COPY';
+      }, 1300);
+    };
+    try {
+      const clip = navigator.clipboard;
+      if (clip && typeof clip.writeText === 'function') {
+        void clip.writeText(code).then(done, () => {
+          this.mpCodeInput.value = code;
+        });
+        return;
+      }
+    } catch {
+      /* clipboard unavailable (non-secure context) */
+    }
+    this.mpCodeInput.value = code;
+  }
+
+  private setMpError(message: string): void {
+    this.mpErrorText = message;
+  }
+
+  /** Show a connection failure in the setup pane (opens the view if needed). */
+  setMultiplayerError(message: string, focusView = false): void {
+    this.mpErrorText = message || 'MULTIPLAYER UNAVAILABLE — CHECK CONNECTION';
+    this.mpConnected = false;
+    this.mpLobbyView = null;
+    this.mpLocalReady = false;
+    this.mpConnState = 'offline';
+    if (focusView && (!this.open || this.current !== 'multiplayer')) {
+      if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
+      this.renderMultiplayer();
+      this.showView('multiplayer');
+      return;
+    }
+    this.renderMultiplayer();
+  }
+
+  /** Transient in-lobby notice (e.g. only the host can start); keeps session. */
+  setMultiplayerNotice(message: string): void {
+    this.mpErrorText = message || '';
+    if (this.current === 'multiplayer' || this.open) this.renderMultiplayer();
+  }
+
+  /** Update the connection chip (driven by RaceClient.onStatus). */
+  setMultiplayerConnection(status: string): void {
+    if (status === 'connecting') this.mpConnState = 'connecting';
+    else if (status === 'connected') this.mpConnState = 'connected';
+    else if (status === 'reconnecting') this.mpConnState = 'reconnecting';
+    else if (status === 'closed' || status === 'error' || status === 'idle') {
+      if (!this.mpConnected) this.mpConnState = 'offline';
+    }
+    this.renderMpConn();
+    if (!this.mpConnected) this.renderMpSetupState();
+  }
+
+  /** Show the multiplayer view (lobby or in-race overlay), opening the menu if closed. */
+  openMultiplayerView(): void {
+    if (this.current === 'multiplayer' && this.open) {
+      this.renderMultiplayer();
+      return;
+    }
+    if (this.open && (this.current === 'title' || this.current === 'pause')) {
+      this.previousView = this.current;
+    }
+    this.renderMultiplayer();
+    this.showView('multiplayer');
+  }
+
+  getPlayerName(): string {
+    return sanitizeName(this.mpNameInput.value);
+  }
+
+  /** Update the lobby roster / phase (or null when the room is left). */
+  setMultiplayerLobby(view: LobbyView | null): void {
+    if (!view) {
+      this.mpConnected = false;
+      this.mpLobbyView = null;
+      this.mpLocalReady = false;
+      this.renderMultiplayer();
+      return;
+    }
+    const first = !this.mpConnected || this.mpLobbyView === null;
+    this.mpConnected = true;
+    this.mpLobbyView = view;
+    if (this.mpConnState !== 'reconnecting') this.mpConnState = 'connected';
+    let localReady = false;
+    let foundLocal = false;
+    for (const p of view.players) {
+      if (p.id === view.localId) {
+        localReady = p.ready;
+        foundLocal = true;
+        break;
+      }
+    }
+    if (foundLocal) this.mpLocalReady = localReady;
+    if (first) this.mpLaps = view.laps;
+    if (!this.isMpHost() && view.laps !== this.mpLaps) this.mpLaps = view.laps;
+    if (this.mpErrorText) this.mpErrorText = '';
+    this.renderMultiplayer();
+  }
+
+  private renderMpSetupState(): void {
+    const busy = this.mpConnState === 'connecting' || this.mpConnState === 'reconnecting';
+    for (let i = 0; i < this.mpSetupButtons.length; i++) {
+      this.mpSetupButtons[i].disabled = busy || this.mpConnected;
+    }
+    this.mpConnEl.classList.toggle('hd-busy', busy);
+  }
+
+  private renderMpConn(): void {
+    const state = this.mpConnState;
+    this.mpConnEl.dataset.state = state;
+    let text = 'OFFLINE';
+    if (state === 'connecting') text = 'CONNECTING';
+    else if (state === 'reconnecting') text = 'RECONNECTING';
+    else if (state === 'connected') {
+      const phase = this.mpLobbyView?.phase ?? 'lobby';
+      text =
+        phase === 'lobby'
+          ? 'IN LOBBY'
+          : phase === 'countdown'
+            ? 'COUNTDOWN'
+            : phase === 'racing'
+              ? 'RACE LIVE'
+              : 'FINISHED';
+    }
+    if (this.mpConnEl.textContent !== text) this.mpConnEl.textContent = text;
+    this.mpConnEl.classList.toggle('hd-busy', state === 'connecting' || state === 'reconnecting');
+  }
+
+  private renderMultiplayer(): void {
+    const view = this.mpLobbyView;
+    const connected = this.mpConnected && view !== null;
+
+    this.renderMpSetupState();
+    if (this.mpErrorEl.textContent !== this.mpErrorText) this.mpErrorEl.textContent = this.mpErrorText;
+    this.mpErrorEl.hidden = this.mpErrorText === '';
+
+    const id = this.mpVehicle;
+    for (const card of Array.from(this.mpCarsEl.querySelectorAll<HTMLButtonElement>('.hd-mp-car'))) {
+      const selected = card.dataset.vehicle === id;
+      card.classList.toggle('hd-selected', selected);
+      card.setAttribute('aria-selected', selected ? 'true' : 'false');
+    }
+    this.renderMpSwatches();
+    for (const swatch of Array.from(
+      this.mpSwatchesEl.querySelectorAll<HTMLButtonElement>('.hd-paint-swatch'),
+    )) {
+      const active = Number(swatch.dataset.paint) === this.mpPaint;
+      swatch.classList.toggle('hd-selected', active);
+      swatch.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+
+    this.renderMpConn();
+
+    if (!connected || !view) {
+      this.mpSetupEl.hidden = false;
+      this.mpLobbyEl.hidden = true;
+      this.mpLobbyActionsEl.hidden = true;
+      return;
+    }
+
+    this.mpSetupEl.hidden = true;
+    this.mpLobbyEl.hidden = false;
+    this.mpLobbyActionsEl.hidden = false;
+    const host = this.isMpHost();
+
+    if (this.mpRoomEl.textContent !== view.roomCode) this.mpRoomEl.textContent = view.roomCode;
+    const countT = `${view.players.length}/${view.maxPlayers}`;
+    if (this.mpCountEl.textContent !== countT) this.mpCountEl.textContent = countT;
+
+    // Roster rows (textContent only: names come from other players).
+    this.mpRosterEl.textContent = '';
+    for (const p of view.players) {
+      const row = document.createElement('div');
+      row.className = 'hd-mp-player';
+      row.setAttribute('role', 'listitem');
+      if (this.isMpLocal(p.id)) row.classList.add('hd-local');
+      if (!p.connected) row.classList.add('hd-away');
+
+      const swatch = document.createElement('span');
+      swatch.className = 'hd-mp-player-swatch';
+      swatch.style.setProperty('--swatch', `#${(p.paint >>> 0).toString(16).padStart(6, '0')}`);
+      swatch.setAttribute('aria-hidden', 'true');
+
+      const body = document.createElement('span');
+      body.className = 'hd-mp-player-body';
+      const name = document.createElement('span');
+      name.className = 'hd-mp-player-name';
+      name.textContent = p.name;
+      const meta = document.createElement('span');
+      meta.className = 'hd-mp-player-meta';
+      const spec = specOf(clampVehicleId(p.vehicleId, 'gt'));
+      meta.textContent = spec.name.toUpperCase();
+      body.append(name, meta);
+
+      const badges = document.createElement('span');
+      badges.className = 'hd-mp-player-badges';
+      if (!p.connected) {
+        const away = document.createElement('span');
+        away.className = 'hd-mp-badge hd-badge-away';
+        away.textContent = 'AWAY';
+        badges.appendChild(away);
+      }
+      if (p.host) {
+        const hostBadge = document.createElement('span');
+        hostBadge.className = 'hd-mp-badge hd-badge-host';
+        hostBadge.textContent = 'HOST';
+        badges.appendChild(hostBadge);
+      }
+      if (this.isMpLocal(p.id)) {
+        const you = document.createElement('span');
+        you.className = 'hd-mp-badge hd-badge-you';
+        you.textContent = 'YOU';
+        badges.appendChild(you);
+      }
+      const ready = document.createElement('span');
+      ready.className = `hd-mp-badge hd-badge-ready${p.ready && p.connected ? ' hd-on' : ''}`;
+      ready.textContent = p.ready ? 'READY' : 'NOT READY';
+      badges.appendChild(ready);
+
+      row.append(swatch, body, badges);
+      this.mpRosterEl.appendChild(row);
+    }
+
+    // Lap selector: host edits 2..5 while in the lobby.
+    const canPickLaps = host && view.phase === 'lobby';
+    for (const button of this.mpLapButtons) {
+      const laps = Number(button.dataset.laps);
+      const active = laps === this.mpLaps;
+      button.classList.toggle('hd-selected', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      button.disabled = !canPickLaps;
+    }
+    const lapsNote = host
+      ? view.phase === 'lobby'
+        ? 'YOU CHOOSE 2–5 LAPS'
+        : `${view.laps} LAPS THIS RACE`
+      : `HOST SETS LAPS · ${view.laps}`;
+    if (this.mpLapsNoteEl.textContent !== lapsNote) this.mpLapsNoteEl.textContent = lapsNote;
+
+    let status = 'WAITING IN LOBBY';
+    if (view.phase === 'lobby') {
+      status = host ? 'WAITING FOR DRIVERS · PRESS START' : 'WAITING FOR HOST TO START';
+    } else if (view.phase === 'countdown') {
+      status = `GRID LOCKED · STARTING IN ${Math.max(0, Math.ceil(view.countdown ?? 0))}`;
+    } else if (view.phase === 'racing') {
+      status = 'RACE IN PROGRESS · ESC CLOSES THIS PANEL';
+    } else if (view.phase === 'finished') {
+      status = host ? 'RACE FINISHED · RETURN TO LOBBY FOR A REMATCH' : 'RACE FINISHED · WAITING FOR HOST';
+    }
+    if (this.mpStatusEl.textContent !== status) this.mpStatusEl.textContent = status;
+
+    const inLobby = view.phase === 'lobby';
+    this.mpReadyBtn.hidden = !inLobby;
+    this.mpReadyBtn.disabled = !inLobby;
+    const readyLabel = this.mpLocalReady ? 'CANCEL READY' : 'READY';
+    if (this.mpReadyLabelEl.textContent !== readyLabel) {
+      this.mpReadyLabelEl.textContent = readyLabel;
+    }
+    const readySub = this.mpLocalReady ? 'READY · WAITING FOR HOST' : 'LOCK IN YOUR GRID SLOT';
+    if (this.mpReadySubEl.textContent !== readySub) this.mpReadySubEl.textContent = readySub;
+    this.mpReadyBtn.classList.toggle('hd-btn-primary', !this.mpLocalReady);
+    this.mpReadyBtn.setAttribute('aria-pressed', this.mpLocalReady ? 'true' : 'false');
+
+    this.mpStartBtn.hidden = !(host && inLobby);
+    this.mpStartBtn.disabled = !(host && inLobby);
+    const startSub = `LAUNCH COUNTDOWN · ${this.mpLaps} LAPS`;
+    if (this.mpStartSubEl.textContent !== startSub) this.mpStartSubEl.textContent = startSub;
+
+    this.mpRematchBtn.hidden = !(host && view.phase === 'finished');
+    this.mpRematchBtn.disabled = !(host && view.phase === 'finished');
   }
 
   private resetSettings(): void {
@@ -1287,8 +2103,10 @@ export class Menus {
     const labels: Record<MenuView, string> = {
       title: 'Main menu',
       pause: 'Pause menu',
+      leave: 'Leave race',
       settings: 'Settings',
       garage: 'Garage',
+      multiplayer: 'Multiplayer race',
       gameover: 'Game over',
     };
     this.overlay.setAttribute('aria-label', labels[view]);

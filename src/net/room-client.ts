@@ -17,8 +17,11 @@ import {
 } from './protocol';
 import { decodeServerMessage, encodeClientMessage } from './protocol';
 
-/** Master switch for multiplayer UI/wiring; off in W20. */
-export const MULTIPLAYER_FEATURE_ENABLED = false;
+/** Master switch for multiplayer UI/wiring (W21 onward). */
+export const MULTIPLAYER_FEATURE_ENABLED = true;
+
+/** Short retry window for pre-welcome failures (bad code, blocked WS). */
+const PRE_WELCOME_RETRY_MS = 1800;
 
 export type RoomConnectionStatus =
   | 'idle'
@@ -42,6 +45,8 @@ export interface RoomClientOptions {
   baseUrl?: string;
   onMessage?: (message: ServerMessage) => void;
   onStatus?: (status: RoomConnectionStatus) => void;
+  /** Raw payload byte length per decoded server message (QA metrics). */
+  onRawMessage?: (bytes: number, message: ServerMessage) => void;
 }
 
 export class RoomClient {
@@ -126,7 +131,9 @@ export class RoomClient {
     this.manualClose = false;
     this.wanted = true;
     this.reconnectAttempt = 0;
-    this.reconnectDeadline = Date.now() + RECONNECT_GRACE_MS;
+    // Pre-welcome failures (invalid room, blocked WS) retry briefly only;
+    // welcome upgrades the deadline to the 15 s seat grace window below.
+    this.reconnectDeadline = Date.now() + PRE_WELCOME_RETRY_MS;
     this.openSocket();
   }
 
@@ -142,8 +149,12 @@ export class RoomClient {
     }
   }
 
-  sendLobby(ready: boolean, vehicle: VehicleId, paint: number): boolean {
-    return this.send({ t: 'lobby', ready, vehicle, paint });
+  sendLobby(ready: boolean, vehicle: VehicleId, paint: number, laps?: number): boolean {
+    return this.send(
+      typeof laps === 'number'
+        ? { t: 'lobby', ready, vehicle, paint, laps }
+        : { t: 'lobby', ready, vehicle, paint },
+    );
   }
 
   sendStart(laps: number): boolean {
@@ -259,7 +270,7 @@ export class RoomClient {
       const message = decodeServerMessage(event.data);
       if (!message) return;
       if (message.t === 'welcome') welcomed = true;
-      this.handleMessage(message);
+      this.handleMessage(message, event.data.length);
     };
     socket.onerror = () => {
       if (this.socket !== socket) return;
@@ -281,7 +292,7 @@ export class RoomClient {
     };
   }
 
-  private handleMessage(message: ServerMessage): void {
+  private handleMessage(message: ServerMessage, rawBytes = 0): void {
     switch (message.t) {
       case 'welcome':
         this.playerIdValue = message.playerId;
@@ -305,6 +316,7 @@ export class RoomClient {
       default:
         break;
     }
+    if (rawBytes > 0) this.options.onRawMessage?.(rawBytes, message);
     this.options.onMessage?.(message);
   }
 

@@ -1,5 +1,12 @@
 import './ui.css';
-import type { HudData, RaceHudData, RoadQuery, RoadSpline, WorldSampler } from '../core/types';
+import type {
+  HudData,
+  RaceHudData,
+  RaceStandingHud,
+  RoadQuery,
+  RoadSpline,
+  WorldSampler,
+} from '../core/types';
 import { formatRaceTime } from '../shared/race-rules';
 import {
   barrierOffset,
@@ -867,7 +874,21 @@ export class HUD {
   private readonly raceFinishTotalEl: HTMLElement;
   private readonly raceFinishBestEl: HTMLElement;
   private readonly raceFinishNoteEl: HTMLElement;
+  private readonly raceModeEl: HTMLElement;
+  private readonly raceNetEl: HTMLElement;
+  private readonly racePosEl: HTMLElement;
+  private readonly raceStandingsEl: HTMLElement;
+  private readonly raceStandingRows: Array<{
+    row: HTMLElement;
+    pos: HTMLElement;
+    name: HTMLElement;
+    meta: HTMLElement;
+  }> = [];
+  private readonly raceFinishKickerEl: HTMLElement;
+  private readonly raceFinishTitleEl: HTMLElement;
+  private readonly raceFinishHintEl: HTMLElement;
   private raceShown = false;
+  private raceMode: 'time-trial' | 'race' = 'time-trial';
   private lastRaceLapKey = '';
   private lastRaceLapTime = '';
   private lastRaceTotal = '';
@@ -877,6 +898,10 @@ export class HUD {
   private lastRaceSecKey = '';
   private lastCountKey = '';
   private lastFinishKey = '';
+  private lastRaceModeKey = '';
+  private lastRaceNetKey = '';
+  private lastRacePosKey = '';
+  private lastStandingsKey = '';
 
   // Speedometer state
   private gaugeCtx: CanvasRenderingContext2D | null = null;
@@ -982,9 +1007,17 @@ export class HUD {
 
       <section class="hd-race" aria-hidden="true">
         <header class="hd-race-head">
-          <span class="hd-race-mode">TIME TRIAL</span>
+          <span class="hd-race-mode" data-race="mode">TIME TRIAL</span>
           <span class="hd-race-track">HORIZON RING</span>
+          <span class="hd-race-net" data-mp-race="net"></span>
         </header>
+        <div class="hd-race-mp">
+          <div class="hd-race-pos">
+            <span class="hd-race-label">POSITION</span>
+            <b class="hd-race-pos-value" data-mp-race="pos">1/1</b>
+          </div>
+          <div class="hd-race-standings" data-mp-race="standings" aria-hidden="true"></div>
+        </div>
         <div class="hd-race-grid">
           <div class="hd-race-cell">
             <span class="hd-race-label">LAP</span>
@@ -1009,14 +1042,14 @@ export class HUD {
       <div class="hd-race-count" aria-hidden="true"><span data-race="count"></span></div>
       <div class="hd-race-wrong" aria-hidden="true">WRONG WAY</div>
       <div class="hd-race-finish" aria-hidden="true">
-        <div class="hd-kicker">HORIZON RING &middot; TIME TRIAL</div>
-        <h3>FINISHED</h3>
+        <div class="hd-kicker" data-race="finish-kicker">HORIZON RING &middot; TIME TRIAL</div>
+        <h3 data-race="finish-title">FINISHED</h3>
         <div class="hd-race-finish-rows">
           <div><span>TOTAL TIME</span><b data-race="finish-total">0:00.000</b></div>
           <div><span>BEST LAP</span><b data-race="finish-best">0:00.000</b></div>
         </div>
         <p class="hd-race-finish-note" data-race="finish-note"></p>
-        <p class="hd-race-finish-hint"><kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE</p>
+        <p class="hd-race-finish-hint" data-race="finish-hint"><kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE</p>
       </div>
 
       <div class="hd-corner hd-bl">
@@ -1106,6 +1139,27 @@ export class HUD {
     this.raceFinishTotalEl = this.must<HTMLElement>('[data-race="finish-total"]');
     this.raceFinishBestEl = this.must<HTMLElement>('[data-race="finish-best"]');
     this.raceFinishNoteEl = this.must<HTMLElement>('[data-race="finish-note"]');
+    this.raceModeEl = this.must<HTMLElement>('[data-race="mode"]');
+    this.raceNetEl = this.must<HTMLElement>('[data-mp-race="net"]');
+    this.racePosEl = this.must<HTMLElement>('[data-mp-race="pos"]');
+    this.raceStandingsEl = this.must<HTMLElement>('[data-mp-race="standings"]');
+    this.raceFinishKickerEl = this.must<HTMLElement>('[data-race="finish-kicker"]');
+    this.raceFinishTitleEl = this.must<HTMLElement>('[data-race="finish-title"]');
+    this.raceFinishHintEl = this.must<HTMLElement>('[data-race="finish-hint"]');
+    for (let i = 0; i < 8; i++) {
+      const row = document.createElement('div');
+      row.className = 'hd-race-standing';
+      row.hidden = true;
+      const pos = document.createElement('span');
+      pos.className = 'hd-race-standing-pos';
+      const name = document.createElement('span');
+      name.className = 'hd-race-standing-name';
+      const meta = document.createElement('span');
+      meta.className = 'hd-race-standing-meta';
+      row.append(pos, name, meta);
+      this.raceStandingsEl.appendChild(row);
+      this.raceStandingRows.push({ row, pos, name, meta });
+    }
 
     this.gaugeCtx = this.gaugeCanvas.getContext('2d');
     this.mapCtx = this.mapCanvas.getContext('2d');
@@ -1293,16 +1347,29 @@ export class HUD {
   }
 
   /**
-   * Time Trial / race overlay (v0.7): lap counter, live lap/total clocks,
-   * last/best lap, sector pips, saved records, start countdown, wrong-way
-   * warning and the finish summary. Writes only changed text nodes.
+   * Time Trial / multiplayer race overlay: lap counter, live lap/total
+   * clocks, last/best lap, sector pips, saved records, start countdown,
+   * wrong-way warning and the finish summary. Multiplayer race adds the
+   * position/standings panel and connection/latency chip. Writes only
+   * changed text nodes.
    */
   private updateRace(race: RaceHudData | null): void {
-    const on = race !== null && race.mode === 'time-trial';
+    const on = race !== null && (race.mode === 'time-trial' || race.mode === 'race');
     if (on !== this.raceShown) {
       this.raceShown = on;
       this.raceEl.classList.toggle('hd-active', on);
       this.root.classList.toggle('hd-race-active', on);
+    }
+    const mp = on && race !== null && race.mode === 'race';
+    if (mp !== (this.raceMode === 'race')) {
+      this.raceMode = mp ? 'race' : 'time-trial';
+      this.raceEl.classList.toggle('hd-race-online', mp);
+      this.root.classList.toggle('hd-race-mp-active', mp);
+      this.lastRaceModeKey = '';
+      this.lastRacePosKey = '';
+      this.lastRaceNetKey = '';
+      this.lastStandingsKey = '';
+      this.lastFinishKey = '';
     }
     if (!on || !race) {
       this.raceCountWrap.classList.remove('hd-show', 'hd-go');
@@ -1317,7 +1384,53 @@ export class HUD {
       this.lastRaceBest = '';
       this.lastRaceRecord = '';
       this.lastRaceSecKey = '';
+      this.lastRaceModeKey = '';
+      this.lastRaceNetKey = '';
+      this.lastRacePosKey = '';
+      this.lastStandingsKey = '';
       return;
+    }
+
+    const modeKey = mp ? 'race' : 'time-trial';
+    if (modeKey !== this.lastRaceModeKey) {
+      this.lastRaceModeKey = modeKey;
+      this.raceModeEl.textContent = mp ? 'MULTIPLAYER' : 'TIME TRIAL';
+      this.raceFinishKickerEl.textContent = mp
+        ? 'HORIZON RING \u00b7 MULTIPLAYER RACE'
+        : 'HORIZON RING \u00b7 TIME TRIAL';
+      this.raceFinishHintEl.innerHTML = mp
+        ? '<kbd>ESC</kbd> LEAVE RACE'
+        : '<kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE';
+    }
+
+    if (mp) {
+      const totalRacers = Math.max(1, Math.round(finiteOr(race.totalRacers, 1)));
+      const pos = Math.max(1, Math.min(totalRacers, Math.round(finiteOr(race.position, 1))));
+      const posKey = `${pos}/${totalRacers}`;
+      if (posKey !== this.lastRacePosKey) {
+        this.lastRacePosKey = posKey;
+        this.racePosEl.textContent = posKey;
+      }
+      const conn = race.connection ?? 'connected';
+      const lat = Math.max(0, Math.round(finiteOr(race.latencyMs, 0)));
+      const code = (race.roomCode ?? '').toUpperCase();
+      const netKey = `${code}|${conn}|${lat}`;
+      if (netKey !== this.lastRaceNetKey) {
+        this.lastRaceNetKey = netKey;
+        const state =
+          conn === 'connected' ? `${lat} MS` : conn === 'reconnecting' ? 'RECONNECTING' : 'OFFLINE';
+        this.raceNetEl.textContent = code ? `ROOM ${code} \u00b7 ${state}` : state;
+        this.raceNetEl.classList.toggle('hd-net-warn', conn === 'reconnecting');
+        this.raceNetEl.classList.toggle('hd-net-off', conn === 'offline');
+      }
+      this.updateRaceStandings(race.standings, pos);
+    } else if (this.lastStandingsKey !== '') {
+      this.lastStandingsKey = '';
+      for (let i = 0; i < this.raceStandingRows.length; i++) {
+        const r = this.raceStandingRows[i];
+        r.row.hidden = true;
+        r.row.classList.remove('hd-local');
+      }
     }
 
     const total = Math.max(1, Math.round(finiteOr(race.totalLaps, 3)));
@@ -1359,11 +1472,18 @@ export class HUD {
       }
     }
 
-    const recLap =
-      race.recordBestLap == null ? '--:--.---' : formatRaceTime(race.recordBestLap);
-    const recTotal =
-      race.recordBestTotal == null ? '' : `  ·  TOTAL ${formatRaceTime(race.recordBestTotal)}`;
-    const recKey = `RECORD LAP ${recLap}${recTotal}`;
+    let recKey: string;
+    if (mp) {
+      recKey = `GRID ${this.racePosEl.textContent ?? ''} \u00b7 ${race.totalLaps ?? total} LAPS`;
+      this.raceRecordEl.hidden = true;
+    } else {
+      const recLap =
+        race.recordBestLap == null ? '--:--.---' : formatRaceTime(race.recordBestLap);
+      const recTotal =
+        race.recordBestTotal == null ? '' : `  \u00b7  TOTAL ${formatRaceTime(race.recordBestTotal)}`;
+      recKey = `RECORD LAP ${recLap}${recTotal}`;
+      this.raceRecordEl.hidden = false;
+    }
     if (recKey !== this.lastRaceRecord) {
       this.lastRaceRecord = recKey;
       this.raceRecordEl.textContent = recKey;
@@ -1397,21 +1517,82 @@ export class HUD {
 
     const fin = race.finished === true || race.phase === 'finished';
     if (fin) {
-      const notes: string[] = [];
-      if (race.newBestTotal) notes.push('NEW BEST TOTAL');
-      if (race.newBestLap) notes.push('NEW BEST LAP');
-      const finKey = `${race.finishTime}|${race.bestLap ?? ''}|${notes.join('|')}`;
+      let finKey: string;
+      if (mp) {
+        finKey = `mp|${race.finishTime}|${race.bestLap ?? ''}|${race.position}|${race.totalRacers}`;
+      } else {
+        const notes: string[] = [];
+        if (race.newBestTotal) notes.push('NEW BEST TOTAL');
+        if (race.newBestLap) notes.push('NEW BEST LAP');
+        finKey = `tt|${race.finishTime}|${race.bestLap ?? ''}|${notes.join('|')}`;
+      }
       if (finKey !== this.lastFinishKey) {
         this.lastFinishKey = finKey;
         this.raceFinishTotalEl.textContent = formatRaceTime(race.finishTime);
         this.raceFinishBestEl.textContent =
           race.bestLap == null ? '--:--.---' : formatRaceTime(race.bestLap);
-        this.raceFinishNoteEl.textContent = notes.length
-          ? notes.join(' · ')
-          : 'TIME TRIAL COMPLETE';
+        if (mp) {
+          const totalRacers = Math.max(1, Math.round(finiteOr(race.totalRacers, 1)));
+          const pos = Math.max(1, Math.min(totalRacers, Math.round(finiteOr(race.position, 1))));
+          this.raceFinishTitleEl.textContent = `P${pos} OF ${totalRacers}`;
+          this.raceFinishNoteEl.textContent =
+            race.bestLap == null
+              ? 'RACE COMPLETE'
+              : `RACE COMPLETE \u00b7 BEST LAP ${formatRaceTime(race.bestLap)}`;
+        } else {
+          const notes: string[] = [];
+          if (race.newBestTotal) notes.push('NEW BEST TOTAL');
+          if (race.newBestLap) notes.push('NEW BEST LAP');
+          this.raceFinishTitleEl.textContent = 'FINISHED';
+          this.raceFinishNoteEl.textContent = notes.length
+            ? notes.join(' \u00b7 ')
+            : 'TIME TRIAL COMPLETE';
+        }
       }
     }
     this.raceFinishEl.classList.toggle('hd-show', fin);
+  }
+
+  /** Multiplayer standings rows: position, name (textContent only), lap/gap. */
+  private updateRaceStandings(
+    standings: readonly RaceStandingHud[] | undefined,
+    localPos: number,
+  ): void {
+    const list = standings ?? [];
+    const rows = this.raceStandingRows;
+    const n = Math.min(list.length, rows.length);
+    let key = String(n) + '|';
+    for (let i = 0; i < n; i++) {
+      const s = list[i];
+      key += `${s.position}:${s.lap}:${Math.round(s.gap ?? 0)}:${s.connected === false ? 0 : 1}:${s.isLocal ? 1 : 0}:${s.name};`;
+    }
+    if (key === this.lastStandingsKey) return;
+    this.lastStandingsKey = key;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (i >= n) {
+        r.row.hidden = true;
+        continue;
+      }
+      const s = list[i];
+      r.row.hidden = false;
+      const pos = Math.max(1, Math.round(finiteOr(s.position, i + 1)));
+      const posT = `${pos}`;
+      if (r.pos.textContent !== posT) r.pos.textContent = posT;
+      const nameT = s.name || 'RACER';
+      if (r.name.textContent !== nameT) r.name.textContent = nameT;
+      const gap = s.gap;
+      const lap = Math.max(1, Math.round(finiteOr(s.lap, 1)));
+      const metaT =
+        s.connected === false
+          ? 'AWAY'
+          : gap != null && gap > 0.5 && i > 0
+            ? `+${Math.round(gap)} M`
+            : `LAP ${lap}`;
+      if (r.meta.textContent !== metaT) r.meta.textContent = metaT;
+      r.row.classList.toggle('hd-local', s.isLocal === true);
+    }
+    this.raceStandingsEl.classList.toggle('hd-show', n > 0);
   }
 
   toast(message: string): void {

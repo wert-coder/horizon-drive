@@ -26,8 +26,23 @@ contracts, commits and docs.
 W20 ownership: backend owns `worker/**`; net owns `src/shared/protocol.ts`
 and `src/net/**`; orchestrator owns `wrangler.jsonc`, `vite.config.ts`,
 `package.json`, `scripts/qa-race.mjs`, `AGENTS.md` and `docs/**`. No UI
-exposure in W20 (`MULTIPLAYER_FEATURE_ENABLED = false`); W21 starts the
-lobby/race UI wiring.
+exposure in W20 (`MULTIPLAYER_FEATURE_ENABLED = false`).
+
+W21 ownership: net owns `src/net/room-client.ts`, `src/net/race-client.ts`
+(+ shared protocol additions); backend owns `worker/race-room.ts`; interface
+owns `src/ui/menus.ts`, `src/ui/hud.ts`, `src/ui/ui.css`; orchestrator owns
+`src/main.ts`, `src/core/types.ts`, `src/shared/circuit-path.ts`,
+`scripts/qa-race.mjs`, `scripts/qa-race-browser.mjs`, `docs/**`.
+`MULTIPLAYER_FEATURE_ENABLED = true` on `feat/v0.8-w21`; not merged or
+deployed until v0.8.0 release. W22 keeps the same lanes for validation,
+damage/respawn, results/rematch and reconnect/migration QA.
+
+Fleet-realism branch `feat/fleet-realism` (parallel to W21, main checkout):
+materials owns `src/vehicle/car-model.ts` + `src/core/engine.ts` studio IBL;
+physics owns `src/vehicle/car.ts` + `src/shared/vehicle-specs.ts` tuning;
+camera owns `src/camera/chase.ts`; Blender owns `tools/blender/*` + rebuilt
+`public/models/*.glb`; orchestrator owns QA, docs and integration. Handoffs:
+`docs/handoffs/fleet-realism-{materials,physics,camera,blender}.md`.
 
 ## Rules
 

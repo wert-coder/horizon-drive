@@ -110,7 +110,7 @@ await page.waitForSelector('.hd-garage.hd-active', { timeout: 5000 });
 check(
   'garage view: 4 vehicle cards + 8 swatches + 4 stats',
   (await page.locator('.hd-car-card').count()) === 4 &&
-    (await page.locator('.hd-paint-swatch').count()) === 8 &&
+    (await page.locator('.hd-garage.hd-active .hd-paint-swatch').count()) === 8 &&
     (await page.locator('.hd-garage-stat').count()) === 4,
 );
 

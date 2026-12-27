@@ -275,8 +275,8 @@ Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 Object eligibility is confirmed (SQLite-backed migration probe deployed and
 removed). W20 is merged to `main` (`a5147d9`; no production deploy —
 backend/flagged only). Follow-up cockpit windscreen view fix is done on
-`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). Next: W21
-on `feat/v0.8-w21` (created from `a5147d9`).
+`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). W21 is done
+on `feat/v0.8-w21` (branched from `e81652c`, awaiting approval). Next: W22.
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
@@ -333,7 +333,12 @@ Release train (2026-12-26):
       default, rebuild `gt/car/hatch/muscle/trail` GLBs, drop fallback
       overhead slab, sync specs + `qa:pov`; 106/106 + full local matrix
       green; awaiting approval to merge/deploy.
-- [ ] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering
+- [x] W21 (v0.8.0) Multiplayer lobby + race sync + remote car rendering:
+      quick/create/join by code, vehicle/paint/ready + host laps 2–5,
+      countdown lock → GO, 20 Hz input/state streaming, echo reconciliation
+      + snap, snapshot interpolation + remote exterior cars, in-race HUD
+      and no-pause Esc leave confirm, mobile layouts, `qa:race` (raw WS +
+      browser desktop/mobile), `docs/handoffs/W21.md`
 - [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
       results/rematch/reconnect/host migration
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live

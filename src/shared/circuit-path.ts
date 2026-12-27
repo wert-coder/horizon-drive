@@ -403,6 +403,9 @@ function buildGrid(): readonly CircuitGridSlot[] {
 
 export const CIRCUIT_GRID_SLOTS: readonly CircuitGridSlot[] = buildGrid();
 
+/** Asphalt surface elevation above y=0 (matches CIRCUIT_ASPHALT_LIFT). */
+export const CIRCUIT_ASPHALT_ELEVATION = 0.06;
+
 /** True when a point is inside the track + runoff corridor. */
 export function withinCircuitCorridor(px: number, pz: number, margin = 0): boolean {
   const pr = progressAtInto(px, pz, scratchProgress);

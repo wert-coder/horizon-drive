@@ -21,10 +21,11 @@ src/
     collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
     circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
     race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
-    protocol.ts         (W20) multiplayer wire types, 14-number snapshot tuples, room code/name/config validation
+    protocol.ts         (W20/W21) multiplayer wire types, 14-number snapshot tuples, car flags, countdown/asphalt constants, room code/name/config validation
   net/
     protocol.ts         (W20) browser encode/decode helpers + hello builder
-    room-client.ts      (W20) WebSocket transport, reconnect token grace, ping/latency; feature flag off
+    room-client.ts      (W20/W21) WebSocket transport, reconnect token grace, ping/latency, optional raw-byte hook; feature flag ON (W21)
+    race-client.ts      (W21) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data
   core/
     engine.ts           renderer, camera, composer/bloom, RAF loop
     input.ts            keyboard + gamepad → CarControls
@@ -45,17 +46,18 @@ src/
     endless.ts          infinite streamed highway, 40-car lane-disciplined traffic, local map source
     sprint.css          Sprint overlay styles
   ui/
-    hud.ts              speedo, minimap, clock, drift score, toasts
-    menus.ts            title/pause/settings/garage
+    hud.ts              speedo, minimap, clock, drift score, toasts, race + multiplayer race HUD
+    menus.ts            title/pause/settings/garage/multiplayer setup/lobby/leave views
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
   index.ts              fetch entry: /ws upgrade (room/quick) -> RaceRoom, /api/health, else ASSETS
-  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, 30 Hz tick + 20 Hz snapshots
+  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, lobby laps, start/countdown/GO, input/state clamps + acks, server progress, 30 Hz tick + 20 Hz snapshots
   matchmaker.ts         Matchmaker singleton DO: quick-race open room list/allocation
   types.d.ts            minimal ambient Cloudflare runtime declarations (no workers-types dependency)
   tsconfig.json         strict worker + src/shared typecheck (`npm run check:worker`)
-scripts/qa-race.mjs     W20 raw WebSocket QA: wrangler dev --local, health/assets, join/roster/reconnect/limits/quick/cadence
+scripts/qa-race.mjs     W20/W21 raw WebSocket QA + browser-client QA (qa-race-browser.mjs)
+scripts/qa-race-browser.mjs W21 Chromium 3–4 client lobby/countdown/sync/HUD/leave flow + mobile layout checks
 tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
@@ -117,6 +119,70 @@ bundle is byte-identical to v0.7.0 until W21 wires the UI.
 - **DO eligibility**: confirmed before W20 (SQLite-backed DO migration probe
   deployed and removed; account limits intact), recorded in
   `docs/handoffs/W20.md`.
+
+## Live multiplayer lobby + race sync (W21)
+
+W21 turns the W20 transport skeleton into a playable private/quick race
+flow. The feature flag `MULTIPLAYER_FEATURE_ENABLED` is `true` on
+`feat/v0.8-w21`; production stays v0.7.0 until the v0.8.0 release.
+
+- **Wire/protocol** (`src/shared/protocol.ts`, `src/net/protocol.ts`):
+  optional `laps` on the `lobby` client message (host-only, clamped 2–5);
+  shared `RACE_COUNTDOWN_MS` (4 000 ms), `CAR_FLAG_*` bits (disconnected,
+  boosting, drifting, reversing, wrecked, invulnerable) and
+  `CIRCUIT_ASPHALT_ELEVATION` (0.06) so client grid poses and server state
+  agree on ground contact. `RoomClient.sendLobby(ready, vehicle, paint,
+  laps?)`; pre-welcome failures retry in a short 1.8 s window (a welcome
+  restores the full 15 s reconnect grace); optional `onRawMessage` hook for
+  byte metrics.
+- **Room DO** (`worker/race-room.ts`): host `lobby` updates also set
+  `room.laps` and broadcast; `start` (host, lobby phase) sets `countdown`
+  until `now + 4 s`, resets ready/input/state/progress and sends `countdown
+  { startAt }` + fresh grid snapshot; the alarm tick flips `countdown →
+  race` at expiry (`beginRace`), seeds missing states on the grid at
+  asphalt elevation, seeds shared `RacerProgress` and sends `go { startAt }`.
+  `input` (countdown/race) advances `ackSeq` (echoed in snapshots) but is
+  not applied during countdown; `state` applies only in `race`, clamped
+  (x/z ±700, y −5..40, velocity to 1.25× boost cap + 5, steer ±1, flags
+  0..63 minus disconnected, yaw wrapped), monotonic by `seq`. Snapshot loop
+  runs shared `advanceRacerProgress` per car. `returnLobby` (host) resets to
+  lobby; `clearRoom` frees storage/alarms; joins during countdown/race close
+  with code `4004` (`room_in_progress`). Race state persists about once per
+  second. Server validation/caps/corridor/sector/lap/finish authority,
+  contact damage, respawn and results stay W22.
+- **Race client** (`src/net/race-client.ts`, new): wraps `RoomClient`;
+  phases `idle → lobby → countdown → racing → finished`. Streams 20 Hz
+  `input` (`seq`) + `state` samples, keeps a 64-entry predicted-pose history
+  and reconciles echoed `ackSeq` against it — error `> 3 m`, countdown or
+  respawn snaps the local car (`SNAP_COOLDOWN_MS` 250 ms, `onSnap`), with
+  `debugInjectEchoError(dx, dz)` for QA. Remote cars interpolate a 32-slot
+  snapshot ring at 110 ms delay with ≤150 ms extrapolation, snap on
+  busy/teleport, spawn exterior-only per roster vehicle/paint (interior
+  hidden, glass visible), spin/steer wheels and are disposed on leave.
+  `getHudData()` feeds position/lap/lap times/standings/wrong-way (shared
+  `race-rules`) plus connection/latency/room code; steady-state `update()`
+  is allocation-free. `leave()` resets to `idle`/title cleanly.
+- **Interface** (`src/ui/menus.ts`, `src/ui/hud.ts`, `src/ui/ui.css`): title
+  gains `MULTIPLAYER RACE` → multiplayer setup view (QUICK RACE, CREATE
+  ROOM, JOIN ROOM with 5-char code input, display name, vehicle + paint
+  picker) and lobby (room code + copy, roster with name/vehicle/paint/
+  host/you/ready/away badges, host lap selector 2–5, READY toggle, host
+  START, LEAVE ROOM, inline status/errors with retry). In-race HUD uses
+  `.hd-race.hd-active.hd-race-online` (inner `.hd-race-mp` panel):
+  `MULTIPLAYER`, `ROOM <code> · <latency> MS` (or RECONNECTING/OFFLINE),
+  `pos/total`, lap, up to 8 standings rows, `<kbd>ESC</kbd> LEAVE RACE`
+  hint. Multiplayer has no pause: Esc toggles a `leave` confirmation view
+  (KEEP RACING / LEAVE RACE) while the race clock keeps running and
+  `sessionFlags.paused` stays false. Player names use `textContent` only.
+  Mobile 844×390 / 390×844 layouts keep controls ≥38 px, in-viewport, no
+  overlap/horizontal overflow.
+- **Wiring** (`src/main.ts`): `RaceClient` callbacks drive menu views, world
+  entry/exit, garage sync, HUD data and `__HD__` QA hooks (`multiplayer()`,
+  `multiplayerHud()`, `multiplayerSnapError`, `multiplayerLeave`,
+  `multiplayerStart`, `multiplayerSendLobby`, `multiplayerRematch`,
+  `snapshot().multiplayer`, `snapshot().sessionFlags`). Entering a
+  multiplayer race hides single-player traffic/races and spawns the local
+  car on its grid slot; leaving restores the title state.
 
 ## Frame order
 

@@ -10,6 +10,8 @@ import type {
   GameOverSummary,
   GameSettings,
   HudData,
+  RaceConnectRequest,
+  RaceHudData,
   SessionFlags,
   WorldSampler,
 } from './core/types';
@@ -39,6 +41,8 @@ import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import type { EndlessNpcStageResult } from './game/endless';
 import { CircuitWorld, type CircuitState } from './game/circuit';
 import { RaceSession, type RaceState } from './game/race-session';
+import { RaceClient, type MultiplayerPhase, type RaceLocalSample } from './net/race-client';
+import type { RoomConnectionStatus } from './net/room-client';
 import { ShowroomPreview, type ShowroomState } from './vehicle/showroom';
 import { SpeedWind } from './fx/speed-wind';
 import {
@@ -271,7 +275,6 @@ const menus = new Menus(
     onStartEndless: () => startEndless(),
     onStartSprint: () => startSprint(),
     onStartTimeTrial: () => startTimeTrial(),
-    onResume: () => resumeGame(),
     onRestart: () => restartGame(),
     onSaveQuit: () => saveAndQuit(),
     onQuitToTitle: () => quitToTitle(false),
@@ -279,9 +282,61 @@ const menus = new Menus(
     onVehicleChange: (vehicleId, paint) => selectGarageVehicle(vehicleId, paint),
     onGarageViewChange: (open, from) => onGarageViewChange(open, from),
     onCameraModeChange: (cameraMode) => announceCameraMode(cameraMode),
+    onStartMultiplayer: () => onMultiplayerMenuOpened(),
+    onLeaveRace: () => leaveMultiplayer(),
+    onRaceLeave: () => leaveMultiplayer(),
+    onRaceConnect: (request) => connectMultiplayer(request),
+    onRaceReady: (ready, vehicleId, paint) => onMultiplayerReady(ready, vehicleId, paint),
+    onRaceStart: (laps) => onMultiplayerStart(laps),
+    onRaceRematch: () => {
+      mp.sendReturnLobby();
+    },
+    onPlayerNameChange: (name) => {
+      playerName = name.slice(0, 14);
+    },
+    onResume: () => handleResumeRequest(),
   },
   settings,
 );
+
+/**
+ * Live multiplayer client (W21): lobby roster, countdown lock, 20 Hz
+ * input/state streaming, remote-car interpolation and echo reconciliation.
+ * Menu callbacks and the frame loop below own the world transition into the
+ * Horizon Ring circuit; single-player Time Trial stays untouched.
+ */
+const mp = new RaceClient(scene, {
+  onStatus: (status, error) => onMultiplayerStatus(status, error),
+  onLobby: (view) => {
+    menus.setMultiplayerLobby(view);
+  },
+  onPhase: (phase) => onMultiplayerPhase(phase),
+  onError: (code, message) => {
+    if (code === 'not_host' || code === 'bad_message') {
+      menus.setMultiplayerNotice(message);
+    }
+  },
+  onSnap: (x, _y, z, yaw) => snapMultiplayerLocal(x, z, yaw),
+});
+
+/** Reused per-frame sample handed to the race client (allocation-free). */
+const mpSample: RaceLocalSample = {
+  x: 0,
+  z: 0,
+  y: 0,
+  yaw: 0,
+  vx: 0,
+  vz: 0,
+  steerAngle: 0,
+  controls: neutralControls,
+  boosting: false,
+  drifting: false,
+  hp: 0,
+};
+/** Mirrors car.ts STATIC_SAG (GRAVITY / 75) for ground-contact elevation. */
+const MP_STATIC_SAG = 9.81 / 75;
+let mpInWorld = false;
+let mpLeavePrompt = false;
 
 type Mode = 'title' | 'playing' | 'paused' | 'gameover';
 let mode: Mode = 'title';
@@ -489,8 +544,217 @@ function exitCircuit(): void {
   setStaticWorldVisible(true);
 }
 
+/* ------------------------------------------------------------------ */
+/* Multiplayer session wiring (v0.8 W21)                               */
+/* ------------------------------------------------------------------ */
+
+/** Opening the multiplayer view from the title: sync the remembered name. */
+function onMultiplayerMenuOpened(): void {
+  if (playerName) menus.setPlayerName(playerName);
+}
+
+/** Begin a quick / create / join session from the setup view. */
+function connectMultiplayer(request: RaceConnectRequest): void {
+  mpLeavePrompt = false;
+  if (mpInWorld) {
+    mpInWorld = false;
+    mp.setWorldActive(false);
+  }
+  sprint.stop();
+  exitEndless();
+  if (circuit.active) exitCircuit();
+  // Leaving a previous pending connection is handled inside connect().
+  const ok = mp.connect(request);
+  if (!ok) {
+    menus.setMultiplayerConnection('idle');
+    menus.setMultiplayerError('INVALID ROOM CODE \u00b7 CHECK THE 5 CHARACTERS');
+    return;
+  }
+  playerName = mp.selfDisplayName;
+  menus.setMultiplayerConnection('connecting');
+}
+
+/** Lobby: ready toggle or live vehicle/paint change. */
+function onMultiplayerReady(ready: boolean, vehicleId: string, paint: number): void {
+  mp.sendLobby(ready, vehicleId, paint, menus.getMpLaps());
+  const id = clampVehicleId(vehicleId, garageVehicle);
+  const spec = specOf(id);
+  const nextPaint = spec.paints.includes(paint) ? paint : spec.defaultPaint;
+  if (id !== garageVehicle || nextPaint !== garagePaint) {
+    garageVehicle = id;
+    garagePaint = nextPaint;
+    menus.setGarage(garageVehicle, garagePaint);
+  }
+}
+
+/** Lobby: host presses START RACE with the chosen lap count (2..5). */
+function onMultiplayerStart(laps: number): void {
+  mp.sendStart(laps);
+}
+
+/** Race client connection status -> lobby chip / inline errors. */
+function onMultiplayerStatus(status: RoomConnectionStatus, error: string | null): void {
+  if (status === 'connecting' || status === 'connected' || status === 'reconnecting') {
+    menus.setMultiplayerConnection(status);
+    return;
+  }
+  menus.setMultiplayerConnection('idle');
+  if (error) {
+    menus.setMultiplayerError(error, true);
+  }
+}
+
+/** Race client phase transitions own the single-player <-> MP world switch. */
+function onMultiplayerPhase(phase: MultiplayerPhase): void {
+  if (phase === 'countdown' || phase === 'racing' || phase === 'finished') {
+    enterMultiplayerWorld();
+    return;
+  }
+  if (phase === 'lobby') {
+    if (mpInWorld) exitMultiplayerWorld();
+    menus.openMultiplayerView();
+    return;
+  }
+  // idle: session ended (deliberate leave is handled by leaveMultiplayer).
+  if (mpInWorld) exitMultiplayerWorld();
+}
+
+/** Enter the Horizon Ring circuit for a multiplayer countdown / race. */
+function enterMultiplayerWorld(): void {
+  if (mpInWorld || !mp.isWorldPhase()) return;
+  mpLeavePrompt = false;
+  sprint.stop();
+  exitEndless();
+  if (circuit.active) race.stop();
+  else {
+    setStaticWorldVisible(false);
+    circuit.start(0);
+  }
+  hud.setEndlessMap({
+    fillMapPolyline: (out) => circuit.fillMapPolyline(out, 0),
+    fillMapTraffic: (out) => circuit.fillMapTraffic(out),
+    fillMapOutline: (out) => circuit.fillMapOutline(out),
+    fillMapGates: (out) => circuit.fillMapGates(out),
+    closedLoop: true,
+    label: 'HORIZON RING',
+  });
+  const vehicleId = clampVehicleId(mp.selfVehicleId, garageVehicle);
+  const spec = specOf(vehicleId);
+  const paint = spec.paints.includes(mp.selfPaintColor) ? mp.selfPaintColor : spec.defaultPaint;
+  car.setVehicle(vehicleId, paint);
+  syncVehicleRefs();
+  const pose = mp.getLocalGridPose();
+  car.restoreForNewRun(new THREE.Vector3(pose.x, 0, pose.z), pose.yaw);
+  mpInWorld = true;
+  mp.setWorldActive(true);
+  stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
+  sessionTime = 0;
+  gameOverSummary = null;
+  sky.setTime(10.5);
+  if (mode !== 'playing') beginDrive();
+  else {
+    menus.hide();
+    hud.setVisible(true);
+  }
+  chase.snap();
+  hud.toast('HORIZON RING \u00b7 MULTIPLAYER');
+}
+
+/** Step out of the MP circuit world back to the title backdrop. */
+function exitMultiplayerWorld(): void {
+  mpLeavePrompt = false;
+  mpInWorld = false;
+  mp.setWorldActive(false);
+  if (circuit.active) exitCircuit();
+  car.setVehicle(garageVehicle, garagePaint);
+  syncVehicleRefs();
+  car.restoreForNewRun(spawn.position, spawn.yaw);
+  chase.setCockpitActive(false);
+  chase.snap();
+  hud.setVisible(false);
+  audio.setPaused(true);
+  audio.setHorn(false);
+  mode = 'title';
+  gameOverSummary = null;
+}
+
+/** Disconnect from the room and return to the title (lobby leave / Esc). */
+function leaveMultiplayer(): void {
+  mpLeavePrompt = false;
+  mpInWorld = false;
+  mp.setWorldActive(false);
+  mp.leave();
+  quitToTitle(false);
+}
+
+/** Single-player starters drop any lingering MP session first. */
+function stopMultiplayerForSinglePlayer(): void {
+  if (!mpInWorld && mp.currentPhase === 'idle' && mp.currentRoomCode === null) return;
+  mpLeavePrompt = false;
+  mpInWorld = false;
+  mp.setWorldActive(false);
+  mp.leave();
+}
+
+/** Esc during a multiplayer race: leave-race confirmation, never a pause. */
+function openMpLeaveConfirm(): void {
+  if (!mpInWorld || mpLeavePrompt) return;
+  mpLeavePrompt = true;
+  menus.showLeaveConfirm();
+}
+
+function closeMpLeaveConfirm(): void {
+  if (!mpLeavePrompt) return;
+  mpLeavePrompt = false;
+  menus.hide();
+}
+
+/** Menus RESUME / leave-cancel: close the MP prompt or resume a solo pause. */
+function handleResumeRequest(): void {
+  if (mpLeavePrompt) {
+    closeMpLeaveConfirm();
+    return;
+  }
+  resumeGame();
+}
+
+/** Reused HUD payload router for the circuit HUD (MP race or solo TT). */
+function currentRaceHud(): RaceHudData | null {
+  if (!circuit.active) return null;
+  return mpInWorld ? mp.getHudData() : race.getHudData();
+}
+
+/** Feed the race client a fresh local sample and advance prediction/interp. */
+function updateMultiplayerClient(dt: number, playing: boolean): void {
+  if (!playing) {
+    mp.update(dt, null);
+    return;
+  }
+  const spec = car.getVehicleSpec();
+  const t = car.telemetry;
+  mpSample.x = t.position.x;
+  mpSample.z = t.position.z;
+  // Wire y is ground-contact elevation; car.pos is ride height above ground.
+  mpSample.y = t.position.y - (spec.rideHeight - MP_STATIC_SAG);
+  mpSample.yaw = Math.atan2(t.forward.x, t.forward.z);
+  mpSample.vx = t.velocity.x;
+  mpSample.vz = t.velocity.z;
+  mpSample.steerAngle = t.steerAngle ?? car.getSteerAngle();
+  mpSample.boosting = t.boosting;
+  mpSample.drifting = t.drifting;
+  mpSample.hp = t.hp ?? car.getHp();
+  mp.update(dt, mpSample);
+}
+
+/** Reconciliation snap: teleport the local car to the authoritative pose. */
+function snapMultiplayerLocal(x: number, z: number, yaw: number): void {
+  car.reset(new THREE.Vector3(x, 0, z), yaw);
+  chase.snap();
+}
+
 /** Start (or restart) the solo Horizon Ring Time Trial with a fresh car. */
 function startTimeTrial(): void {
+  stopMultiplayerForSinglePlayer();
   sprint.stop();
   exitEndless();
   if (circuit.active) {
@@ -521,6 +785,7 @@ function startTimeTrial(): void {
 }
 
 function startEndless(): void {
+  stopMultiplayerForSinglePlayer();
   sprint.stop();
   exitCircuit();
   car.setVehicle(garageVehicle, garagePaint);
@@ -536,6 +801,7 @@ function startEndless(): void {
 }
 
 function startNew(): void {
+  stopMultiplayerForSinglePlayer();
   sprint.stop();
   exitEndless();
   exitCircuit();
@@ -552,6 +818,7 @@ function startNew(): void {
 
 /** Start (or restart) the Horizon Sprint from its highway start line. */
 function startSprint(): void {
+  stopMultiplayerForSinglePlayer();
   exitEndless();
   exitCircuit();
   const pose = sprint.start();
@@ -571,6 +838,7 @@ function startSprint(): void {
 }
 
 function applySave(data: SaveData): void {
+  stopMultiplayerForSinglePlayer();
   exitCircuit();
   garageVehicle = clampVehicleId(data.vehicleId, DEFAULT_VEHICLE_ID);
   garagePaint = data.paint;
@@ -608,7 +876,8 @@ function continueGame(): void {
 }
 
 /** Which run context the player is currently in (survives Game Over). */
-function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' {
+function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' | 'race' {
+  if (mpInWorld) return 'race';
   if (sprint.isActive()) return 'sprint';
   if (circuit.active) return 'time-trial';
   if (endless.active) return 'endless';
@@ -632,6 +901,10 @@ function resumeGame(): void {
 
 /** Restart (or respawn) the active mode instead of dropping to free roam. */
 function restartGame(): void {
+  if (mpInWorld) {
+    hud.toast('NO RESTART IN MULTIPLAYER');
+    return;
+  }
   const runMode = activeRunMode();
   if (runMode === 'sprint') startSprint();
   else if (runMode === 'time-trial') startTimeTrial();
@@ -642,6 +915,11 @@ function restartGame(): void {
 /** Enter the single-player Game Over state. Never saves the wrecked car. */
 function triggerGameOver(cause: string): void {
   if (mode === 'gameover' || mode === 'title') return;
+  if (mpInWorld) {
+    // W21: respawn/results arrive in W22. Keep the multiplayer race running
+    // (no single-player Game Over overlay); Esc -> leave race is available.
+    return;
+  }
   const runMode = activeRunMode();
   mode = 'gameover';
   const spec = car.getVehicleSpec();
@@ -667,6 +945,12 @@ function triggerGameOver(cause: string): void {
  * passes false so a wrecked car is never written to storage.
  */
 function quitToTitle(saveProgress = true): void {
+  if (mpInWorld || mp.currentPhase !== 'idle' || mp.currentRoomCode !== null) {
+    mpLeavePrompt = false;
+    mpInWorld = false;
+    mp.setWorldActive(false);
+    mp.leave();
+  }
   if (saveProgress && (mode === 'playing' || mode === 'paused')) saveGame(true);
   sprint.stop();
   // The title camera orbits a static-world car, so step off the endless/circuit
@@ -731,6 +1015,7 @@ function saveGame(silent: boolean): boolean {
     hp: hpForSave,
     cameraMode: chase.getMode(),
     playerName,
+    ...(mp.currentRoomCode ? { lastRoom: mp.currentRoomCode } : {}),
     ...(progress ? { endless: progress } : {}),
   });
   if (!silent) hud.toast(ok ? 'SAVED' : 'SAVE FAILED');
@@ -738,6 +1023,12 @@ function saveGame(silent: boolean): boolean {
 }
 
 function togglePause(): void {
+  if (mpInWorld) {
+    // Multiplayer never pauses: Esc toggles the leave-race confirmation.
+    if (mpLeavePrompt) closeMpLeaveConfirm();
+    else openMpLeaveConfirm();
+    return;
+  }
   if (mode === 'playing') pauseGame();
   else if (mode === 'paused') resumeGame();
 }
@@ -745,6 +1036,10 @@ function togglePause(): void {
 input.onPause = togglePause;
 input.onReset = () => {
   if (mode !== 'playing') return;
+  if (mpInWorld) {
+    hud.toast('NO RESET IN MULTIPLAYER');
+    return;
+  }
   // R only repositions: it never repairs HP and never escapes a wreck.
   if (car.isWrecked()) {
     hud.toast('WRECKED');
@@ -779,10 +1074,10 @@ input.onCamera = () => {
   }
 };
 input.onSprint = () => {
-  if (mode === 'playing') startSprint();
+  if (mode === 'playing' && !mpInWorld && !mpLeavePrompt) startSprint();
 };
 input.onHorn = (held) => {
-  if (held && mode === 'playing' && !endless.active && !circuit.active) {
+  if (held && mode === 'playing' && !mpLeavePrompt && !endless.active && !circuit.active) {
     wildlife.startle(car.telemetry.position);
   }
 };
@@ -801,6 +1096,7 @@ chase.setCockpitActive(false);
 applyCameraSettings();
 chase.snap();
 menus.setGarage(garageVehicle, garagePaint);
+if (playerName) menus.setPlayerName(playerName);
 showroom.setSelection(garageVehicle, garagePaint);
 hud.setVisible(false);
 menus.showTitle(save.hasSave());
@@ -818,8 +1114,11 @@ setTimeout(() => showroom.prewarmAll(), 650);
  * player has already been pushed out for the frame).
  */
 function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): void {
+  const mpActive = mpInWorld && mp.isWorldPhase();
   if (circuit.active) {
-    if (playing) race.update(dt, car.telemetry.position, car.telemetry.forward);
+    if (playing && !mpInWorld) {
+      race.update(dt, car.telemetry.position, car.telemetry.forward);
+    }
   } else if (endless.active) {
     endless.update(
       dt,
@@ -842,9 +1141,18 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
   advanceQaMover(dt);
   // Grid countdown / finish hold the car still: controls are ignored by the
   // simulation itself so both live play and QA fixed-step obey the lock.
-  const locked = playing && circuit.active && race.controlsLocked();
-  car.update(dt, locked ? neutralControls : controls);
+  // Multiplayer uses the synchronized start clock instead of RaceSession.
+  const locked =
+    playing &&
+    circuit.active &&
+    (mpInWorld ? mp.controlsLocked() : race.controlsLocked());
+  const applied = locked ? neutralControls : controls;
+  car.update(dt, applied);
   chase.update(dt);
+  if (mpActive) {
+    mpSample.controls = applied;
+    updateMultiplayerClient(dt, playing);
+  }
 }
 
 engine.onFrame((dt) => {
@@ -863,8 +1171,8 @@ engine.onFrame((dt) => {
     cockpitView,
   );
 
-  touch.setActive(mode === 'playing');
-  audio.setHorn(mode === 'playing' && input.controls.horn);
+  touch.setActive(mode === 'playing' && !mpLeavePrompt);
+  audio.setHorn(mode === 'playing' && !mpLeavePrompt && input.controls.horn);
 
   if (mode === 'playing' || mode === 'gameover') {
     /* World and fleet move first, then the player resolves against the
@@ -874,7 +1182,9 @@ engine.onFrame((dt) => {
        controls are locked, the world keeps running and the car keeps
        burning/smoking while the overlay is up. */
     const playing = mode === 'playing';
-    const controls = playing ? input.controls : neutralControls;
+    // Leave-race confirmation keeps the race clock/world running but hands
+    // the car neutral controls (Esc is a menu action, never a pause).
+    const controls = playing && !mpLeavePrompt ? input.controls : neutralControls;
     stepWorldAndCar(dt, controls, playing);
     // Circuit time of day is fixed for the race; sky still follows the car.
     sky.update(circuit.active ? 0 : dt, car.telemetry.position);
@@ -900,11 +1210,11 @@ engine.onFrame((dt) => {
       driftScore: stats.driftScore,
       cameraMode: chase.getMode(),
       wrecked: car.isWrecked(),
-      race: circuit.active ? race.getHudData() : null,
+      race: currentRaceHud(),
     };
     hud.update(data);
 
-    if (mode === 'playing') {
+    if (mode === 'playing' && !mpInWorld) {
       autosaveTimer -= dt;
       if (autosaveTimer <= 0) {
         autosaveTimer = 20;
@@ -932,7 +1242,7 @@ engine.onFrame((dt) => {
         timeOfDay: sky.timeOfDay,
         distanceKm: stats.distanceKm,
         driftScore: stats.driftScore,
-        race: circuit.active ? race.getHudData() : null,
+        race: currentRaceHud(),
       });
     }
   }
@@ -1017,6 +1327,13 @@ declare global {
       timeTrialStart(): RaceState;
       raceRestart(): RaceState;
       raceState(): RaceState;
+      multiplayer(): ReturnType<RaceClient['getState']>;
+      multiplayerHud(): RaceHudData | null;
+      multiplayerSnapError(dx: number, dz: number): void;
+      multiplayerLeave(): boolean;
+      multiplayerStart(laps: number): boolean;
+      multiplayerSendLobby(ready: boolean, vehicleId: string, paint: number): boolean;
+      multiplayerRematch(): boolean;
       circuitState(): CircuitState;
       circuitPose(s: number, lateral?: number): { x: number; y: number; z: number; yaw: number; s: number };
       circuitProject(x: number, z: number): { s: number; lateral: number; distance: number };
@@ -1409,7 +1726,7 @@ window.__HD__ = {
       paused: mode === 'paused',
       wrecked: car.isWrecked(),
       gameOver: mode === 'gameover',
-      raceActive: circuit.active && race.isActive(),
+      raceActive: circuit.active && (mpInWorld ? mp.isWorldPhase() : race.isActive()),
     };
     return {
     mode,
@@ -1431,7 +1748,10 @@ window.__HD__ = {
     sessionTime: +sessionTime.toFixed(2),
     sessionFlags,
     controlsLocked:
-      mode !== 'playing' || car.isWrecked() || (circuit.active && race.controlsLocked()),
+      mode !== 'playing' ||
+      car.isWrecked() ||
+      (circuit.active &&
+        (mpInWorld ? mp.controlsLocked() : race.controlsLocked())),
     effects: car.getEffectCounts(),
     cameraMode: chase.getMode(),
     camera: chase.getState(),
@@ -1463,6 +1783,16 @@ window.__HD__ = {
     endless: endless.getState(),
     circuit: circuit.getState(),
     race: race.getState(),
+    multiplayer: {
+      phase: mp.currentPhase,
+      roomCode: mp.currentRoomCode,
+      connected: mp.isConnected,
+      inWorld: mpInWorld,
+      leavePrompt: mpLeavePrompt,
+      playerName: mp.selfDisplayName,
+      vehicleId: mp.selfVehicleId,
+      paint: mp.selfPaintColor,
+    },
     garagePreview: showroom.getState(),
     wind: wind.getState(),
     fov: +camera.fov.toFixed(1),
@@ -1587,6 +1917,18 @@ window.__HD__ = {
     return race.getState();
   },
   raceState: () => race.getState(),
+  multiplayer: () => mp.getState(),
+  multiplayerHud: () => mp.getHudData(),
+  multiplayerSnapError: (dx, dz) => {
+    mp.debugInjectEchoError(dx, dz);
+  },
+  multiplayerLeave: () => {
+    leaveMultiplayer();
+    return true;
+  },
+  multiplayerStart: (laps) => mp.sendStart(laps),
+  multiplayerSendLobby: (ready, vehicleId, paint) => mp.sendLobby(ready, vehicleId, paint),
+  multiplayerRematch: () => mp.sendReturnLobby(),
   circuitState: () => circuit.getState(),
   circuitPose: (s, lateral = 0) => {
     const p = circuit.poseAt(s, lateral);
@@ -1622,7 +1964,7 @@ window.__HD__ = {
       driftScore: stats.driftScore,
       cameraMode: chase.getMode(),
       wrecked: car.isWrecked(),
-      race: circuit.active ? race.getHudData() : null,
+      race: currentRaceHud(),
     });
     return true;
   },
