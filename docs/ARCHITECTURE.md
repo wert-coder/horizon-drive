@@ -926,3 +926,93 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   Worker `/ws` + `/api/health` + Durable Object room bindings in the repo
   config, but production remains v0.7.0 until the v0.8.0 release. The game
   bundle is unchanged by W20; only same-origin multiplayer routes exist.
+
+## Future milestones (approved direction, planning only — no code yet)
+
+- **Surroundings Overhaul** (`docs/plans/surroundings-overhaul.md`, PLAN M6;
+  approved 2026-12-27): adds pure `src/shared/environments.ts` (environment
+  ids, deterministic route/region samplers, weights) and
+  `src/world/environment-runtime.ts` (palette/fog/light blending), extends
+  `src/world/{terrain,props,roads,sky}.ts`, `src/game/{endless,sprint,circuit}.ts`,
+  `src/world/traffic.ts` + `lane-ai.ts` (environment-specific traffic mixes;
+  counts/lanes/speeds unchanged), `src/ui/hud.ts` (minimap region tint) and
+  `src/main.ts` hooks; roads, barriers, race rules, physics and `src/net/*`
+  stay untouched. New `qa:surroundings` suite.
+- **HUD and UI/UX Overhaul** (`docs/plans/hud-ui-overhaul.md`, PLAN M7;
+  \"Pit Board\" direction + rendered mockups in `docs/plans/mockups/`,
+  awaiting mockup sign-off): one \"Pit Board\" token layer (paper/board/
+  signal/type/space; no `backdrop-filter`) and shared UI primitives
+  replacing the `--hd-*`/`--ht-*`/`--sp-*` split, mode-aware HUD components
+  (opaque timing boards: SpeedTower + HealthRule + RoadbookMap), unified
+  minimap/notification system, settings schema additions (HUD scale, high
+  contrast, reduced motion, FPS toggle) with additive save migration, and
+  accessibility layers (live regions, focus/gamepad menu navigation). No
+  new dependencies.
+- **Road Character and Air-Time** (`docs/plans/airtime-roads.md`, PLAN M8;
+  planned 2026-12-27): pure `src/shared/road-character.ts` (feature kinds,
+  quintic envelopes, authoring caps, zone rules, deterministic hash/deck
+  helpers, pure evaluator) + catalog/deck data; `src/world/roads.ts` applies
+  feature lift after grade limiting (junction heights pinned) to sample
+  heights/ribbons/shoulders/rails/trims/colliders + embankment skirts and
+  merged non-solid chevron decals/jump signs; `src/game/endless.ts` adds a
+  pure `featureLift(s)` beside `bridgeLift(s)` in every ribbon/shoulder/
+  rail/outer-tile/collider/traffic lookup with a seeded slot deck; Sprint
+  inherits highway features (versioned record key `highway-sprint-v2`);
+  `src/vehicle/car.ts` vertical state machine (`grounded → launchPending →
+  airborne → landing → grounded` hysteresis, single landing event, landing
+  scrub ≤ 3.5%, capped/floored chip damage only > 14.5 m/s vertical, boost
+  drain gated on grounded, body jolt/heave) + additive `telemetry` air
+  fields; `src/camera/chase.ts` landing kick via existing `shake()` and
+  optional reduced-motion-aware air FOV; HUD air-time toast only (no
+  permanent panel). Ring TT/MP, `worker/*`, `src/net/*`, race rules stay
+  untouched (Ring flat). New `qa:airtime` suite.
+- **Mobile Touch Controls and Maps** (`docs/plans/mobile-controls-and-maps.md`,
+  PLAN M9; planned 2026-12-27, lands inside UIX phases): `src/ui/touch.ts`
+  keeps its DOM hooks (`data-touch`, `data-tap`, `.hd-touch-*`) and gains
+  `data-hand`, slide-steer on the steering cluster, release-all on
+  blur/visibility/orientationchange, `touchControls` override and layout
+  debug; `src/ui/ui.css` moves to tokenised zone grid (`--hd-safe-*`,
+  `--touch-*`) with flat Pit Board touch surfaces (no `backdrop-filter`),
+  orientation/hand rules and a map tile + sheet; `src/ui/hud.ts` adds a
+  shared compact-map painter (cached rasters, offscreen sprites, DPR cap 2,
+  80 ms throttle, movement threshold, zero draws hidden) and the Map Sheet
+  (pan/pinch/+/−/recenter/close; single-player pauses, MP race tile
+  disabled); `src/save/save.ts` adds additive settings `touchHand` and
+  `touchControls`; `index.html` drops the viewport zoom block;
+  `__HD__.touchLayout()` + snapshot fields. No changes in
+  `src/vehicle/*`, `src/camera/*`, `src/world/*`, `src/net/*`, `worker/*`.
+  New `qa:ui` layout-matrix suite + updated `qa:mobile`.
+- **Performance Optimization** (`docs/plans/performance-optimization.md`,
+  PLAN M10; planned 2026-12-27): measurement-first `scripts/qa-perf.mjs` +
+  `scripts/perf-budgets.mjs` (`npm run qa:perf`) and `__HD__.perfDebug()`;
+  `src/core/engine.ts` gains `high`/`standard`/`mobile` render tiers with
+  Auto detection (preserving `low`/`high` API + snapshot), half-res bloom /
+  skipped zero-strength speed pass, per-tier shadow size/cadence/casters,
+  DPR caps and adaptive resolution with recovery; scene batching/LOD/
+  instancing for traffic and static props; material/program consolidation;
+  FX pools and allocation-free hot paths; tiered Endless chunk slices and
+  deferred boot; HUD DOM/canvas write gating and removal of every
+  `backdrop-filter`/blur; CSS/GLB/bundle diet. Gameplay, physics, rules and
+  high-tier look unchanged. `qa:perf` becomes a required gate in every
+  later milestone phase.
+- **Rendering & Visuals Overhaul** (`docs/plans/rendering-visuals-overhaul.md`,
+  PLAN M11; planned 2026-12-27): visual-only upgrade layered on the approved
+  speed FX fix (depth-aware background motion blur + reworked wind streaks)
+  and M10 tiers/budgets. New `src/render/` modules: `instancing.ts`
+  (deterministic descriptor/layer registry, instanceMatrix/instanceColor
+  variation, chunk-swap rebuilds, tier density/LOD, near-solid parity),
+  `procedural-textures.ts` + `material-library.ts` (seeded tileable albedo/
+  normal/packed-ORM sets, shared cached materials with M6 palette tint,
+  tier sizes/anisotropy, disposal), `emissive.ts` (registry/clamps +
+  day/dusk/night + environment schedule on the existing half-res
+  `UnrealBloomPass`, Sprint beacon night tune), `volumetric.ts` (high-tier
+  half-res ≤ 12-tap sun/fog screen-space scatter + bounded additive
+  headlight/lamp beam pool, zero-fade, reduces-motion aware),
+  `color-grade.ts` + `presets.ts` (bounded environment/time-of-day LUT
+  presets baked once, shader weight blend, one `OutputGradePass` merging
+  ACES + sRGB + LUT in place of `OutputPass`). No new npm deps or network
+  assets; `standard`/`mobile` stay direct-render with bloom/volumetric/
+  grade off; at most +1 high-tier pass inside M10 §2.2 budgets; world
+  geometry/colliders/physics/rules untouched (consumes M6 environments and
+  PF-01/PF-02 outputs). New `qa:render` + `scripts/render-budgets.mjs` +
+  additive `__HD__.renderDebug()`; tasks `RV-00…RV-06`.

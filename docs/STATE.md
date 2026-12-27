@@ -40,7 +40,12 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22, speed FX and fleet realism merged to `main`, not deployed).
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22, speed FX and fleet
+realism merged to `main`, not deployed; Surroundings Overhaul plan approved;
+HUD/UI/UX direction revised to "Pit Board" with rendered mockups pending
+sign-off; four follow-up plans added — M8 Road Character & Air-Time, M9
+Mobile Touch Controls & Maps, M10 Performance Optimization, M11 Rendering &
+Visuals Overhaul — planning only, docs only).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -768,6 +773,97 @@ integration, QA and commits.
    endless fleet and bridges exist.
 6. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    ghost replay.
+7. **Future milestone plans** (docs only, no code yet; branch
+   `docs/surroundings-overhaul`):
+   - `docs/plans/surroundings-overhaul.md` (PLAN M6) — **approved
+     2026-12-27**: one shared deterministic environment system across every
+     mode (current look, suburbs, city, forest, mountains, coast, desert,
+     farmland) + environment-specific traffic mixes, solid scenery with
+     colliders; Phase 1 = Endless `temperate` 0–800 m → 280 m blend →
+     `city`; phases `SO-01…SO-06` in `docs/TASKS.md`. Phase 1 may start on
+     a feature branch.
+   - `docs/plans/hud-ui-overhaul.md` (PLAN M7) — audit complete; decisions
+     recorded 2026-12-27 and **direction changed to \"Pit Board\"** (flat
+     ink-on-paper menus + opaque dark timing-board HUD, vermilion signal
+     colour, no glass/glow); rendered mockups in `docs/plans/mockups/`
+     (16 PNGs + HTML source) awaiting mockup sign-off before Phase 1.
+     Pause has no mode switching (modes only on Title); HUD scale S/M/L,
+     High contrast, Reduced motion, FPS toggle approved. Phases `UIX-01…07`
+     in `docs/TASKS.md` (land W22 first).
+   - `docs/plans/airtime-roads.md` (PLAN M8) — **planned 2026-12-27**:
+     vertically interesting roads with real geometry-driven air time.
+     Free Roam 4 jump-grade features (highway ×2 incl. Sprint, connector-
+     origin, mountain) + ~9 character features (dips/whoops/rollers);
+     Endless seeded deterministic feature deck (one jump-grade feature per
+     1,600 m bridge cycle from 1,520 m, first 900 m gentle, typical spacing
+     480–800 m); Sprint inherits highway features with ≥ 45 m gate/landing
+     clearance and best-time key `highway-sprint-v2`; **Ring TT + MP stay
+     flat** (no worker/net/rules changes). Vertical only — horizontal
+     splines, widths, paint, junctions/landmarks unchanged; M6's road freeze
+     remains for M6. RC-01 car vertical state machine (no chatter, single
+     landing event, landing scrub ≤ 3.5%, chip damage only > 14.5 m/s
+     vertical capped/floored, boost gated in air, body jolt), RC-02 Free
+     Roam features + embankments + chevrons/signs, RC-03 Endless deck,
+     RC-04 Sprint/feedback, RC-05 sweep. New `qa:airtime`; tasks `RC-00…05`.
+     Planning only.
+   - `docs/plans/mobile-controls-and-maps.md` (PLAN M9) — **planned
+     2026-12-27**: proper mobile touch-control placement (tokenised zone
+     grid, default right-handed steering bottom-left / pedals+aux
+     bottom-right / camera+pause top-right / clock top-left / compact map
+     top-left under clock / tower top-right; left-handed mirror setting;
+     size floors aux ≥ 52×48, GAS ≥ 64, BRAKE ≥ 50, camera/pause ≥ 48, map
+     ≥ 88; ≥ 8 px gaps; `--hd-safe-*` tokens; slide-steer, release-all on
+     blur/cancel/orientationchange, `visualViewport` handling; flat Pit
+     Board touch styling, no blur/glass) + maps on mobile (always-visible
+     compact map tile in every driving mode replacing hide-on-touch, tap
+     opens full Map Sheet with pan/pinch/+/−/recenter/close; single-player
+     pauses, MP race tile disabled; pinch zoom re-enabled in menus/sheet,
+     never on driving controls). Settings `Touch layout`, `Touch controls`;
+     hooks `data-touch-hand`, `__HD__.touchLayout()`, snapshot
+     `touchHand`/`touchMapVisible`/`mapExpanded`. Lands inside UIX phases
+     (`MB-01…05` ≈ UIX-01/02/03/05/06/07); new `qa:ui`; tasks `MB-00…05`.
+     Planning only.
+   - `docs/plans/performance-optimization.md` (PLAN M10) — **planned
+     2026-12-27**: measure first with new `qa:perf` + `scripts/perf-budgets.mjs`
+     (desktop 1440×900/1920×1080 high+low; phone 390×844 DPR 2 4× CPU
+     throttle auto), then `high`/`standard`/`mobile` tiers with Auto
+     detection, composer/bloom/speed-pass/shadow/DPR changes, adaptive
+     resolution with recovery, traffic/static prop batching + LOD, material/
+     program consolidation, FX pools + allocation-free hot paths, tiered
+     streaming slices, deferred boot, zero `backdrop-filter`, DOM/canvas
+     write gating, CSS and GLB diet. Budget ceilings: ≤ 400 calls / ≤ 2.2M
+     tris / p95 ≤ 20 ms desktop high (hard 450 / 2.5M); ≤ 180 calls /
+     ≤ 1.2M tris / ≥ 45 fps throttled / bloom off phone; JS gzip ≤ 330 KB,
+     CSS gzip ≤ 16 KB, GLBs ≤ 5.6 MB. Gameplay/handling/rules unchanged.
+     Phases `PF-00…06`; `qa:perf` becomes a required gate for every later
+     milestone. Planning only.
+   - `docs/plans/rendering-visuals-overhaul.md` (PLAN M11) — **planned
+     2026-12-27**: visual-only rendering upgrade built on the approved
+     speed FX fix (depth-aware background motion blur + reworked wind
+     streaks) and M10 tiers/budgets. `src/render/*` modules: procedural
+     instancing (deterministic descriptors/layers, instanceMatrix/
+     instanceColor variation, chunk rebuilds, tier density/LOD, near-solid
+     parity), procedural PBR textures (seeded tileable albedo + normal +
+     packed ORM sets, shared material library with M6 palette tint and
+     disposal, tier caps), emissive bloom (registry/clamps + day/dusk/night
+     + environment schedule reusing half-res bloom, Sprint beacon night
+     tune), volumetric light (high-tier half-res ≤ 12-tap sun/fog scatter
+     + bounded additive headlight/lamp beam pool, zero-fade), colour
+     grading (bounded environment/time-of-day LUT presets, cached textures,
+     merged `OutputGradePass` replacing `OutputPass`, neutral parity).
+     No new npm deps/network assets; `standard`/`mobile` stay direct-render
+     (bloom/volumetric/grade off); max +1 high-tier pass inside M10 §2.2
+     budgets; world layout/colliders/physics/rules untouched (M6/M8 own
+     world geometry; M11 consumes environment ids/weights/descriptors).
+     New `qa:render` + `scripts/render-budgets.mjs` + additive
+     `__HD__.renderDebug()`; phases `RV-00…06` in `docs/TASKS.md`; qa:perf +
+     qa:render gate every phase. Planning only.
+   - Recommended order after v0.8.0: **speed FX fix → PF-00 baseline → M8
+     core (RC-01…RC-03) → M6 Phase 1 → PF-01 tiers → RV-00 baseline →
+     PF-02 batching → RV-01…RV-06** (remaining M6 phases with M7/M9/PF
+     workstreams interleaved; SO-01 starts after M8 core so the unchanged-
+     road baseline is final; M9 MB-01/02 land with UIX-01/02; PF-03 aligns
+     with UIX-01/02).
 
 ## Known issues
 

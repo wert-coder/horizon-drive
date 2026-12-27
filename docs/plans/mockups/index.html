@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horizon Drive — Pit Board UI mockups</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 1. Title desktop -->
+<section class="art" id="art-title-desktop">
+  <div class="scene dusk">
+    <div class="sun" style="right:26%; top:22%; width:150px; height:150px; background:rgba(255,205,140,.9); box-shadow:0 0 110px rgba(255,170,90,.75);"></div>
+    <div class="hills"></div>
+    <div class="road-center"></div>
+  </div>
+  <div class="paper title-panel">
+    <div class="kicker">OPEN-WORLD DRIVING</div>
+    <h1 class="logo">HORIZON<br>DRIVE<span class="blk"></span></h1>
+    <hr class="rule-ink">
+    <button class="btn primary tall wide"><span>▶ CONTINUE</span><span class="sub">12:34 · FREE ROAM</span></button>
+    <button class="row quiet"><span class="name">NEW DRIVE</span><span class="meta">START FRESH</span><span class="arrow">→</span></button>
+    <div class="section-label">PLAY</div>
+    <button class="row"><span class="name">ENDLESS HIGHWAY</span><span class="meta">∞ ENDLESS</span><span class="arrow">→</span></button>
+    <button class="row"><span class="name">HORIZON SPRINT</span><span class="meta">10 GATES</span><span class="arrow">→</span></button>
+    <button class="row"><span class="name">TIME TRIAL</span><span class="meta">3 LAPS</span><span class="arrow">→</span></button>
+    <button class="row"><span class="name">MULTIPLAYER RACE</span><span class="meta">UP TO 8</span><span class="arrow">→</span></button>
+    <div class="section-label">SYSTEM</div>
+    <div class="rule" style="margin-bottom:4px"></div>
+    <button class="row"><span class="name">GARAGE</span><span class="meta">4 CARS · PAINT</span><span class="arrow">→</span></button>
+    <button class="row"><span class="name">SETTINGS</span><span class="meta">DISPLAY · AUDIO · A11Y</span><span class="arrow">→</span></button>
+    <div class="title-foot"><span>v0.7 · AUTOSAVE</span><span>↑↓ SELECT · ENTER CONFIRM</span></div>
+  </div>
+</section>
+
+<!-- 2. Title mobile -->
+<section class="art phone-portrait" id="art-title-mobile">
+  <div class="scene dusk">
+    <div class="sun" style="right:18%; top:20%; width:90px; height:90px; background:rgba(255,205,140,.9); box-shadow:0 0 70px rgba(255,170,90,.75);"></div>
+    <div class="hills"></div>
+    <div class="road-center"></div>
+  </div>
+  <div class="sheet-bottom m-title">
+    <div class="m-title-head">
+      <div>
+        <div class="kicker">OPEN-WORLD DRIVING</div>
+        <h1 class="logo">HORIZON DRIVE<span class="blk" style="width:16px;height:22px;"></span></h1>
+      </div>
+    </div>
+    <button class="btn primary tall wide"><span>▶ CONTINUE</span><span class="sub" style="font-size:10px">12:34</span></button>
+    <button class="row quiet" style="height:34px"><span class="name">NEW DRIVE</span><span class="meta" style="font-size:9.5px">START FRESH</span><span class="arrow">→</span></button>
+    <div class="tiles">
+      <div class="tile"><span class="tname">ENDLESS<br>HIGHWAY</span><span class="tmeta">∞ ENDLESS</span></div>
+      <div class="tile"><span class="tname">HORIZON<br>SPRINT</span><span class="tmeta">10 GATES</span></div>
+      <div class="tile"><span class="tname">TIME<br>TRIAL</span><span class="tmeta">3 LAPS</span></div>
+      <div class="tile"><span class="tname">MULTIPLAYER<br>RACE</span><span class="tmeta">UP TO 8</span></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn" style="flex:1;justify-content:center;height:44px"><span>GARAGE</span></button>
+      <button class="btn" style="flex:1;justify-content:center;height:44px"><span>SETTINGS</span></button>
+    </div>
+  </div>
+</section>
+
+<!-- 3. Settings desktop -->
+<section class="art" id="art-settings-desktop">
+  <div class="scene day"><div class="dim"></div></div>
+  <div class="paper settings-sheet">
+    <div class="sheet-head">
+      <div class="back">←</div>
+      <h2>SETTINGS</h2>
+      <span class="saved-chip">SAVED</span>
+    </div>
+    <div class="settings-body">
+      <div class="rail">
+        <div class="rail-item active"><span>Display</span><span class="n">01</span></div>
+        <div class="rail-item"><span>Audio</span><span class="n">02</span></div>
+        <div class="rail-item"><span>Camera</span><span class="n">03</span></div>
+        <div class="rail-item"><span>Accessibility</span><span class="n">04</span></div>
+        <div class="rail-item"><span>World</span><span class="n">05</span></div>
+      </div>
+      <div class="settings-main">
+        <div class="set-row">
+          <div class="info"><div class="set-name">Graphics quality</div><div class="set-desc">High uses full resolution, bloom and long draw distance. Low is tuned for phones.</div></div>
+          <div class="seg"><span>LOW</span><span class="on">HIGH ✓</span></div>
+        </div>
+        <div class="set-row">
+          <div class="info"><div class="set-name">Field of view</div><div class="set-desc">Wider view shows more of the road and scenery around the car.</div></div>
+          <div class="slider-ctl"><div class="step">−</div><div class="track"><div class="thumb"></div></div><div class="step">+</div><div class="val">62°</div></div>
+        </div>
+        <div class="set-row">
+          <div class="info"><div class="set-name">Camera view</div><div class="set-desc">Default camera when starting a drive. Cycle in-game with C.</div></div>
+          <div class="seg"><span class="on">CHASE ✓</span><span>FAR</span><span>HOOD</span><span>DRIVER</span></div>
+        </div>
+        <div class="set-row">
+          <div class="info"><div class="set-name">FPS counter</div><div class="set-desc">Off by default. Shows frame rate in the corner while driving.</div></div>
+          <div class="switch-row"><span class="state">OFF</span><div class="switch"></div></div>
+        </div>
+        <div class="set-row" style="border-bottom:0">
+          <div class="info"><div class="set-name">HUD scale</div><div class="set-desc">Scales the timing board, map and touch controls on larger or smaller screens.</div></div>
+          <div class="seg"><span>S</span><span class="on">M ✓</span><span>L</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="sheet-foot"><span>Changes apply immediately</span><span class="reset">Reset section</span></div>
+  </div>
+</section>
+
+<!-- 4. Settings mobile -->
+<section class="art phone-portrait" id="art-settings-mobile">
+  <div class="m-sheet">
+    <div class="sheet-head">
+      <div class="back">←</div>
+      <h2>SETTINGS</h2>
+      <span class="saved-chip" style="font-size:8.5px;padding:5px 6px">SAVED</span>
+    </div>
+    <div class="m-tabs"><span class="on">DISPLAY</span><span>AUDIO</span><span>CAMERA</span><span>ACCESS.</span><span>WORLD</span></div>
+    <div class="m-settings-main">
+      <div class="set-row">
+        <div class="set-name">Graphics quality</div>
+        <div class="set-desc">High uses full resolution and bloom. Low is tuned for phones.</div>
+        <div class="ctl seg"><span>LOW</span><span class="on">HIGH ✓</span></div>
+      </div>
+      <div class="set-row">
+        <div class="set-name">Field of view</div>
+        <div class="set-desc">Wider view shows more of the road around the car.</div>
+        <div class="ctl slider-ctl"><div class="step">−</div><div class="track"><div class="thumb"></div></div><div class="step">+</div><div class="val">62°</div></div>
+      </div>
+      <div class="set-row">
+        <div class="set-name">Camera view</div>
+        <div class="set-desc">Default camera when starting a drive.</div>
+        <div class="ctl seg"><span class="on">CHASE ✓</span><span>FAR</span><span>HOOD</span><span>DRIVER</span></div>
+      </div>
+      <div class="set-row">
+        <div class="set-name">HUD scale</div>
+        <div class="set-desc">Larger scales the timing board and map.</div>
+        <div class="ctl seg"><span>S</span><span class="on">M ✓</span><span>L</span></div>
+      </div>
+      <div class="set-row" style="border-bottom:0">
+        <div class="set-name">FPS counter</div>
+        <div class="set-desc">Off by default.</div>
+        <div class="ctl switch-row"><div class="switch"></div><span class="state">OFF</span></div>
+      </div>
+    </div>
+    <div class="sheet-foot"><span>Changes apply immediately</span><span class="reset">Reset section</span></div>
+  </div>
+</section>
+
+<!-- 5. Garage desktop -->
+<section class="art" id="art-garage-desktop">
+  <div class="scene dusk">
+    <div class="dim-soft"></div>
+    <div class="city">
+      <span style="left:4%;width:7%;height:56%"></span><span style="left:12%;width:5%;height:88%"></span>
+      <span style="left:18%;width:9%;height:44%"></span><span style="left:72%;width:8%;height:72%"></span>
+      <span style="left:81%;width:6%;height:50%"></span>
+    </div>
+    <div class="hills" style="bottom:44%"></div>
+    <div style="position:absolute;left:50%;bottom:0;width:100%;height:44%;background:#2b2724;left:0;transform:none"></div>
+    <div style="position:absolute;left:4%;bottom:150px;width:620px;height:170px;border-radius:50%;background:radial-gradient(closest-side, rgba(255,180,110,.28), transparent);"></div>
+    <svg class="car-svg" viewBox="0 0 640 220" style="top:auto;bottom:195px;left:7%;width:47%">
+      <ellipse cx="320" cy="200" rx="285" ry="14" fill="rgba(0,0,0,.35)"/>
+      <path d="M36 160 C44 128 94 119 152 114 L220 68 C242 54 272 47 322 47 L398 47 C450 47 496 68 534 102 L592 117 C608 123 614 140 612 160 L590 172 L522 172 C518 142 497 122 468 122 C438 122 418 142 414 172 L238 172 C234 142 213 122 184 122 C154 122 134 142 130 172 L52 172 C42 170 34 166 36 160 Z" fill="#232a33"/>
+      <path d="M236 112 L272 66 C288 56 310 54 340 54 L392 54 C428 54 462 66 492 96 L510 112 Z" fill="#0c1118"/>
+      <path d="M250 108 L280 70 C292 62 306 60 330 60 L370 60 L370 108 Z" fill="#36485c" opacity=".8"/>
+      <path d="M380 60 L392 60 C424 60 452 70 478 94 L492 108 L380 108 Z" fill="#2c3d50" opacity=".8"/>
+      <path d="M330 112 L330 60" stroke="#232a33" stroke-width="7"/>
+      <path d="M46 148 C110 132 180 128 236 126 L520 122 C566 122 596 134 606 150" stroke="#ffb38a" stroke-width="3" fill="none" opacity=".7"/>
+      <circle cx="184" cy="174" r="38" fill="#0b0c0e"/><circle cx="184" cy="174" r="21" fill="#8a919b"/><circle cx="184" cy="174" r="9" fill="#20242b"/><circle cx="184" cy="174" r="28" fill="none" stroke="#3a4049" stroke-width="2"/>
+      <circle cx="468" cy="174" r="38" fill="#0b0c0e"/><circle cx="468" cy="174" r="21" fill="#8a919b"/><circle cx="468" cy="174" r="9" fill="#20242b"/><circle cx="468" cy="174" r="28" fill="none" stroke="#3a4049" stroke-width="2"/>
+      <rect x="586" y="132" width="26" height="9" rx="3" fill="#ff5a3c"/>
+      <rect x="40" y="130" width="22" height="8" rx="3" fill="#f5f0dc"/>
+    </svg>
+    <div class="paper" style="position:absolute;left:7%;top:26px;padding:8px 12px;font:700 10.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;background:var(--paper-hi)">LIVE 3D PREVIEW</div>
+  </div>
+  <div class="paper garage-panel">
+    <div class="g-head"><h2>GARAGE</h2><span class="cur">CURRENT · HORIZON GT</span></div>
+    <div class="g-roster">
+      <div class="g-car"><span class="swatch-mini" style="background:#c4121f"></span><span class="g-name">Pulse</span><span class="g-class">Hatchback</span><span class="g-speed">145 KM/H</span></div>
+      <div class="g-car selected"><span class="swatch-mini" style="background:#d92d17"></span><span class="g-name">Horizon GT</span><span class="g-class">Sports coupe</span><span class="g-speed">175 KM/H</span><span class="equipped-tag">EQUIPPED</span></div>
+      <div class="g-car"><span class="swatch-mini" style="background:#1b3a63"></span><span class="g-name">Ridgeback GT</span><span class="g-class">Muscle coupe</span><span class="g-speed">205 KM/H</span></div>
+      <div class="g-car"><span class="swatch-mini" style="background:#2e4a3a"></span><span class="g-name">Trailhawk 4x4</span><span class="g-class">Pickup / SUV</span><span class="g-speed">125 KM/H</span></div>
+    </div>
+    <div class="g-stats">
+      <div class="g-stat"><div class="sl">TOP SPEED</div><div class="sv">175 <small>KM/H</small></div><div class="bar"><i style="width:82%"></i></div></div>
+      <div class="g-stat"><div class="sl">BOOST</div><div class="sv">215 <small>KM/H</small></div><div class="bar"><i style="width:90%"></i></div></div>
+      <div class="g-stat"><div class="sl">MASS</div><div class="sv">1,420 <small>KG</small></div><div class="bar"><i style="width:62%"></i></div></div>
+      <div class="g-stat"><div class="sl">DURABILITY</div><div class="sv">100 <small>HP</small></div><div class="bar"><i style="width:72%"></i></div></div>
+    </div>
+    <div style="margin-top:12px"><div class="label" style="color:var(--ink-2)">PAINT · CRIMSON</div></div>
+    <div class="paint-grid">
+      <div class="paint on"><div class="dot" style="background:#c4121f"></div><span class="pn">Crimson</span></div>
+      <div class="paint"><div class="dot" style="background:#0f2a4a"></div><span class="pn">Navy</span></div>
+      <div class="paint"><div class="dot" style="background:#d9dde2"></div><span class="pn">Chalk</span></div>
+      <div class="paint"><div class="dot" style="background:#15181c"></div><span class="pn">Graphite</span></div>
+      <div class="paint"><div class="dot" style="background:#8d9aa5"></div><span class="pn">Silver</span></div>
+      <div class="paint"><div class="dot" style="background:#d8a018"></div><span class="pn">Amber</span></div>
+      <div class="paint"><div class="dot" style="background:#14493c"></div><span class="pn">Forest</span></div>
+      <div class="paint"><div class="dot" style="background:#4b2a7a"></div><span class="pn">Violet</span></div>
+    </div>
+    <div class="g-foot">
+      <span class="hint">Live preview · changes save automatically</span>
+      <button class="btn" style="height:44px;justify-content:center;flex:1">EQUIPPED ✓</button>
+    </div>
+  </div>
+</section>
+
+<!-- 6. HUD desktop day -->
+<section class="art" id="art-hud-desktop-day">
+  <div class="scene day">
+    <div class="sun"></div>
+    <div class="hills"></div>
+    <div class="city">
+      <span style="left:2%;width:6%;height:54%"></span><span style="left:9%;width:4%;height:88%"></span>
+      <span style="left:14%;width:8%;height:42%"></span><span style="left:60%;width:5%;height:70%"></span>
+      <span style="left:67%;width:7%;height:48%"></span><span style="left:76%;width:4%;height:92%"></span>
+      <span style="left:81%;width:8%;height:60%"></span>
+    </div>
+    <div class="road-center"></div>
+  </div>
+  <div class="board hud-chip"><span class="dot"></span><span>10:31</span><span class="sep">·</span><span class="dim">DAY</span><span class="sep">·</span><span class="dim">CITY</span></div>
+
+  <div class="board mapboard">
+    <div class="map-title"><b>ROADBOOK</b><span>N ↑</span></div>
+    <div class="map-sq">
+      <svg viewBox="0 0 180 180">
+        <rect x="0" y="0" width="180" height="180" fill="#0d1118"/>
+        <path d="M10 140 C40 120 44 84 70 70 C98 55 122 62 150 38" fill="none" stroke="#ff5a3c" stroke-width="5" stroke-linecap="square"/>
+        <path d="M18 46 L62 70 L104 62 L158 92 L142 142 L84 152 L38 124 Z" fill="none" stroke="#f5f7fa" stroke-width="2.4"/>
+        <path d="M62 70 L70 130 L38 124 M104 62 L118 26 L158 34 M118 26 L158 92 M84 152 L70 130" fill="none" stroke="#f5f7fa" stroke-width="2"/>
+        <circle cx="150" cy="38" r="5" fill="#ff5a3c"/>
+        <path d="M96 132 l8 15 l3 -9 l9 -3 z" fill="#f5f7fa"/>
+        <text x="153" y="18" fill="#b9c0c9" font-family="monospace" font-size="11" text-anchor="end">N</text>
+      </svg>
+    </div>
+  </div>
+  <div class="board map-dist"><span class="k">DIST</span><span class="v">12.4 KM</span></div>
+
+  <div class="board tower">
+    <div class="health"><span class="hl">HEALTH</span><div class="bar"><i></i></div><span class="hv">100%</span></div>
+    <div class="speed-row">
+      <span class="spd">140</span><span class="unit">KM/H</span><span class="spacer"></span>
+      <div class="gear"><span class="gl">GEAR</span><span class="gv">4</span></div>
+    </div>
+    <div class="boost-row">
+      <span class="bl">BOOST</span>
+      <div class="segs"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i></div>
+      <span class="bv">62%</span>
+    </div>
+  </div>
+  <div class="board toast"><span class="tag">DRIFT</span><span class="num">1,240 ×3</span></div>
+</section>
+
+<!-- 7. HUD desktop critical -->
+<section class="art" id="art-hud-desktop-critical">
+  <div class="scene day">
+    <div class="sun" style="right:18%;top:12%;opacity:.6"></div>
+    <div class="hills"></div>
+    <div class="city">
+      <span style="left:2%;width:6%;height:54%"></span><span style="left:9%;width:4%;height:88%"></span>
+      <span style="left:14%;width:8%;height:42%"></span><span style="left:60%;width:5%;height:70%"></span>
+      <span style="left:67%;width:7%;height:48%"></span><span style="left:76%;width:4%;height:92%"></span>
+    </div>
+    <div class="road-center"></div>
+  </div>
+  <div class="board hud-chip"><span class="dot"></span><span>10:31</span><span class="sep">·</span><span class="dim">DAY</span><span class="sep">·</span><span class="dim">CITY</span></div>
+
+  <div class="board mapboard">
+    <div class="map-title"><b>ROADBOOK</b><span>N ↑</span></div>
+    <div class="map-sq">
+      <svg viewBox="0 0 180 180">
+        <rect width="180" height="180" fill="#0d1118"/>
+        <path d="M10 140 C40 120 44 84 70 70 C98 55 122 62 150 38" fill="none" stroke="#ff5a3c" stroke-width="5" stroke-linecap="square"/>
+        <path d="M18 46 L62 70 L104 62 L158 92 L142 142 L84 152 L38 124 Z" fill="none" stroke="#f5f7fa" stroke-width="2.4"/>
+        <path d="M62 70 L70 130 L38 124 M104 62 L118 26 L158 34 M118 26 L158 92 M84 152 L70 130" fill="none" stroke="#f5f7fa" stroke-width="2"/>
+        <circle cx="70" cy="70" r="5" fill="#ff5a3c"/>
+        <path d="M58 76 l14 6 l-3 -9 l9 -3 z" fill="#f5f7fa"/>
+        <text x="153" y="18" fill="#b9c0c9" font-family="monospace" font-size="11" text-anchor="end">N</text>
+      </svg>
+    </div>
+  </div>
+  <div class="board map-dist"><span class="k">DIST</span><span class="v">18.9 KM</span></div>
+
+  <div class="board tower critical">
+    <div class="hazard"><span>▲ CRITICAL · 18% · ENGINE</span><span class="lamp">TEMP ▲</span></div>
+    <div class="speed-row">
+      <span class="spd">86</span><span class="unit">KM/H</span><span class="spacer"></span>
+      <div class="gear"><span class="gl">GEAR</span><span class="gv">3</span></div>
+    </div>
+    <div class="lamps"><span>ENGINE</span><span class="bad">OIL</span><span class="bad">TEMP</span><span style="margin-left:auto">HEALTH 18%</span></div>
+    <div class="boost-row" style="border-top:1px solid var(--board-line-soft)">
+      <span class="bl">BOOST</span>
+      <div class="segs"><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <span class="bv">12%</span>
+    </div>
+  </div>
+</section>
+
+<!-- 8. HUD mobile portrait -->
+<section class="art phone-portrait" id="art-hud-mobile-portrait">
+  <div class="scene day">
+    <div class="sun" style="right:14%;top:12%;width:80px;height:80px"></div>
+    <div class="hills" style="bottom:34%"></div>
+    <div class="road-center" style="height:34%"></div>
+  </div>
+  <div class="board tchip"><span>10:31</span></div>
+  <div class="iconbtn" style="right:66px;top:12px">◉</div>
+  <div class="iconbtn" style="right:12px;top:12px">⏸</div>
+
+  <div class="board m-map">
+    <div class="map-sq">
+      <svg viewBox="0 0 180 180">
+        <rect width="180" height="180" fill="#0d1118"/>
+        <path d="M10 140 C40 120 44 84 70 70 C98 55 122 62 150 38" fill="none" stroke="#ff5a3c" stroke-width="6" stroke-linecap="square"/>
+        <path d="M18 46 L62 70 L104 62 L158 92 L142 142 L84 152 L38 124 Z" fill="none" stroke="#f5f7fa" stroke-width="3"/>
+        <path d="M62 70 L70 130 L38 124 M104 62 L118 26 L158 34 M118 26 L158 92 M84 152 L70 130" fill="none" stroke="#f5f7fa" stroke-width="2.4"/>
+        <path d="M96 132 l8 15 l3 -9 l9 -3 z" fill="#f5f7fa"/>
+      </svg>
+    </div>
+  </div>
+
+  <div class="board m-tower">
+    <div class="health"><span class="hl">HEALTH</span><div class="bar"><i></i></div><span class="hv">100%</span></div>
+    <div class="speed-row">
+      <span class="spd">0</span><span class="unit">KM/H</span><span class="spacer"></span>
+      <div class="gear"><span class="gl">GEAR</span><span class="gv">N</span></div>
+    </div>
+    <div class="boost-row">
+      <span class="bl">BOOST</span>
+      <div class="segs"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+      <span class="bv">100%</span>
+    </div>
+  </div>
+
+  <div class="board mtoast"><span class="tag">TIP</span> HOLD DRIFT TO BUILD BOOST</div>
+
+  <div class="touch p-portrait">
+    <div class="steer steer-l">◀</div>
+    <div class="steer steer-r">▶</div>
+    <div class="aux aux-boost">BOOST</div>
+    <div class="aux aux-drift">DRIFT</div>
+    <div class="aux aux-horn">HORN</div>
+    <div class="pedal gas">GAS</div>
+    <div class="pedal brake">BRAKE</div>
+  </div>
+</section>
+
+<!-- 9. HUD mobile landscape — Sprint -->
+<section class="art phone-landscape" id="art-hud-mobile-landscape-sprint">
+  <div class="scene day">
+    <div class="sun" style="right:16%;top:10%;width:70px;height:70px"></div>
+    <div class="hills" style="bottom:36%"></div>
+    <div class="city">
+      <span style="left:2%;width:6%;height:54%"></span><span style="left:9%;width:4%;height:88%"></span>
+      <span style="left:14%;width:8%;height:42%"></span><span style="left:60%;width:5%;height:70%"></span>
+      <span style="left:68%;width:7%;height:48%"></span><span style="left:77%;width:4%;height:92%"></span>
+    </div>
+    <div class="road-center" style="height:36%"></div>
+  </div>
+  <div class="board tchip" style="left:10px;top:10px;padding:6px 8px;font-size:10px">10:31</div>
+  <div class="iconbtn" style="left:74px;top:10px;width:40px;height:40px;font-size:13px">◉</div>
+  <div class="iconbtn" style="left:120px;top:10px;width:40px;height:40px;font-size:13px">⏸</div>
+
+  <div class="board mstrip" style="position:absolute;left:180px;top:10px;width:410px;right:auto">
+    <div class="ms-top"><span class="kind">HORIZON SPRINT</span><span class="gate">GATE 4 / 10</span></div>
+    <div class="ms-main" style="padding:6px 10px 2px"><span class="time" style="font-size:32px">0:02.381</span><span class="delta">−0.412</span></div>
+    <div class="ms-sub">
+      <span class="arrow">→</span><span class="dist">251 m</span>
+      <span class="ticks"><i class="done"></i><i class="done"></i><i class="done"></i><i class="next"></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    </div>
+  </div>
+
+  <div class="board m-tower" style="right:10px;top:10px;width:140px">
+    <div class="health"><span class="hl">HEALTH</span><div class="bar"><i></i></div><span class="hv">100%</span></div>
+    <div class="speed-row"><span class="spd" style="font-size:30px">140</span><span class="unit">KM/H</span><span class="spacer"></span><div class="gear"><span class="gv" style="font-size:14px">4</span></div></div>
+    <div class="boost-row"><span class="bl">BOOST</span><div class="segs"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div><span class="bv">62%</span></div>
+  </div>
+
+  <div class="board m-map" style="left:10px;top:62px;width:92px">
+    <div class="map-sq" style="width:82px;height:82px">
+      <svg viewBox="0 0 180 180">
+        <rect width="180" height="180" fill="#0d1118"/>
+        <path d="M18 46 L62 70 L104 62 L158 92 L142 142 L84 152 L38 124 Z" fill="none" stroke="#f5f7fa" stroke-width="3.4"/>
+        <path d="M62 70 L70 130 M104 62 L118 26 L158 34 M118 26 L158 92" fill="none" stroke="#f5f7fa" stroke-width="2.4"/>
+        <path d="M10 140 C40 120 44 84 70 70 C98 55 122 62 150 38" fill="none" stroke="#ff5a3c" stroke-width="6" stroke-linecap="square"/>
+        <circle cx="150" cy="38" r="7" fill="#ff5a3c"/>
+        <circle cx="104" cy="62" r="4" fill="#f5f7fa"/>
+      </svg>
+    </div>
+  </div>
+
+  <div class="touch p-landscape">
+    <div class="steer steer-l">◀</div>
+    <div class="steer steer-r">▶</div>
+    <div class="aux aux-boost">BOOST</div>
+    <div class="aux aux-drift">DRIFT</div>
+    <div class="aux aux-horn">HORN</div>
+    <div class="pedal gas">GAS</div>
+    <div class="pedal brake">BRAKE</div>
+  </div>
+</section>
+
+<!-- 10. Ring HUD desktop -->
+<section class="art" id="art-ring-hud-desktop">
+  <div class="scene ring">
+    <div class="hills" style="opacity:.7"></div>
+    <div class="road-center" style="height:44%"></div>
+  </div>
+  <div class="board hud-chip"><span class="dot"></span><span>15:42</span><span class="sep">·</span><span class="dim">AFTERNOON</span><span class="sep">·</span><span class="dim">HORIZON RING</span></div>
+
+  <div class="board ringstrip">
+    <div class="rs-head"><span>TIME TRIAL · <b>HORIZON RING</b></span><span>LAP <b>1/3</b></span></div>
+    <div class="rs-lap"><span class="k">LAP TIME</span><span class="laptime">0:42.183</span></div>
+    <div class="rs-lap2"><span>TOTAL <b>1:28.906</b></span><span>LAST <b>--:--.---</b></span></div>
+    <div class="rs-nums">
+      <div><div class="k">BEST LAP</div><div class="v">0:41.902</div></div>
+      <div><div class="k">RECORD</div><div class="v">0:41.902</div></div>
+      <div><div class="k">DELTA</div><div class="v" style="color:var(--green-b)">−0.18</div></div>
+    </div>
+    <div class="rs-sectors">
+      <span class="sec best">1 ✓ BEST</span><span class="sec now">2 · NOW</span><span class="sec">3</span>
+    </div>
+    <div class="rs-rec"><span>SECTOR 2</span><b>0:14.208</b></div>
+  </div>
+
+  <div class="board mapboard">
+    <div class="map-title"><b>CIRCUIT</b><span>N ↑</span></div>
+    <div class="map-sq">
+      <svg viewBox="0 0 180 180">
+        <rect width="180" height="180" fill="#0d1118"/>
+        <path d="M34 122 C20 88 44 46 84 44 C124 42 156 66 150 108 C146 140 108 148 82 136 C58 126 42 140 34 122 Z" fill="none" stroke="#f5f7fa" stroke-width="5"/>
+        <path d="M34 122 L64 92" fill="none" stroke="#c79bff" stroke-width="5"/>
+        <path d="M84 44 L118 54" fill="none" stroke="#5ce08a" stroke-width="5"/>
+        <path d="M150 108 L126 130" fill="none" stroke="#ffc247" stroke-width="5"/>
+        <rect x="60" y="88" width="10" height="10" fill="#ff5a3c"/>
+        <text x="30" y="140" fill="#b9c0c9" font-family="monospace" font-size="10">1</text>
+        <text x="122" y="50" fill="#b9c0c9" font-family="monospace" font-size="10">2</text>
+        <text x="132" y="140" fill="#b9c0c9" font-family="monospace" font-size="10">3</text>
+      </svg>
+    </div>
+  </div>
+
+  <div class="board tower">
+    <div class="health"><span class="hl">HEALTH</span><div class="bar"><i></i></div><span class="hv">100%</span></div>
+    <div class="speed-row">
+      <span class="spd">132</span><span class="unit">KM/H</span><span class="spacer"></span>
+      <div class="gear"><span class="gl">GEAR</span><span class="gv">4</span></div>
+    </div>
+    <div class="boost-row">
+      <span class="bl">BOOST</span>
+      <div class="segs"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div>
+      <span class="bv">80%</span>
+    </div>
+  </div>
+</section>
+
+<!-- 11. Pause desktop -->
+<section class="art" id="art-pause-desktop">
+  <div class="scene day"><div class="dim"></div></div>
+  <div class="paper pause-card">
+    <div class="pause-head">
+      <h2>PAUSED</h2>
+      <div class="summary">FREE ROAM · <b>12:34</b> · 4.2 KM · HEALTH <b>97%</b><br>HORIZON GT · AUTOSAVE ON</div>
+    </div>
+    <div class="pause-cols">
+      <div class="controls-ref">
+        <div class="label">CONTROLS · KEYBOARD</div>
+        <div class="ctrl"><span>Drive</span><span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span></div>
+        <div class="ctrl"><span>Boost</span><span><kbd>SHIFT</kbd></span></div>
+        <div class="ctrl"><span>Drift</span><span><kbd>X</kbd></span></div>
+        <div class="ctrl"><span>Horn</span><span><kbd>SPACE</kbd></span></div>
+        <div class="ctrl"><span>Camera</span><span><kbd>C</kbd></span></div>
+        <div class="ctrl"><span>Sprint</span><span><kbd>T</kbd></span></div>
+        <div class="ctrl"><span>Reset car</span><span><kbd>R</kbd></span></div>
+        <div class="ctrl"><span>Pause</span><span><kbd>ESC</kbd></span></div>
+      </div>
+      <div class="pause-actions">
+        <button class="btn primary tall"><span>▶ RESUME</span><span class="sub">ESC</span></button>
+        <button class="btn"><span>↻ RESTART RUN</span><span class="sub">R · RESETS THIS RUN</span></button>
+        <button class="btn"><span>SETTINGS</span><span class="sub">DISPLAY · AUDIO · A11Y</span></button>
+        <button class="btn"><span>GARAGE</span><span class="sub">VEHICLE · PAINT</span></button>
+        <button class="btn"><span>QUIT TO TITLE</span><span class="sub">SAVES PROGRESS</span></button>
+      </div>
+    </div>
+    <div class="pause-foot"><span>Modes are chosen on the title screen</span><span>ESC RESUME</span></div>
+  </div>
+</section>
+
+<!-- 12. Pause mobile -->
+<section class="art phone-portrait" id="art-pause-mobile">
+  <div class="scene day"><div class="dim"></div></div>
+  <div class="paper m-pause-card">
+    <h2>PAUSED</h2>
+    <div class="sum">FREE ROAM · 12:34 · 4.2 KM · HEALTH 97%</div>
+    <div class="pause-actions">
+      <button class="btn primary"><span>▶ RESUME</span></button>
+      <button class="btn"><span>↻ RESTART RUN</span></button>
+      <button class="btn"><span>SETTINGS</span></button>
+      <button class="btn"><span>GARAGE</span></button>
+      <button class="btn"><span>QUIT TO TITLE</span><span class="sub" style="font-size:9px">SAVES</span></button>
+    </div>
+    <div class="controls-toggle">▸ CONTROLS · TOUCH</div>
+  </div>
+</section>
+
+<!-- 13. Game Over desktop -->
+<section class="art" id="art-gameover-desktop">
+  <div class="scene day"><div class="dim"></div></div>
+  <div class="paper result-sheet">
+    <div class="rs-kicker"><span class="kicker">RUN TERMINATED</span><span class="rs-tag">COLLISION · TRAFFIC</span></div>
+    <h2>GAME OVER</h2>
+    <div class="rs-vehicle">HORIZON GT · FREE ROAM</div>
+    <div class="rs-stats" style="margin-top:14px">
+      <div><div class="k">DISTANCE</div><div class="v">12.4 KM</div></div>
+      <div><div class="k">TOP SPEED</div><div class="v">205 KM/H</div></div>
+      <div><div class="k">RUN TIME</div><div class="v">02:41</div></div>
+      <div><div class="k">DRIFT SCORE</div><div class="v">3,480</div></div>
+    </div>
+    <div class="rs-actions">
+      <button class="btn primary"><span>↻ RESTART</span><span class="key">R</span></button>
+      <button class="btn"><span>GARAGE</span></button>
+      <button class="btn ghost"><span>TITLE</span></button>
+    </div>
+    <div class="rs-foot"><span>ENTER / R RESTART</span><span>ESC TITLE</span></div>
+  </div>
+</section>
+
+<!-- 14. Sprint finish desktop -->
+<section class="art" id="art-sprint-finish-desktop">
+  <div class="scene day"><div class="dim"></div></div>
+  <div class="paper result-sheet">
+    <div class="rs-kicker"><span class="kicker">HORIZON SPRINT · 10 GATES</span><span class="rs-tag green">CLEAN RUN</span></div>
+    <h2>SPRINT COMPLETE</h2>
+    <div class="rs-bigtime">0:24.871</div>
+    <div class="rs-bestrow"><span class="b">BEST</span><span>0:24.871</span><span class="new">NEW BEST</span><span style="margin-left:auto;color:var(--green);font-weight:700">−0.342</span></div>
+    <div class="rs-stats">
+      <div><div class="k">TOP SPEED</div><div class="v">221 KM/H</div></div>
+      <div><div class="k">GATES</div><div class="v">10 / 10</div></div>
+      <div><div class="k">BOOST USED</div><div class="v">3</div></div>
+      <div><div class="k">BEST GATE</div><div class="v">GATE 6</div></div>
+    </div>
+    <div class="rs-actions">
+      <button class="btn primary"><span>↻ RACE AGAIN</span><span class="key">T</span></button>
+      <button class="btn"><span>MENU</span><span class="key">ESC</span></button>
+      <button class="btn ghost"><span>GARAGE</span></button>
+    </div>
+    <div class="rs-foot"><span>T / ENTER RACE AGAIN</span><span>ESC MENU</span></div>
+  </div>
+</section>
+
+<!-- 15. Multiplayer results desktop -->
+<section class="art" id="art-results-desktop">
+  <div class="scene ring"><div class="dim"></div></div>
+  <div class="paper result-sheet wide">
+    <div class="rs-kicker"><span class="kicker">RACE COMPLETE · HORIZON RING · 3 LAPS</span><span class="rs-tag dark">HOST</span></div>
+    <h2>RESULTS</h2>
+    <table class="results-table">
+      <thead><tr><th style="width:44px">POS</th><th>DRIVER</th><th>BEST LAP</th><th>TOTAL</th><th style="text-align:right">STATUS</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td class="driver">RALLYFOX</td><td>0:41.902</td><td>2:08.441</td><td class="tag"><span class="status-chip">FINISHED</span></td></tr>
+        <tr class="me"><td>2</td><td class="driver">YOU · HORIZON GT</td><td>0:42.183</td><td>2:09.906</td><td class="tag"><span class="status-chip">FINISHED</span></td></tr>
+        <tr><td>3</td><td class="driver">KESTREL</td><td>0:42.870</td><td>2:11.014</td><td class="tag"><span class="status-chip">FINISHED</span></td></tr>
+        <tr><td>4</td><td class="driver">NORDIC_6</td><td>0:43.551</td><td>2:15.720</td><td class="tag"><span class="status-chip">FINISHED</span></td></tr>
+        <tr><td>5</td><td class="driver">MINTLEAF</td><td>—</td><td>—</td><td class="tag"><span class="status-chip" style="border-color:var(--red);color:var(--red)">DNF</span></td></tr>
+        <tr><td>6</td><td class="driver">TUNDRA_9</td><td>—</td><td>—</td><td class="tag"><span class="status-chip" style="border-color:var(--red);color:var(--red)">DNF</span></td></tr>
+      </tbody>
+    </table>
+    <div class="rs-actions" style="margin-top:16px">
+      <button class="btn primary"><span>↻ REMATCH</span><span class="key">A</span></button>
+      <button class="btn"><span>LEAVE ROOM</span><span class="key">ESC</span></button>
+      <span class="mono" style="font:600 11px/1.3 var(--mono);letter-spacing:.05em;color:var(--ink-2);text-transform:uppercase;margin-left:10px">Host starts the rematch<br>from the lobby</span>
+    </div>
+    <div class="rs-foot"><span>UP TO 8 DRIVERS</span><span>RESULTS LOCKED WHEN ALL FINISH</span></div>
+  </div>
+</section>
+
+<!-- 16. Multiplayer setup desktop -->
+<section class="art" id="art-mp-setup-desktop">
+  <div class="scene ring"><div class="dim"></div></div>
+  <div class="paper mp-sheet">
+    <div class="sheet-head">
+      <div class="back">←</div>
+      <h2>MULTIPLAYER</h2>
+      <span class="saved-chip" style="color:var(--ink-2);border-color:var(--rule)">OFFLINE</span>
+    </div>
+    <div class="mp-body">
+      <div class="mp-col">
+        <div class="mp-block-title">DRIVER NAME</div>
+        <div class="mp-input">HORIZON_DRIVER</div>
+        <div class="mp-block-title" style="margin-top:14px">VEHICLE</div>
+        <div class="mp-cars">
+          <div class="mp-car"><span class="cn">PULSE</span><span class="cm">HATCHBACK · 145 KM/H</span></div>
+          <div class="mp-car on"><span class="cn">HORIZON GT</span><span class="cm">SPORTS COUPE · 175 KM/H</span></div>
+          <div class="mp-car"><span class="cn">RIDGEBACK GT</span><span class="cm">MUSCLE COUPE · 205 KM/H</span></div>
+          <div class="mp-car"><span class="cn">TRAILHAWK 4X4</span><span class="cm">PICKUP / SUV · 125 KM/H</span></div>
+        </div>
+        <div class="mp-block-title" style="margin-top:14px">PAINT · CRIMSON</div>
+        <div class="paint-grid" style="grid-template-columns:repeat(8,1fr)">
+          <div class="paint on"><div class="dot" style="background:#c4121f"></div><span class="pn">Crimson</span></div>
+          <div class="paint"><div class="dot" style="background:#0f2a4a"></div><span class="pn">Navy</span></div>
+          <div class="paint"><div class="dot" style="background:#d9dde2"></div><span class="pn">Chalk</span></div>
+          <div class="paint"><div class="dot" style="background:#15181c"></div><span class="pn">Graphite</span></div>
+          <div class="paint"><div class="dot" style="background:#8d9aa5"></div><span class="pn">Silver</span></div>
+          <div class="paint"><div class="dot" style="background:#d8a018"></div><span class="pn">Amber</span></div>
+          <div class="paint"><div class="dot" style="background:#14493c"></div><span class="pn">Forest</span></div>
+          <div class="paint"><div class="dot" style="background:#4b2a7a"></div><span class="pn">Violet</span></div>
+        </div>
+      </div>
+      <div class="mp-col">
+        <div class="mp-block-title">ROOM CODE</div>
+        <div class="mp-code-row">
+          <div class="mp-input placeholder">CODE</div>
+          <button class="btn"><span>JOIN ROOM</span></button>
+        </div>
+        <div class="mp-actions">
+          <button class="btn primary"><span>⚡ QUICK RACE</span><span class="sub">FIND AN OPEN ROOM</span></button>
+          <button class="btn"><span>CREATE ROOM</span><span class="sub">HOST · UP TO 8</span></button>
+        </div>
+        <div class="mp-note">Quick Race puts you in the first open room. Create Room gives you a 5-letter code to share with friends.</div>
+        <div class="mp-note" style="margin-top:8px;color:var(--ink-3)">No pause in multiplayer — leaving a live race counts as a DNF.</div>
+      </div>
+    </div>
+    <div class="mp-foot"><span>NO PAUSE IN MULTIPLAYER</span><span>ESC CLOSE / LEAVE</span></div>
+  </div>
+</section>
+
+</body>
+</html>
