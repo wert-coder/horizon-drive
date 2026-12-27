@@ -66,6 +66,9 @@ const DRIFT_LINGER_MS = 1500;
 const TOAST_HOLD_MS = 1500;
 const TOAST_OUT_MS = 300;
 const CRASH_FX_MS = 680;
+/** Multiplayer event toast auto-expire (v0.8 W22). */
+const MP_TOAST_HOLD_MS = 2500;
+const MP_TOAST_OUT_MS = 260;
 
 const FONT_STACK =
   '"SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, -apple-system, sans-serif';
@@ -113,6 +116,35 @@ export interface MapDebug {
   junctionCount: number;
   /** Additive v0.7: true while the closed Horizon Ring loop map is active. */
   circuit: boolean;
+}
+
+/**
+ * Tone of a transient multiplayer event toast (v0.8 W22). Drives the pill
+ * accent in `.hd-mp-toast[data-tone]`.
+ */
+export type MultiplayerToastTone = 'info' | 'good' | 'warn' | 'bad';
+
+/**
+ * Event shape accepted by `HUD.notifyMultiplayerEvent` (v0.8 W22). Matches
+ * the `RaceClientEvent` discriminants without importing the net layer.
+ */
+export interface MultiplayerEventNotice {
+  /** Event type (`wrongWay`, `lap`, `finish`, `wreck`, `respawn`, `damage`, `hit`, `raceEnd`, `playerJoined`, `playerLeft`). */
+  type: string;
+  /** False for remote-car events; only local events toast by default. */
+  isLocal?: boolean;
+  /** Driver name for join/leave notices. */
+  name?: string;
+  /** Completed/current lap number for `lap` events. */
+  lap?: number;
+  /** Configured race lap count for `lap` events. */
+  totalLaps?: number;
+  /** Finishing position for `finish` events. */
+  position?: number;
+  /** HP removed for `damage` events (drives the damage flash). */
+  hpLoss?: number;
+  /** Optional override for the default toast copy. */
+  text?: string;
 }
 
 /**
@@ -887,6 +919,15 @@ export class HUD {
   private readonly raceFinishKickerEl: HTMLElement;
   private readonly raceFinishTitleEl: HTMLElement;
   private readonly raceFinishHintEl: HTMLElement;
+  // Multiplayer in-race overlays + event toast (v0.8 W22)
+  private readonly raceWreckEl: HTMLElement;
+  private readonly raceInvulnEl: HTMLElement;
+  private readonly raceAwaitEl: HTMLElement;
+  private readonly mpToastEl: HTMLElement;
+  private readonly mpToastTextEl: HTMLElement;
+  private mpToastTimer = 0;
+  private mpToastOutTimer = 0;
+  private lastRaceInvulnKey = '';
   private raceShown = false;
   private raceMode: 'time-trial' | 'race' = 'time-trial';
   private lastRaceLapKey = '';
@@ -1052,6 +1093,19 @@ export class HUD {
         <p class="hd-race-finish-hint" data-race="finish-hint"><kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE</p>
       </div>
 
+      <div class="hd-race-wreck" role="status" aria-live="polite">
+        <span class="hd-race-wreck-title">WRECKED</span>
+        <span class="hd-race-wreck-sub">RECOVERING &middot; HOLD POSITION</span>
+      </div>
+      <div class="hd-race-invuln" data-mp-race="invuln" aria-hidden="true"></div>
+      <div class="hd-race-await" data-mp-race="await" role="status" aria-live="polite">FINISHED &middot; WAITING FOR RESULTS</div>
+      <div class="hd-mp-toasts" role="status" aria-live="polite">
+        <div class="hd-mp-toast" data-tone="info">
+          <span class="hd-mp-toast-dot" aria-hidden="true"></span>
+          <span class="hd-mp-toast-text"></span>
+        </div>
+      </div>
+
       <div class="hd-corner hd-bl">
         <div class="hd-map">
           <span class="hd-map-mode" aria-hidden="true">ENDLESS</span>
@@ -1146,6 +1200,11 @@ export class HUD {
     this.raceFinishKickerEl = this.must<HTMLElement>('[data-race="finish-kicker"]');
     this.raceFinishTitleEl = this.must<HTMLElement>('[data-race="finish-title"]');
     this.raceFinishHintEl = this.must<HTMLElement>('[data-race="finish-hint"]');
+    this.raceWreckEl = this.must<HTMLElement>('.hd-race-wreck');
+    this.raceInvulnEl = this.must<HTMLElement>('[data-mp-race="invuln"]');
+    this.raceAwaitEl = this.must<HTMLElement>('[data-mp-race="await"]');
+    this.mpToastEl = this.must<HTMLElement>('.hd-mp-toast');
+    this.mpToastTextEl = this.must<HTMLElement>('.hd-mp-toast-text');
     for (let i = 0; i < 8; i++) {
       const row = document.createElement('div');
       row.className = 'hd-race-standing';
@@ -1238,6 +1297,7 @@ export class HUD {
       this.pumpToasts();
     } else {
       this.clearToasts();
+      this.clearMultiplayerToast();
       this.resetCrashFx();
       this.clearHitDir();
       this.setStage('');
@@ -1375,6 +1435,10 @@ export class HUD {
       this.raceCountWrap.classList.remove('hd-show', 'hd-go');
       this.raceWrongEl.classList.remove('hd-show');
       this.raceFinishEl.classList.remove('hd-show');
+      this.raceWreckEl.classList.remove('hd-show');
+      this.raceInvulnEl.classList.remove('hd-show');
+      this.raceAwaitEl.classList.remove('hd-show');
+      this.lastRaceInvulnKey = '';
       this.lastCountKey = '';
       this.lastFinishKey = '';
       this.lastRaceLapKey = '';
@@ -1429,7 +1493,7 @@ export class HUD {
       for (let i = 0; i < this.raceStandingRows.length; i++) {
         const r = this.raceStandingRows[i];
         r.row.hidden = true;
-        r.row.classList.remove('hd-local');
+        r.row.classList.remove('hd-local', 'hd-finished', 'hd-away');
       }
     }
 
@@ -1515,6 +1579,23 @@ export class HUD {
       race.wrongWay === true && race.phase === 'racing',
     );
 
+    // W22 multiplayer overlays: wreck hold, respawn invulnerability chip and
+    // the post-finish "awaiting results" banner (solo Time Trial hides all).
+    this.raceWreckEl.classList.toggle('hd-show', mp && race.respawning === true);
+    const invulnLeft = mp ? Math.max(0, finiteOr(race.invulnSeconds, 0)) : 0;
+    const invulnKey = invulnLeft > 0.05 ? invulnLeft.toFixed(1) : '';
+    if (invulnKey !== this.lastRaceInvulnKey) {
+      this.lastRaceInvulnKey = invulnKey;
+      if (invulnKey) {
+        this.raceInvulnEl.textContent = `INVULNERABLE \u00b7 ${invulnKey}S`;
+      }
+      this.raceInvulnEl.classList.toggle('hd-show', invulnKey !== '');
+    }
+    this.raceAwaitEl.classList.toggle(
+      'hd-show',
+      mp && race.finished === true && race.phase !== 'finished',
+    );
+
     const fin = race.finished === true || race.phase === 'finished';
     if (fin) {
       let finKey: string;
@@ -1553,7 +1634,11 @@ export class HUD {
     this.raceFinishEl.classList.toggle('hd-show', fin);
   }
 
-  /** Multiplayer standings rows: position, name (textContent only), lap/gap. */
+  /**
+   * Multiplayer standings rows: position, name (textContent only) and
+   * lap/gap or finish/away state (W22: finished rows show their finish time,
+   * disconnected/abandoned racers show AWAY).
+   */
   private updateRaceStandings(
     standings: readonly RaceStandingHud[] | undefined,
     localPos: number,
@@ -1564,7 +1649,7 @@ export class HUD {
     let key = String(n) + '|';
     for (let i = 0; i < n; i++) {
       const s = list[i];
-      key += `${s.position}:${s.lap}:${Math.round(s.gap ?? 0)}:${s.connected === false ? 0 : 1}:${s.isLocal ? 1 : 0}:${s.name};`;
+      key += `${s.position}:${s.lap}:${Math.round(s.gap ?? 0)}:${s.connected === false ? 0 : 1}:${s.isLocal ? 1 : 0}:${s.finished ? 1 : 0}:${Math.round(s.finishTime ?? 0)}:${s.name};`;
     }
     if (key === this.lastStandingsKey) return;
     this.lastStandingsKey = key;
@@ -1572,6 +1657,7 @@ export class HUD {
       const r = rows[i];
       if (i >= n) {
         r.row.hidden = true;
+        r.row.classList.remove('hd-local', 'hd-finished', 'hd-away');
         continue;
       }
       const s = list[i];
@@ -1583,14 +1669,23 @@ export class HUD {
       if (r.name.textContent !== nameT) r.name.textContent = nameT;
       const gap = s.gap;
       const lap = Math.max(1, Math.round(finiteOr(s.lap, 1)));
-      const metaT =
-        s.connected === false
-          ? 'AWAY'
-          : gap != null && gap > 0.5 && i > 0
-            ? `+${Math.round(gap)} M`
-            : `LAP ${lap}`;
+      const away = s.connected === false;
+      const finished = !away && s.finished === true;
+      let metaT: string;
+      if (away) {
+        metaT = 'AWAY';
+      } else if (finished) {
+        const ft = s.finishTime;
+        metaT = ft != null && Number.isFinite(ft) && ft > 0 ? `FIN ${formatRaceTime(ft)}` : 'FINISHED';
+      } else if (gap != null && gap > 0.5 && i > 0) {
+        metaT = `+${Math.round(gap)} M`;
+      } else {
+        metaT = `LAP ${lap}`;
+      }
       if (r.meta.textContent !== metaT) r.meta.textContent = metaT;
       r.row.classList.toggle('hd-local', s.isLocal === true);
+      r.row.classList.toggle('hd-finished', finished);
+      r.row.classList.toggle('hd-away', away);
     }
     this.raceStandingsEl.classList.toggle('hd-show', n > 0);
   }
@@ -1613,6 +1708,127 @@ export class HUD {
     this.clearToasts();
     this.toastQueue.push(text);
     this.pumpToasts();
+  }
+
+  /**
+   * Transient multiplayer event toast (wrong way, lap, finish, wreck, join /
+   * leave). Single slot: a newer event replaces the visible text and restarts
+   * the ~2.5 s auto-expire. The text is written with `textContent` only.
+   */
+  showMultiplayerToast(text: string, tone: MultiplayerToastTone = 'info'): void {
+    const clean = (text || '').trim();
+    if (!clean || !this.visible) return;
+    window.clearTimeout(this.mpToastTimer);
+    window.clearTimeout(this.mpToastOutTimer);
+    this.mpToastTimer = 0;
+    this.mpToastOutTimer = 0;
+    const el = this.mpToastEl;
+    const nextTone: MultiplayerToastTone =
+      tone === 'good' || tone === 'warn' || tone === 'bad' ? tone : 'info';
+    if (el.dataset.tone !== nextTone) el.dataset.tone = nextTone;
+    if (this.mpToastTextEl.textContent !== clean) {
+      this.mpToastTextEl.textContent = clean;
+    }
+    el.classList.add('hd-show');
+    this.mpToastTimer = window.setTimeout(() => {
+      this.mpToastTimer = 0;
+      el.classList.remove('hd-show');
+      this.mpToastOutTimer = window.setTimeout(() => {
+        this.mpToastOutTimer = 0;
+        if (el.classList.contains('hd-show')) return;
+        this.mpToastTextEl.textContent = '';
+      }, MP_TOAST_OUT_MS);
+    }, MP_TOAST_HOLD_MS);
+  }
+
+  /** Hide the multiplayer event toast immediately (HUD hidden / race exit). */
+  clearMultiplayerToast(): void {
+    window.clearTimeout(this.mpToastTimer);
+    window.clearTimeout(this.mpToastOutTimer);
+    this.mpToastTimer = 0;
+    this.mpToastOutTimer = 0;
+    this.mpToastEl.classList.remove('hd-show');
+    this.mpToastEl.dataset.tone = 'info';
+    this.mpToastTextEl.textContent = '';
+  }
+
+  /**
+   * Map a normalized race event (`RaceClientEvent`-like) to a HUD toast
+   * and/or the damage flash. Purely remote/unknown events are ignored.
+   * Returns true when a toast was shown.
+   */
+  notifyMultiplayerEvent(notice: MultiplayerEventNotice | string): boolean {
+    const n: MultiplayerEventNotice =
+      typeof notice === 'string' ? { type: notice } : (notice ?? { type: '' });
+    const type = (n.type || '').trim();
+    const local = n.isLocal !== false;
+    const name = (n.name || '').trim() || 'RACER';
+    const custom = (n.text || '').trim();
+    switch (type) {
+      case 'wrongWay':
+        if (!local) return false;
+        return this.mpToastWith(custom || 'WRONG WAY \u00b7 TURN AROUND', 'warn');
+      case 'lap': {
+        if (!local) return false;
+        const lap = Math.max(1, Math.round(finiteOr(n.lap, 1)));
+        const total = Math.max(0, Math.round(finiteOr(n.totalLaps, 0)));
+        if (custom) return this.mpToastWith(custom, 'good');
+        const label =
+          total > 0
+            ? lap >= total
+              ? `FINAL LAP \u00b7 ${lap}/${total}`
+              : `LAP ${lap}/${total}`
+            : `LAP ${lap}`;
+        return this.mpToastWith(label, 'good');
+      }
+      case 'finish': {
+        if (!local) return false;
+        const pos = Math.max(0, Math.round(finiteOr(n.position, 0)));
+        return this.mpToastWith(
+          custom || (pos > 0 ? `FINISHED \u00b7 P${pos}` : 'FINISHED'),
+          'good',
+        );
+      }
+      case 'wreck':
+        if (!local) return false;
+        return this.mpToastWith(custom || 'WRECKED \u00b7 RECOVERING', 'bad');
+      case 'respawn':
+        if (!local) return false;
+        return this.mpToastWith(custom || 'BACK ON TRACK', 'info');
+      case 'damage':
+        if (local) {
+          const loss = Math.max(0, finiteOr(n.hpLoss, 0));
+          if (loss > 0) this.flashMultiplayerDamage(loss);
+        }
+        return false;
+      case 'playerJoined':
+        return this.mpToastWith(custom || `${name} JOINED`, 'info');
+      case 'playerLeft':
+        return this.mpToastWith(custom || `${name} LEFT`, 'info');
+      default:
+        return custom ? this.mpToastWith(custom, 'info') : false;
+    }
+  }
+
+  private mpToastWith(text: string, tone: MultiplayerToastTone): boolean {
+    if (!this.visible) return false;
+    this.showMultiplayerToast(text, tone);
+    return true;
+  }
+
+  /**
+   * Server-authoritative multiplayer damage feedback: screen-edge flash,
+   * HUD kick and optional directional HP popup. Never mutates local car HP.
+   */
+  flashMultiplayerDamage(
+    hpLoss = 0,
+    direction?: string,
+    side?: 'left' | 'right',
+  ): void {
+    if (!this.visible) return;
+    const loss = Number.isFinite(hpLoss) ? Math.max(0, hpLoss) : 0;
+    const intensity = Math.min(1, 0.3 + (loss / 40) * 0.7);
+    this.crash(intensity, loss, direction, side);
   }
 
   /**

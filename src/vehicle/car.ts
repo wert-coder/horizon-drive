@@ -338,6 +338,8 @@ export class Car {
   private wrecked = false;
   private wreckCause: string | null = null;
   private invulnUntil = -1;
+  /** W22: server-authoritative HP (multiplayer) — local crash/leak damage never mutates HP. */
+  private serverDamage = false;
   private leakRateNow = 0;
   private damageSide = 1;
   private driverView = false;
@@ -1155,6 +1157,61 @@ export class Car {
   }
 
   /**
+   * W22 multiplayer authority switch. When enabled, local impacts keep their
+   * physical response and effects but never subtract HP, drain passive leak/
+   * wear damage or wreck the car: HP/wreck state comes only from the server
+   * via `applyServerHp` (solo runs and QA collision probes are unchanged).
+   */
+  setServerDamageAuthority(enabled: boolean): void {
+    this.serverDamage = enabled === true;
+  }
+
+  /**
+   * W22 multiplayer: apply authoritative server HP (snapshot/event). hp > 0
+   * clears the wrecked state; hp <= 0 enters the wrecked state through the
+   * normal wreck path (main ignores solo Game Over while in a MP world).
+   * Allocation-free no-op when HP and wreck state already match.
+   */
+  applyServerHp(hp: number, cause = 'damage'): void {
+    const v = clamp(finite(hp, 0), 0, this.spec.maxHp);
+    if (v <= 0) {
+      if (!this.wrecked || this.hp > 0) {
+        this.hp = 0;
+        this.wreck(cause);
+      }
+      return;
+    }
+    if (!this.wrecked && Math.abs(this.hp - v) <= 0.05) return;
+    this.hp = v;
+    this.wrecked = false;
+    this.wreckCause = null;
+    this.leakRateNow = 0;
+    this.applyDamageVisual(true);
+    this.syncTelemetry();
+  }
+
+  /**
+   * W22 multiplayer: sync remaining respawn invulnerability seconds from the
+   * server-side timer (updates only when it drifts beyond 50 ms).
+   */
+  setServerInvuln(seconds: number): void {
+    const s = Math.max(0, finite(seconds, 0));
+    const cur = this.invulnUntil < 0 ? 0 : Math.max(0, this.invulnUntil - this.time);
+    if (Math.abs(cur - s) <= 0.05) return;
+    this.invulnUntil = s > 0 ? this.time + s : -1;
+    this.syncTelemetry();
+  }
+
+  /** W22 multiplayer respawn: set boost reserve (0..1) and unlock when refilled. */
+  setBoost(fraction: number): void {
+    const v = clamp(finite(fraction, 0), 0, 1);
+    this.boost = v;
+    if (v > 0.2) this.boostLocked = false;
+    else if (v <= 0.005) this.boostLocked = true;
+    this.syncTelemetry();
+  }
+
+  /**
    * Reset to full health for a fresh run (new game / multiplayer restart).
    * Pass a pose to also reposition; R/reset() deliberately never does this.
    */
@@ -1931,7 +1988,7 @@ export class Car {
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
 
     /* ---------------- Passive damage over time ---------------- */
-    if (!this.wrecked) {
+    if (!this.wrecked && !this.serverDamage) {
       const speedKphNow = this.speed * 3.6;
       const leakNow = leakRate(this.hp, maxHp, speedKphNow, spec.leakRate);
       const wearNow = wearRate(
@@ -2766,10 +2823,14 @@ export class Car {
       this.probeDirection = direction;
     }
     if (hpLoss > 0) {
-      this.hp = Math.max(0, this.hp - hpLoss);
       if (Math.abs(localLat) > 0.08) this.damageSide = localLat >= 0 ? 1 : -1;
-      this.applyDamageVisual();
-      if (this.hp <= 0 && !this.probeActive) this.wreck(damageKind);
+      // W22 multiplayer: HP is server-authoritative; local impacts only feed
+      // physical response/FX (QA collision probes still run local damage math).
+      if (!this.serverDamage || this.probeActive) {
+        this.hp = Math.max(0, this.hp - hpLoss);
+        this.applyDamageVisual();
+        if (this.hp <= 0 && !this.probeActive) this.wreck(damageKind);
+      }
     }
 
     if (!this.probeActive) {

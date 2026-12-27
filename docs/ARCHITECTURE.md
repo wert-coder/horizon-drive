@@ -20,12 +20,12 @@ src/
     lanes.ts            lane-state machine (LaneState/stepLane), blind-spot clearances, recovery, recycle helpers
     collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
     circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
-    race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose
+    race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose; W22 arbitration (pose budget, two-circle car gap, contact/wall damage, upstream respawn selection)
     protocol.ts         (W20/W21) multiplayer wire types, 14-number snapshot tuples, car flags, countdown/asphalt constants, room code/name/config validation
   net/
     protocol.ts         (W20) browser encode/decode helpers + hello builder
     room-client.ts      (W20/W21) WebSocket transport, reconnect token grace, ping/latency, optional raw-byte hook; feature flag ON (W21)
-    race-client.ts      (W21) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data
+    race-client.ts      (W21/W22) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data; W22 event ring, wreck hold, respawn dedupe/resync, authoritative HP/flags, results/rematch
   core/
     engine.ts           renderer, camera, composer/bloom, RAF loop
     input.ts            keyboard + gamepad → CarControls
@@ -52,12 +52,13 @@ src/
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
   index.ts              fetch entry: /ws upgrade (room/quick) -> RaceRoom, /api/health, else ASSETS
-  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, lobby laps, start/countdown/GO, input/state clamps + acks, server progress, 30 Hz tick + 20 Hz snapshots
+  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, lobby laps, start/countdown/GO, validated input/state + acks, server progress, 30 Hz tick + 20 Hz snapshots; W22 cap/corridor/pose budget, contact-damage arbitration + overlap scan, wreck beat/respawn/resends, finish/results/timeout, returnLobby/rematch
   matchmaker.ts         Matchmaker singleton DO: quick-race open room list/allocation
   types.d.ts            minimal ambient Cloudflare runtime declarations (no workers-types dependency)
   tsconfig.json         strict worker + src/shared typecheck (`npm run check:worker`)
-scripts/qa-race.mjs     W20/W21 raw WebSocket QA + browser-client QA (qa-race-browser.mjs)
-scripts/qa-race-browser.mjs W21 Chromium 3–4 client lobby/countdown/sync/HUD/leave flow + mobile layout checks
+scripts/qa-race.mjs     W20/W21/W22 raw WebSocket QA + browser-client QA (qa-race-browser.mjs) + raw W22 WS QA (qa-race-w22-raw.mjs)
+scripts/qa-race-browser.mjs W21 Chromium 3–4 client lobby/countdown/sync/HUD/leave flow + mobile layout checks + W22 damage/wreck/respawn flow
+scripts/qa-race-w22-raw.mjs W22 raw WS arbitration, respawn, results, reconnect and rematch checks
 tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
@@ -148,8 +149,8 @@ flow. The feature flag `MULTIPLAYER_FEATURE_ENABLED` is `true` on
   runs shared `advanceRacerProgress` per car. `returnLobby` (host) resets to
   lobby; `clearRoom` frees storage/alarms; joins during countdown/race close
   with code `4004` (`room_in_progress`). Race state persists about once per
-  second. Server validation/caps/corridor/sector/lap/finish authority,
-  contact damage, respawn and results stay W22.
+  second. W22 adds authoritative validation, contact damage, respawn and
+  results on top of these W21 messages (see the W22 section below).
 - **Race client** (`src/net/race-client.ts`, new): wraps `RoomClient`;
   phases `idle → lobby → countdown → racing → finished`. Streams 20 Hz
   `input` (`seq`) + `state` samples, keeps a 64-entry predicted-pose history
@@ -183,6 +184,93 @@ flow. The feature flag `MULTIPLAYER_FEATURE_ENABLED` is `true` on
   `snapshot().multiplayer`, `snapshot().sessionFlags`). Entering a
   multiplayer race hides single-player traffic/races and spawns the local
   car on its grid slot; leaving restores the title state.
+
+## Race rules, contact damage, respawn & results (W22)
+
+W22 (`feat/v0.8-w22`, handoff `docs/handoffs/W22.md`) makes the RaceRoom
+authoritative for race outcomes without changing the protocol version,
+message shapes or 14-number snapshot tuples.
+
+- **Shared rules** (`src/shared/race-rules.ts`, additive):
+  `RACE_ARBITRATION` thresholds; `maxPlausibleSpeedMs(boostSpeedKph)`;
+  `PoseBudget`/`refillPoseBudget`/`poseStepAllowed`/`spendPoseBudget`
+  (rate `1.6 ×` cap, 34 m burst cap, 0.05 m slack); `carBodyGap` (two-circle
+  car footprint), `contactDirection`, `carContactDamage`, `wallContactDamage`
+  (shared `damage-rules` formula), `withinRaceCorridor`,
+  `applyRacerRespawn`, `selectRespawnPose`; `RACE_RULES` gains
+  `wreckBeatSeconds` 1.6, `respawnBackMeters` 14, `respawnSectorMargin` 4,
+  `respawnHpFraction` 0.6, `respawnBoostFraction` 0.5,
+  `respawnInvulnSeconds` 1.5, `finishTimeoutSeconds` 60,
+  `maxForwardStepMeters` 34, `corridorPadding` 1.5.
+- **RaceRoom** (`worker/race-room.ts`):
+  - Validation: state accepted in `race`, velocity clamped to
+    `maxPlausibleSpeedMs`, corridor check (`withinRaceCorridor`), pose
+    budget per racer, client flags masked (server owns `WRECKED`/`INVULN`);
+    counters exposed for QA.
+  - Contact damage: car `hit` reports accepted only when body gap ≤ 2.5 m,
+    closing speed 3..90 m/s, finite normal/point, shared pair cooldown
+    350 ms, attacker window 6 hits/1000 ms; server computes damage from
+    authoritative poses (`carContactDamage`, symmetric, mass factors,
+    `damageTaken`/`direction`) and broadcasts `hit` then `damage` events.
+    Wall `hit` reports need contact point ≤ 7 m from centre, closing speed
+    2..45 m/s (out-of-window rejected), 300 ms cooldown,
+    `wallContactDamage`. A 30 Hz overlap scan (`carBodyGap < -0.15 m`,
+    closing ≥ 3 m/s) applies the same symmetric damage when reports are
+    missed (`source:'overlap'`). Invulnerable, wrecked, finished and
+    disconnected cars are skipped.
+  - Wreck → respawn: HP ≤ 0 freezes pose/input/flags (`CAR_FLAG_WRECKED`),
+    broadcasts `event wreck`, waits `wreckBeatSeconds` (1.6 s), then
+    `selectRespawnPose` (14 m upstream, sector margin 4, free lane) sets
+    pose at y 0.06, HP `max(1, round(maxHp × 0.6))`, invuln 1.5 s
+    (`CAR_FLAG_INVULN`), moves progress back via `applyRacerRespawn`; the
+    `respawn` notice is resent to the owner every 600 ms (max 4 resends /
+    3 s) until `respawnAck`. Reconnect inside grace gets `go` + wreck/
+    respawn or a position-resync `respawn` message and a reopened `seq`
+    window.
+  - Progress/end: sectors/laps/finish/wrong-way from shared helpers on the
+    30 Hz tick; finishers lock input; after the first finisher the rest
+    have `finishTimeoutSeconds` (60 s) before becoming `abandoned`; leaving
+    or grace expiry during countdown/race records `finished`/`abandoned`;
+    when no racing seats remain the room enters `results` and broadcasts
+    `event raceEnd` + `results` (finished by time, then DNF by distance/best
+    lap), persists results, and updates roster statuses. Reconnect into
+    `results` replays `results`. Host `returnLobby` resets every racer and
+    room field for a rematch; the next `start` re-enters countdown.
+- **RaceClient** (`src/net/race-client.ts`): event ring (32) with
+  `onEvent`/`onRespawn`/`onResults`; `serverNow()` offset from
+  `welcome`/snapshots/pongs; public `sendHit`/`reportCarHit`/
+  `reportWallHit`/`sendWreckHint`/`sendRespawnAck`/`getLastEvent`/
+  `isLocalWrecked`/`isResultsActive`. Local wreck hold locks controls,
+  freezes progress/reconcile and blocks input semantics while state keeps
+  streaming; respawn notices are deduped by pose/HP/invuln signature and
+  classified `'wreck'` vs `'resync'` (boost restore only for a real wreck,
+  `restoreBoost`). Authoritative HP/flags update local and remote cars;
+  `getHudData()` adds `invulnSeconds`, `respawning`, `finished`,
+  `finishTime` and final-order standings; `getState()` adds hp/wreck/
+  invuln/finish/respawn fields, `resultsActive/resultsReason/results`,
+  `eventCount/events/lastEvent` (additive; W21 fields unchanged).
+- **Vehicle/runtime** (`src/vehicle/car.ts`, `src/main.ts`):
+  `setServerDamageAuthority(true)` in MP stops local impacts/leak/wear
+  from mutating HP or wrecking while keeping crash physics/audio;
+  `applyServerHp`/`setServerInvuln`/`setBoost` sync server state per frame
+  and on events; `car.onImpact` reports walls (`mp.reportWallHit`) and
+  skips solo damage/HUD in MP; `onEvent` drives toasts, damage flash and
+  HP; `onRespawn` restores boost 0.5 after a real wreck; `onResults` opens
+  the results view; results keep the world non-driving (neutral controls,
+  no touch/horn); `triggerGameOver` is suppressed inside a MP world;
+  `snapshot().multiplayer` adds `resultsOpen` and `resultsActive`.
+  Car-car hit reporting (`reportCarHit`) is not wired from `main.ts`: live
+  browser contact damage uses the server overlap scan, while the report
+  path is covered by raw/browser QA.
+- **UI** (`src/ui/menus.ts`, `src/ui/hud.ts`, `src/ui/ui.css`):
+  `[data-view="results"]` overlay (`data-results="summary|list|empty|
+  note|rematch|rematch-sub"`, host-only `mp-rematch`, `mp-leave`);
+  HUD `.hd-race-wreck`, `[data-mp-race="invuln"]`, `[data-mp-race="await"]`;
+  `.hd-mp-toast` + `notifyMultiplayerEvent` (WRONG WAY / LAP / FINAL LAP /
+  FINISHED / WRECKED / BACK ON TRACK / JOINED / LEFT);
+  `flashMultiplayerDamage` reuses the crash FX path with a directional
+  `-N HP` popup; standings rows get `hd-finished`/`hd-away`; all dynamic
+  text uses `textContent`.
 
 ## Frame order
 

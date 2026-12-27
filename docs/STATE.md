@@ -5,7 +5,10 @@ Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
 windscreen view fix done** on `fix/driver-view` at `88a7b50`
 (`docs/handoffs/cockpit-view-fix.md`); **W21 (live multiplayer lobby +
 race sync) merged to `main`** (`248c34e`, branch `feat/v0.8-w21`,
-`docs/handoffs/W21.md`) — not deployed (production remains v0.7.0). W19
+`docs/handoffs/W21.md`); **W22 (race rules, contact damage, upstream
+respawn, results/rematch) done** on `feat/v0.8-w22` (`docs/handoffs/W22.md`,
+branched from `bdf3034`, awaiting merge approval) — not deployed
+(production remains v0.7.0). W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
@@ -33,7 +36,7 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not deployed).
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22 done on `feat/v0.8-w22`, awaiting approval; W21 merged to `main`, not deployed).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -336,8 +339,37 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   flow, mobile) wired into `qa:race` → **63/63 checks**. Full serial
   matrix (16 suites, Vite preview, idle machine) green, 0 console issues.
   Not deployed; production stays v0.7.0.
+- **W22 done** on `feat/v0.8-w22` (`docs/handoffs/W22.md`, branched from
+  `main` at `bdf3034`; awaiting merge approval): shared `race-rules`
+  respawn/finish/arbitration constants + `RACE_ARBITRATION` + pose budget +
+  two-circle `carBodyGap` + `carContactDamage` / `wallContactDamage` +
+  `selectRespawnPose`; server authority in `RaceRoom` (speed clamp,
+  corridor, pose budget, sector/lap/finish/wrong-way, reported car/wall
+  hits validated by gap/point/speed window/cooldowns with symmetric damage,
+  30 Hz overlap-scan fallback, lethal wreck → 1.6 s frozen beat → 14 m
+  upstream respawn at 60% HP with 1.5 s invuln in a free lane + reliable
+  `respawn` resends until `respawnAck`, reconnect position resync, 60 s
+  finish timeout, abandoned/DNF records, ordered `results`, reconnect into
+  results, host `returnLobby` + rematch); `RaceClient` events ring /
+  `onEvent`/`onRespawn`/`onResults`, `sendHit`/`reportCarHit`/
+  `reportWallHit`/`sendWreckHint`, wreck hold, respawn dedupe, resync vs
+  wreck, authoritative HP/flags, additive `getHudData()`/`getState()`/`__HD__`
+  `multiplayer.resultsOpen|resultsActive`; `car.ts` server-damage
+  authority + `applyServerHp` + `setServerInvuln` + `setBoost`; UI results
+  view `[data-view="results"]` (`data-results` hooks, host-only
+  `mp-rematch`), HUD `.hd-race-wreck`, `[data-mp-race="invuln"]`,
+  `[data-mp-race="await"]`, `.hd-mp-toast`, `flashMultiplayerDamage`,
+  standings `hd-finished`/`hd-away`; `main.ts` wiring (wall-hit reports,
+  event toasts/HP, respawn boost 0.5, results non-driving overlay, MP
+  Game Over suppressed). `qa:race` **102/102** (63 W21 + 31 raw W22 + 8
+  browser W22 checks); full 17-suite serial matrix green, 0 console
+  issues. Known limits: no server physics (client-reported poses within
+  budget), wall damage report-driven, browser `reportCarHit` not wired
+  (live car-car damage relies on server overlap scan), invuln is a flag +
+  HUD chip not a ghost material. Not deployed; production stays v0.7.0.
 - **v0.8.0** = W20–W23 multiplayer: W20 + W21 merged to `main` (not
-  deployed); W22–W23 next → v0.8.0.
+  deployed); W22 done on `feat/v0.8-w22` awaiting merge approval; W23 next
+  → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -710,7 +742,9 @@ integration, QA and commits.
    **W21 is merged to `main`** (`248c34e`, from `feat/v0.8-w21`,
    `docs/handoffs/W21.md`): live lobby + race sync + MP HUD + browser QA,
    `qa:race` 63/63 and the full 16-suite local matrix green; not deployed
-   (production stays v0.7.0). Then W22–W23 → v0.8.0.
+   (production stays v0.7.0). W22 is done on `feat/v0.8-w22` awaiting
+   merge approval (`qa:race` 102/102, full 17-suite matrix green); then W23
+   → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -726,13 +760,16 @@ integration, QA and commits.
 - Live production is still v0.7.0, which includes W18c cockpit geometry but
   not the `fix/driver-view` windscreen fix (GT/Muscle header/visor/mirror
   still intrude in the driver camera live until the fix branch is deployed).
-- Multiplayer W21 (`MULTIPLAYER_FEATURE_ENABLED = true` on
-  `feat/v0.8-w21` only) supports lobby, host laps 2–5, countdown, input/state
-  streaming, remote cars and in-race HUD. Server validation is clamp-based
-  only: no corridor/cap/pose-delta anti-cheat, no authoritative
-  sector/lap/finish rejection, no contact damage, wreck/respawn, results or
-  rematch flow yet (W22). Not deployed to production (remains v0.7.0).
-  `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
+- Multiplayer W22 (`feat/v0.8-w22` branch only) adds authoritative
+  validation (cap/corridor/pose budget/sector/lap/finish/wrong-way),
+  contact damage arbitration (reported hits + overlap scan), wreck → 1.6 s
+  beat → upstream respawn (60% HP, 1.5 s invuln), results/rematch, HUD
+  overlays. Limits: no server physics (poses are client-reported within
+  budget); wall damage is report-driven; the browser client wires
+  `reportWallHit` but not `reportCarHit`, so live browser car-car damage
+  relies on the server's 30 Hz overlap scan; invulnerability is a flag +
+  HUD chip (no ghost material). Not merged/deployed; production remains
+  v0.7.0. `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune

@@ -38,6 +38,7 @@ export async function runBrowserQa({ baseUrl, check, fmt, sleep }) {
   });
   try {
     await runDesktop(browser, { baseUrl, check, fmt, sleep });
+    await runW22Browser(browser, { baseUrl, check, fmt, sleep });
     await runMobile(browser, { baseUrl, check, fmt, sleep });
   } finally {
     await browser.close().catch(() => {});
@@ -1150,5 +1151,579 @@ async function runMobile(browser, { baseUrl, check, fmt, sleep }) {
     } finally {
       await m.context.close().catch(() => {});
     }
+  }
+}
+
+const CIRCUIT_LENGTH_M = 2795.891116675792;
+const CAR_FLAG_WRECKED = 16;
+const CAR_FLAG_INVULN = 32;
+
+/** Minimal raw WS peer used to feed server-authoritative hits to a browser client. */
+class RawSocket {
+  constructor(label) {
+    this.label = label;
+    this.ws = null;
+    this.messages = [];
+    this.closed = false;
+  }
+
+  connect(url) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      const timer = setTimeout(() => reject(new Error(`connect timeout ${this.label}`)), 8000);
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve(this);
+      });
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        reject(new Error(`connect error ${this.label}`));
+      });
+      ws.addEventListener('message', (event) => {
+        try {
+          const text = typeof event.data === 'string' ? event.data : String(event.data);
+          const parsed = JSON.parse(text);
+          this.messages.push(parsed);
+          // Acknowledge reliable respawn notices so the room stops resending.
+          if (parsed?.t === 'respawn' && ws.readyState === 1) {
+            ws.send(JSON.stringify({ t: 'respawnAck' }));
+          }
+        } catch {
+          /* ignore non-JSON frames */
+        }
+      });
+      ws.addEventListener('close', () => {
+        this.closed = true;
+      });
+    });
+  }
+
+  send(message) {
+    if (!this.ws || this.ws.readyState !== 1) throw new Error(`socket not open (${this.label})`);
+    this.ws.send(JSON.stringify(message));
+  }
+
+  async waitFor(pred, label, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const found = this.messages.find(pred);
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error(`timeout waiting for ${label} (${this.label})`);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+
+  close() {
+    try {
+      if (this.ws && this.ws.readyState <= 1) this.ws.close(1000, 'qa');
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * W22 browser checks: a real browser host (hatch, grid slot 0) is hit by a raw
+ * WS guest (muscle, adjacent grid slot 1) so server-authoritative damage,
+ * wreck hold, auto-respawn (60% HP, upstream, invulnerability) and the HUD
+ * overlays are exercised end-to-end without waiting for a full 2-lap race.
+ */
+async function runW22Browser(browser, { baseUrl, check, fmt, sleep }) {
+  const wsBase = baseUrl.replace(/^http/, 'ws');
+  const W = await openBrowser(browser, baseUrl, 'W22');
+  let R = null;
+  try {
+    await openMpView(W, 'Wren', 'hatch', 2);
+    await W.page.locator('[data-action="mp-create"]:visible').click();
+    await waitLobby(W, 1);
+    const roomCode = (await mpState(W)).roomCode;
+
+    R = await new RawSocket('W22-Rex').connect(`${wsBase}ws?room=${roomCode}`);
+    R.send({ t: 'hello', v: 1, name: 'Rex', vehicle: 'muscle', paint: 0xd9dde2 });
+    const welcome = await R.waitFor((m) => m.t === 'welcome', 'Rex welcome');
+    const rId = welcome.playerId;
+    R.send({ t: 'lobby', ready: true, vehicle: 'muscle', paint: 0xd9dde2 });
+    await W.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return !!s && s.roster.length === 2 && s.roster.some((p) => p.name === 'Rex' && p.ready === true);
+      },
+      null,
+      { timeout: 8000 },
+    );
+
+    await W.page.locator('[data-action="mp-start"]:visible').click();
+    await R.waitFor((m) => m.t === 'go', 'Rex go', 10000);
+    await W.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return (
+          !!s &&
+          s.phase === 'racing' &&
+          s.local !== null &&
+          s.local.wrecked === false &&
+          window.__HD__.snapshot().controlsLocked === false
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await sleep(450);
+
+    const pre = await W.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const phys = window.__HD__.physics();
+      return {
+        wId: st.playerId,
+        hp: st.local.hp,
+        maxHp: st.local.maxHp,
+        s: st.local.s,
+        x: phys.x,
+        z: phys.z,
+        yaw: phys.yaw,
+        phase: st.phase,
+        remotes: st.remotes.length,
+      };
+    });
+    const carHit = (target, closingSpeed) => ({
+      t: 'hit',
+      kind: 'car',
+      target,
+      closingSpeed,
+      nx: 0,
+      nz: 0,
+      pointX: 0,
+      pointZ: 0,
+    });
+    const rexTuple = (snap, id) => {
+      const car = Array.isArray(snap?.cars) ? snap.cars.find((c) => c[0] === id) : null;
+      return car
+        ? { id: car[0], seq: car[1], x: car[2], y: car[3], z: car[4], yaw: car[5], flags: car[9], hp: car[10] }
+        : null;
+    };
+    let rexSeq = 0;
+    // Place the raw rival beside the browser host (3 m to its right in its
+    // local frame): the two-circle body gap is ~1.0 m, inside the 2.5 m
+    // side-contact tolerance, and side impacts use the side damage factor.
+    const moveRexBesideHost = async (x, z, yaw) => {
+      const seq = ++rexSeq;
+      const pose = {
+        x: x + Math.cos(yaw) * 3.0,
+        z: z - Math.sin(yaw) * 3.0,
+        yaw,
+      };
+      R.send({
+        t: 'state',
+        seq,
+        x: +pose.x.toFixed(2),
+        y: 0.06,
+        z: +pose.z.toFixed(2),
+        yaw,
+        vx: 0,
+        vz: 0,
+        steer: 0,
+        flags: 0,
+      });
+      await R.waitFor(
+        (m) => m.t === 'snapshot' && m.ackSeq >= seq && rexTuple(m, rId)?.seq === seq,
+        `Rex contact pose seq ${seq}`,
+        5000,
+      );
+      return { seq, pose };
+    };
+
+    const contact = await moveRexBesideHost(pre.x, pre.z, pre.yaw);
+    const contactState = await W.page.evaluate((id) => {
+      const st = window.__HD__.multiplayer();
+      const car = st.snapshotCars.find((c) => c.id === id) ?? null;
+      return {
+        phase: st.phase,
+        localHp: st.local.hp,
+        localWrecked: st.local.wrecked,
+        rex: car ? { seq: car.seq, x: car.x, z: car.z, hp: car.hp, flags: car.flags } : null,
+      };
+    }, rId);
+    check(
+      'w22 browser: raw rival drives into side-contact range beside the browser car',
+      contactState.phase === 'racing' &&
+        contactState.localHp === 90 &&
+        contactState.localWrecked === false &&
+        contactState.rex?.seq === contact.seq &&
+        Math.abs((contactState.rex?.x ?? 0) - contact.pose.x) <= 0.05 &&
+        Math.abs((contactState.rex?.z ?? 0) - contact.pose.z) <= 0.05 &&
+        contactState.rex?.hp === 120,
+      fmt({ seq: contact.seq, pose: contact.pose, rex: contactState.rex }),
+    );
+
+    // ---- lethal car hit (muscle beside hatch, 70 m/s) ----------------------
+    R.send(carHit(pre.wId, 70));
+    await W.page.waitForFunction(
+      () => {
+        const st = window.__HD__?.multiplayer();
+        return (
+          !!st &&
+          st.local?.wrecked === true &&
+          st.local?.hp === 0 &&
+          st.remotes.some((r) => r.wrecked === true) &&
+          (document.querySelector('.hd-damage')?.classList.contains('hd-wrecked') ?? false) &&
+          (document.querySelector('.hd-damage-value')?.textContent ?? '').trim() === '100%'
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const wreck = await W.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const hud = window.__HD__.multiplayerHud();
+      const phys = window.__HD__.physics();
+      const snap = window.__HD__.snapshot();
+      const remote = st.remotes[0];
+      const ev = st.lastEvent;
+      return {
+        hp: st.local.hp,
+        wrecked: st.local.wrecked,
+        status: st.local.status,
+        controlsLocked: st.local.controlsLocked,
+        wreckedAt: st.local.wreckedAt,
+        respawnAt: st.local.respawnAt,
+        respawnInSeconds: st.local.respawnInSeconds,
+        wreckCause: st.local.wreckCause,
+        s: st.local.s,
+        x: phys.x,
+        z: phys.z,
+        speedKph: snap.speedKph,
+        respawning: hud?.respawning === true,
+        wreckShown: document.querySelector('.hd-race-wreck')?.classList.contains('hd-show') ?? false,
+        damageWrecked: document.querySelector('.hd-damage')?.classList.contains('hd-wrecked') ?? false,
+        damageText: (document.querySelector('.hd-damage-value')?.textContent ?? '').trim(),
+        raceActive: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+        remoteWrecked: remote ? remote.wrecked : null,
+        remoteName: remote ? remote.name : null,
+        lastEvent: ev
+          ? { type: ev.type, id: ev.id ?? null, cause: ev.cause ?? null, hp: ev.hp ?? null }
+          : null,
+      };
+    });
+    check(
+      'w22 browser: server wreck applies to the local car (HP 0, locked, 1.6 s beat, wreck banner, remote wrecked)',
+      wreck.hp === 0 &&
+        wreck.wrecked === true &&
+        wreck.status === 'racing' &&
+        wreck.controlsLocked === true &&
+        wreck.wreckCause === 'car' &&
+        wreck.raceActive === true &&
+        wreck.respawning === true &&
+        wreck.wreckShown === true &&
+        wreck.damageWrecked === true &&
+        wreck.damageText === '100%' &&
+        wreck.remoteWrecked === true &&
+        wreck.remoteName === 'Rex' &&
+        wreck.lastEvent?.type === 'wreck' &&
+        wreck.lastEvent?.id === pre.wId &&
+        wreck.lastEvent?.cause === 'car' &&
+        wreck.wreckedAt > 0 &&
+        wreck.respawnAt - wreck.wreckedAt >= 1500 &&
+        wreck.respawnAt - wreck.wreckedAt <= 1700,
+      fmt({ ...wreck, beatMs: wreck.respawnAt - wreck.wreckedAt }),
+    );
+
+    // Wreck hold freezes the car for the beat.
+    await sleep(550);
+    const held = await W.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const phys = window.__HD__.physics();
+      return {
+        wrecked: st.local.wrecked,
+        hp: st.local.hp,
+        x: phys.x,
+        z: phys.z,
+        wreckShown: document.querySelector('.hd-race-wreck')?.classList.contains('hd-show') ?? false,
+        respawnInSeconds: st.local.respawnInSeconds,
+      };
+    });
+    const heldMoved = Math.hypot(held.x - wreck.x, held.z - wreck.z);
+    check(
+      'w22 browser: wreck hold keeps the car frozen with the WRECKED banner until the respawn beat',
+      held.wrecked === true &&
+        held.hp === 0 &&
+        held.wreckShown === true &&
+        held.respawnInSeconds > 0 &&
+        heldMoved < 0.05,
+      fmt({ moved: +heldMoved.toFixed(4), respawnIn: held.respawnInSeconds }),
+    );
+
+    // ---- auto-respawn after 1.6 s: 60% HP, ~14 m upstream, invulnerable ----
+    await W.page.waitForFunction(
+      (wId) => {
+        const st = window.__HD__?.multiplayer();
+        const hud = window.__HD__.multiplayerHud();
+        const tuple = st?.snapshotCars?.find((c) => c.id === wId);
+        const value = (document.querySelector('.hd-damage-value')?.textContent ?? '').trim();
+        return (
+          !!st &&
+          !!st.local &&
+          st.local.wrecked === false &&
+          st.local.hp > 1 &&
+          st.local.invulnSeconds > 0.3 &&
+          st.local.controlsLocked === false &&
+          st.remotes.length === 1 &&
+          st.remotes[0].wrecked === false &&
+          st.remotes[0].invulnerable === true &&
+          hud?.respawning === false &&
+          hud?.invulnSeconds > 0.3 &&
+          value === '40%' &&
+          !!tuple &&
+          (tuple.flags & 32) !== 0 &&
+          (tuple.flags & 16) === 0 &&
+          (document.querySelector('.hd-race-invuln')?.classList.contains('hd-show') ?? false)
+        );
+      },
+      pre.wId,
+      { timeout: 5000 },
+    );
+    const respawn = await W.page.evaluate((wId) => {
+      const st = window.__HD__.multiplayer();
+      const hud = window.__HD__.multiplayerHud();
+      const phys = window.__HD__.physics();
+      const invulnEl = document.querySelector('.hd-race-invuln');
+      const tuple = st.snapshotCars.find((c) => c.id === wId) ?? null;
+      const remote = st.remotes[0];
+      return {
+        hp: st.local.hp,
+        maxHp: st.local.maxHp,
+        wrecked: st.local.wrecked,
+        status: st.local.status,
+        controlsLocked: st.local.controlsLocked,
+        invulnSeconds: st.local.invulnSeconds,
+        s: st.local.s,
+        x: phys.x,
+        z: phys.z,
+        tuple: tuple
+          ? { hp: tuple.hp, flags: tuple.flags, x: tuple.x, z: tuple.z }
+          : null,
+        respawning: hud?.respawning === false,
+        hudInvuln: hud?.invulnSeconds ?? null,
+        wreckShown: document.querySelector('.hd-race-wreck')?.classList.contains('hd-show') ?? false,
+        damageWrecked: document.querySelector('.hd-damage')?.classList.contains('hd-wrecked') ?? false,
+        damageText: (document.querySelector('.hd-damage-value')?.textContent ?? '').trim(),
+        healthText: (document.querySelector('.hd-health-value')?.textContent ?? '').trim(),
+        invulnShown: invulnEl?.classList.contains('hd-show') ?? false,
+        invulnText: (invulnEl?.textContent ?? '').trim(),
+        events: st.events.map((e) => `${e.type}:${e.id ?? ''}`),
+        remote: remote
+          ? { wrecked: remote.wrecked, invulnerable: remote.invulnerable, hp: remote.hp }
+          : null,
+      };
+    }, pre.wId);
+    const respawnUpstream = (((wreck.s - respawn.s) % CIRCUIT_LENGTH_M) + CIRCUIT_LENGTH_M) % CIRCUIT_LENGTH_M;
+    const respawnTuple = respawn.tuple;
+    check(
+      'w22 browser: auto-respawn restores 60% HP ~14 m upstream with invulnerability chip and cleared wreck banner',
+      respawn.wrecked === false &&
+        respawn.status === 'racing' &&
+        respawn.controlsLocked === false &&
+        respawn.maxHp === 90 &&
+        Math.abs(respawn.hp - 54) <= 0.2 &&
+        respawn.invulnSeconds > 0.2 &&
+        respawn.invulnSeconds <= 1.5 &&
+        respawn.respawning === true &&
+        respawn.hudInvuln > 0.2 &&
+        respawn.wreckShown === false &&
+        respawn.damageWrecked === false &&
+        respawn.damageText === '40%' &&
+        respawn.healthText === '54 / 90 HP' &&
+        respawn.invulnShown === true &&
+        /^INVULNERABLE · \d\.\dS$/.test(respawn.invulnText) &&
+        respawn.events.includes(`wreck:${pre.wId}`) &&
+        respawn.events.includes(`damage:${pre.wId}`) &&
+        Math.abs(respawnUpstream - 14) <= 0.8 &&
+        respawnTuple !== null &&
+        Math.abs(respawnTuple.hp - 54) <= 0.15 &&
+        (respawnTuple.flags & CAR_FLAG_INVULN) !== 0 &&
+        (respawnTuple.flags & CAR_FLAG_WRECKED) === 0 &&
+        Math.abs(respawnTuple.x - respawn.x) <= 0.4 &&
+        Math.abs(respawnTuple.z - respawn.z) <= 0.4 &&
+        respawn.remote?.wrecked === false &&
+        respawn.remote?.invulnerable === true &&
+        Math.abs((respawn.remote?.hp ?? 0) - 72) <= 0.2,
+      fmt({
+        hp: respawn.hp,
+        upstream: +respawnUpstream.toFixed(2),
+        invuln: +respawn.invulnSeconds.toFixed(2),
+        invulnText: respawn.invulnText,
+        health: respawn.healthText,
+        damage: respawn.damageText,
+        tuple: respawnTuple,
+        remote: respawn.remote,
+      }),
+    );
+
+    // ---- hit report during invulnerability is ignored ----------------------
+    const markInv = R.messages.length;
+    R.send(carHit(pre.wId, 10));
+    await sleep(350);
+    const invulnHit = await W.page.evaluate((wId) => {
+      const st = window.__HD__.multiplayer();
+      return {
+        hp: st.local.hp,
+        wrecked: st.local.wrecked,
+        invulnSeconds: st.local.invulnSeconds,
+        damageEvents: st.events.filter((e) => e.type === 'damage' && e.id === wId).length,
+      };
+    }, pre.wId);
+    const invulnServer = R.messages
+      .slice(markInv)
+      .filter((m) => m.t === 'event' && (m.type === 'hit' || m.type === 'damage'));
+    check(
+      'w22 browser: hit report during respawn invulnerability is rejected (no damage, HP unchanged)',
+      invulnHit.hp === respawn.hp &&
+        invulnHit.wrecked === false &&
+        invulnHit.damageEvents === 1 &&
+        invulnServer.length === 0,
+      fmt({
+        hp: invulnHit.hp,
+        expected: respawn.hp,
+        invulnLeft: +invulnHit.invulnSeconds.toFixed(2),
+        server: invulnServer.map((m) => m.type),
+      }),
+    );
+
+    // ---- invulnerability expires (chip hides, flags clear) -----------------
+    await W.page.waitForFunction(
+      () => {
+        const st = window.__HD__?.multiplayer();
+        const hud = window.__HD__.multiplayerHud();
+        const el = document.querySelector('.hd-race-invuln');
+        return (
+          !!st &&
+          !!st.local &&
+          st.local.invulnSeconds <= 0 &&
+          !(hud?.invulnSeconds > 0) &&
+          !(el?.classList.contains('hd-show') ?? false) &&
+          st.remotes.length === 1 &&
+          st.remotes[0].invulnerable === false
+        );
+      },
+      null,
+      { timeout: 4000 },
+    );
+    await sleep(300);
+    const cleared = await W.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const el = document.querySelector('.hd-race-invuln');
+      return {
+        invulnSeconds: st.local.invulnSeconds,
+        hudInvuln: window.__HD__.multiplayerHud()?.invulnSeconds ?? null,
+        invulnShown: el?.classList.contains('hd-show') ?? false,
+        remoteInvulnerable: st.remotes[0]?.invulnerable ?? null,
+        remoteHp: st.remotes[0]?.hp ?? null,
+      };
+    });
+    check(
+      'w22 browser: invulnerability chip hides and remote INVULN flag clears after 1.5 s',
+      cleared.invulnSeconds === 0 &&
+        cleared.hudInvuln === 0 &&
+        cleared.invulnShown === false &&
+        cleared.remoteInvulnerable === false &&
+        Math.abs((cleared.remoteHp ?? 0) - 72) <= 0.2,
+      fmt(cleared),
+    );
+
+    // ---- non-lethal hit after invulnerability chips HP + updates HUD -------
+    // The host respawned ~14 m upstream, so walk the rival beside its new pose
+    // before reporting the 10 m/s side contact.
+    const postRespawnPose = await W.page.evaluate(() => {
+      const p = window.__HD__.physics();
+      return { x: p.x, z: p.z, yaw: p.yaw };
+    });
+    await moveRexBesideHost(postRespawnPose.x, postRespawnPose.z, postRespawnPose.yaw);
+    R.send(carHit(pre.wId, 10));
+    await W.page.waitForFunction(
+      (wId) => {
+        const st = window.__HD__?.multiplayer();
+        const value = (document.querySelector('.hd-damage-value')?.textContent ?? '').trim();
+        return (
+          !!st &&
+          !!st.local &&
+          st.local.wrecked === false &&
+          st.local.hp < 42 &&
+          st.lastEvent?.type === 'damage' &&
+          st.lastEvent?.id === wId &&
+          value === '57%' &&
+          st.remotes.length === 1 &&
+          st.remotes[0].hp < 67
+        );
+      },
+      pre.wId,
+      { timeout: 4000 },
+    );
+    const chipped = await W.page.evaluate((wId) => {
+      const st = window.__HD__.multiplayer();
+      const remote = st.remotes[0];
+      const ev = st.lastEvent;
+      return {
+        hp: st.local.hp,
+        wrecked: st.local.wrecked,
+        controlsLocked: st.local.controlsLocked,
+        damageText: (document.querySelector('.hd-damage-value')?.textContent ?? '').trim(),
+        healthText: (document.querySelector('.hd-health-value')?.textContent ?? '').trim(),
+        damageWrecked: document.querySelector('.hd-damage')?.classList.contains('hd-wrecked') ?? false,
+        damageWarn: document.querySelector('.hd-damage')?.classList.contains('hd-hp-warn') ?? false,
+        lastEvent: ev
+          ? {
+              type: ev.type,
+              id: ev.id ?? null,
+              amount: ev.amount ?? null,
+              hp: ev.hp ?? null,
+              by: ev.by ?? null,
+              kind: ev.kind ?? null,
+              closingSpeed: ev.closingSpeed ?? null,
+            }
+          : null,
+        remote: remote ? { hp: remote.hp, wrecked: remote.wrecked, invulnerable: remote.invulnerable } : null,
+      };
+    }, pre.wId);
+    check(
+      'w22 browser: non-lethal side hit after invulnerability chips local HP (54 -> ~38.6) with HUD damage feedback',
+      chipped.wrecked === false &&
+        chipped.controlsLocked === false &&
+        Math.abs(chipped.hp - 38.62) <= 0.25 &&
+        chipped.lastEvent?.type === 'damage' &&
+        chipped.lastEvent?.id === pre.wId &&
+        chipped.lastEvent?.by === rId &&
+        chipped.lastEvent?.kind === 'car' &&
+        chipped.lastEvent?.closingSpeed === 10 &&
+        Math.abs((chipped.lastEvent?.amount ?? 0) - 15.38) <= 0.25 &&
+        Math.abs((chipped.lastEvent?.hp ?? 0) - 38.62) <= 0.25 &&
+        chipped.damageText === '57%' &&
+        chipped.healthText === '39 / 90 HP' &&
+        chipped.damageWrecked === false &&
+        chipped.damageWarn === true &&
+        chipped.remote?.wrecked === false &&
+        chipped.remote?.invulnerable === false &&
+        Math.abs((chipped.remote?.hp ?? 0) - 64.35) <= 0.3,
+      fmt(chipped),
+    );
+
+    check(
+      'w22 browser: no console errors or page errors during damage/wreck/respawn flow',
+      W.issues.length === 0,
+      W.issues.length === 0
+        ? W.warnings.length
+          ? `warnings: ${W.warnings.slice(0, 3).join(' | ')}`
+          : 'clean'
+        : W.issues.slice(0, 5).join(' | '),
+    );
+  } finally {
+    if (R) {
+      try {
+        R.send({ t: 'leave' });
+      } catch {
+        /* already closed */
+      }
+      R.close();
+    }
+    await W.context.close().catch(() => {});
   }
 }
