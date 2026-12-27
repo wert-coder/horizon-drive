@@ -51,15 +51,17 @@ anywhere, chase speed, drift the mountain loops. No install, no download,
 | M4 | QA | No console errors, save round-trip verified, perf target met |
 | M5 | Stretch | Photo mode, time-trial checkpoints, weather, radio |
 
-### Future milestones (proposed, planning only — awaiting approval)
+### Future milestones (approved direction — planning only, no code yet)
 
 | ID | Milestone | Plan | Acceptance (summary) |
 |----|-----------|------|----------------------|
-| M6 | **Surroundings Overhaul** | [`docs/plans/surroundings-overhaul.md`](plans/surroundings-overhaul.md) | One shared deterministic environment system (current look → suburbs, dense city, forest, mountains, coast, desert/farmland) across every mode; gradual ground/prop/atmosphere blends with no pop-in; roads, lanes, barriers, collisions, timers and records unchanged; matching colliders; minimaps match; streaming/phone budgets hold |
-| M7 | **HUD and UI/UX Overhaul** | [`docs/plans/hud-ui-overhaul.md`](plans/hud-ui-overhaul.md) | Screen-by-screen audit done; one consistent design system, mode-aware HUD readable at speed day/night, clear damage/warning feedback, simple keyboard/gamepad/touch menu flow, phone layouts with safe areas, HUD scale/high-contrast/reduced-motion; delivered in small phases with QA scripts |
+| M6 | **Surroundings Overhaul** | [`docs/plans/surroundings-overhaul.md`](plans/surroundings-overhaul.md) | One shared deterministic environment system (current look → suburbs, dense city, forest, mountains, coast, desert, farmland) across every mode; gradual ground/prop/atmosphere blends with no pop-in; environment-specific traffic mixes (counts/lanes/speeds unchanged); roads, lanes, barriers, collisions, timers and records unchanged; matching colliders; minimaps match; streaming/phone budgets hold |
+| M7 | **HUD and UI/UX Overhaul** | [`docs/plans/hud-ui-overhaul.md`](plans/hud-ui-overhaul.md) | Screen-by-screen audit done; "Pit Board" direction (flat paper menus + opaque dark timing-board HUD) and rendered mockups; one consistent design system, mode-aware HUD readable at speed day/night, clear damage/warning feedback, simple keyboard/gamepad/touch menu flow, phone layouts with safe areas, HUD scale/high-contrast/reduced-motion; delivered in small phases with QA scripts |
 
-Neither milestone is approved or scheduled yet; both plans list open
-questions that need answers before any game code changes.
+Surroundings Overhaul is approved (2026-12-27) and Phase 1 may start on a
+feature branch. HUD/UI/UX Overhaul has its direction ("Pit Board") and
+phased order approved; rendered mockups in `docs/plans/mockups/` are
+ready for sign-off before Phase 1 starts. Neither has code yet.
 
 ## Quality bar
 

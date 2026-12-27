@@ -33,8 +33,9 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not deployed; Surroundings
-+ HUD/UI/UX overhaul plans drafted, awaiting approval).
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not
+deployed; Surroundings Overhaul plan approved; HUD/UI/UX direction revised
+to "Pit Board" with rendered mockups pending sign-off — docs only).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -721,14 +722,23 @@ integration, QA and commits.
    endless fleet and bridges exist.
 6. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    ghost replay.
-7. **Future milestone plans awaiting approval** (docs only, no code yet;
-   branch `docs/surroundings-overhaul`): `docs/plans/surroundings-overhaul.md`
-   (PLAN M6 — shared environment system across every mode, Phase 1 = Endless
-   current look → dense city) and `docs/plans/hud-ui-overhaul.md` (PLAN M7 —
-   screen-by-screen UI audit + proposed "Horizon Instrument" direction,
-   layout sketches and phases 0–7). Tasks `SO-xx` / `UIX-xx` in
-   `docs/TASKS.md`; both need answers to their open questions before any
-   implementation starts.
+7. **Future milestone plans** (docs only, no code yet; branch
+   `docs/surroundings-overhaul`):
+   - `docs/plans/surroundings-overhaul.md` (PLAN M6) — **approved
+     2026-12-27**: one shared deterministic environment system across every
+     mode (current look, suburbs, city, forest, mountains, coast, desert,
+     farmland) + environment-specific traffic mixes, solid scenery with
+     colliders; Phase 1 = Endless `temperate` 0–800 m → 280 m blend →
+     `city`; phases `SO-01…SO-06` in `docs/TASKS.md`. Phase 1 may start on
+     a feature branch.
+   - `docs/plans/hud-ui-overhaul.md` (PLAN M7) — audit complete; decisions
+     recorded 2026-12-27 and **direction changed to \"Pit Board\"** (flat
+     ink-on-paper menus + opaque dark timing-board HUD, vermilion signal
+     colour, no glass/glow); rendered mockups in `docs/plans/mockups/`
+     (16 PNGs + HTML source) awaiting mockup sign-off before Phase 1.
+     Pause has no mode switching (modes only on Title); HUD scale S/M/L,
+     High contrast, Reduced motion, FPS toggle approved. Phases `UIX-01…07`
+     in `docs/TASKS.md` (land W22 first).
 
 ## Known issues
 

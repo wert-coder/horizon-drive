@@ -764,18 +764,24 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   config, but production remains v0.7.0 until the v0.8.0 release. The game
   bundle is unchanged by W20; only same-origin multiplayer routes exist.
 
-## Future milestones (proposed, planning only — awaiting approval)
+## Future milestones (approved direction, planning only — no code yet)
 
-- **Surroundings Overhaul** (`docs/plans/surroundings-overhaul.md`, PLAN M6):
-  adds pure `src/shared/environments.ts` (environment ids, deterministic
-  route/region samplers, weights) and `src/world/environment-runtime.ts`
-  (palette/fog/light blending), extends `src/world/{terrain,props,roads,sky}.ts`,
-  `src/game/{endless,sprint,circuit}.ts`, `src/ui/hud.ts` (minimap region
-  tint) and `src/main.ts` hooks; roads, barriers, race rules, physics and
-  `src/net/*` stay untouched. New `qa:surroundings` suite.
-- **HUD and UI/UX Overhaul** (`docs/plans/hud-ui-overhaul.md`, PLAN M7):
-  one token layer and shared UI primitives replacing the `--hd-*`/`--ht-*`/
-  `--sp-*` split, mode-aware HUD components, unified minimap/notification
-  system, settings schema additions (HUD scale, high contrast, reduced
-  motion) with additive save migration, and accessibility layers (live
-  regions, focus/gamepad menu navigation). No new dependencies.
+- **Surroundings Overhaul** (`docs/plans/surroundings-overhaul.md`, PLAN M6;
+  approved 2026-12-27): adds pure `src/shared/environments.ts` (environment
+  ids, deterministic route/region samplers, weights) and
+  `src/world/environment-runtime.ts` (palette/fog/light blending), extends
+  `src/world/{terrain,props,roads,sky}.ts`, `src/game/{endless,sprint,circuit}.ts`,
+  `src/world/traffic.ts` + `lane-ai.ts` (environment-specific traffic mixes;
+  counts/lanes/speeds unchanged), `src/ui/hud.ts` (minimap region tint) and
+  `src/main.ts` hooks; roads, barriers, race rules, physics and `src/net/*`
+  stay untouched. New `qa:surroundings` suite.
+- **HUD and UI/UX Overhaul** (`docs/plans/hud-ui-overhaul.md`, PLAN M7;
+  \"Pit Board\" direction + rendered mockups in `docs/plans/mockups/`,
+  awaiting mockup sign-off): one \"Pit Board\" token layer (paper/board/
+  signal/type/space; no `backdrop-filter`) and shared UI primitives
+  replacing the `--hd-*`/`--ht-*`/`--sp-*` split, mode-aware HUD components
+  (opaque timing boards: SpeedTower + HealthRule + RoadbookMap), unified
+  minimap/notification system, settings schema additions (HUD scale, high
+  contrast, reduced motion, FPS toggle) with additive save migration, and
+  accessibility layers (live regions, focus/gamepad menu navigation). No
+  new dependencies.

@@ -1,10 +1,13 @@
 # Surroundings Overhaul — future milestone plan
 
-Status: **proposal, planning only — awaiting approval.** No game code has been
-changed. Branch: `docs/surroundings-overhaul` (branched from `main` at
-`bdf3034`, v0.7.0 + W21 docs). This document and the matching entries in
-`docs/PLAN.md`, `docs/TASKS.md`, `docs/STATE.md` and `docs/ARCHITECTURE.md`
-are the only deliverables.
+Status: **direction approved 2026-12-27; planning only, no game code changed
+yet.** Answers to the open questions are recorded in §7 (including the one
+decision left to the orchestrator: desert and farmland stay two separate
+environments sharing one dry/agricultural family). Branch:
+`docs/surroundings-overhaul` (branched from `main` at `bdf3034`, v0.7.0 + W21
+docs). This document and the matching entries in `docs/PLAN.md`,
+`docs/TASKS.md`, `docs/STATE.md` and `docs/ARCHITECTURE.md` are the only
+deliverables.
 
 Goal: the scenery around the player changes naturally as they drive — from
 today's look into suburbs, dense city, forest, mountains, coast and
@@ -51,16 +54,20 @@ ground treatment + atmosphere bias*, not a separate engine.
 | `forest` | Forest | Dark forest floor, moss patches, needles | Dense conifers + birches, ferns, logs, stumps | Timber yard/clearings, trail markers, ranger huts (sparse) | Cooler green, soft mist |
 | `mountains` | Mountains | Rock/scree, sparse alpine grass, snow caps on high slopes | Alpine pines, low shrubs | Rock outcrops/faces, retaining walls, hazard posts, viewpoint signs, snow poles | Cooler, thinner air, snow glare handling |
 | `coast` | Coast | Sand, dunes, wet shoreline, cliffs | Grass tufts, coastal shrubs, few palms/pines | Beach huts, piers (outside road), railings, lighthouses/beacons, fishing props, boats | Brighter blue haze, sea horizon tint |
-| `desert`* | Desert | Sand, cracked earth, red/orange rock | Cacti, dry scrub | Mesas/buttes, rock arches, water towers, roadside service signs | Warm haze |
-| `farmland`* | Farmland | Crop fields, tilled soil, pasture | Crop rows, orchard trees, hedgerows | Barns, silos, windmills, hay bales, fences, farmhouses | Golden warm tint |
+| `desert`† | Desert | Sand, cracked earth, red/orange rock | Cacti, dry scrub | Mesas/buttes, rock arches, water towers, roadside service signs | Warm haze |
+| `farmland`† | Farmland | Crop fields, tilled soil, pasture | Crop rows, orchard trees, hedgerows | Barns, silos, windmills, hay bales, fences, farmhouses | Golden warm tint |
 
-\* The request lists "desert/farmland" as one item. The plan proposes two
-distinct sub-environments under one dry/agricultural family; they can ship as
-one blended `drylands` environment if preferred (see Open questions).
+† Decided 2026-12-27: desert and farmland ship as **two separate
+environments** sharing one dry/agricultural family (same dry palette
+helpers, different props/vehicles/atmosphere). `desert` and `farmland` are
+neighbours in the adjacency graph and both can blend to/from `temperate`,
+`coast`, `suburbs` or each other.
 
 Features that never change per environment: time-of-day cycle, sun/moon
-path, traffic counts/lanes/speeds, road width/profile, collision rules,
-damage numbers, control feel, camera rigs.
+path, **traffic counts, lanes, spacing and speeds**, road width/profile,
+collision rules, damage numbers, control feel, camera rigs. Only the
+**traffic mix** (which body types/colours/paint families appear) follows the
+environment — see §2.7.
 
 ---
 
@@ -140,20 +147,23 @@ and radii, optionally a seeded noise warp for organic borders) defined in
 the shared contract or a small pure data module. It returns up to three
 weights at any `(x, z)`.
 
-Initial mapping proposal (keeps every existing road and landmark):
+Approved mapping (2026-12-27; keeps every existing road and landmark):
 
 | Existing area | Environment(s) |
 |---|---|
-| Town cluster + town loop | `city` core blending out into `suburbs` |
+| Town cluster + town loop | **Expanded** `city` core (larger skyline around the existing town footprint, still outside road corridors) blending out into `suburbs` |
 | Mountain loop and high ground | `mountains`, upper slopes snow |
 | Valley forest loop | `forest` |
 | Perimeter / low coastline | `coast` |
 | Open fields between town and valley | `farmland` |
-| Far dry corner(s) | `desert` (optional; see Open questions) |
+| Far dry corner(s) | `desert` |
 
 Existing landmarks stay where they are and keep working; only their
 surrounding dressing changes per region. All existing road splines, lane
-centres, paint and colliders are unchanged.
+centres, paint and colliders are unchanged. The expanded town skyline grows
+into the surrounding open fringe (existing town buildings and landmark
+colliders stay; new towers sit beyond the road corridors and follow the same
+reachable-collider rule).
 
 ### 2.4 How transitions work (no pop-in)
 
@@ -165,8 +175,7 @@ Two layers, both driven by the same weight sample:
    - road shoulder/dirt strip colour and roadside scatter density;
    - sky/fog/ambient/grade bias multipliers (fog density stays inside the
      existing min/max so draw distance never visibly jumps);
-   - minimap region tint;
-   - optional ambient audio bed crossfade (only if approved, see questions).
+   - minimap region tint.
 2. **Discrete content** (props, buildings, trees, rocks, lamps):
    - The world is divided into deterministic cells (Endless already has
      chunks; Free Roam uses a fixed grid; Sprint reuses endless chunks along
@@ -221,6 +230,33 @@ geometry/paint/barriers are never part of the transition.
 - **Boundary**: the static island boundary barrier and Endless corridor
   rails are unchanged.
 
+### 2.7 Environment-specific traffic mix (approved 2026-12-27)
+
+Traffic **counts, lanes, spacing, speeds, AI and collision behaviour stay
+identical** across environments; only the *distribution* of body types and
+paint families changes to match the surroundings. The mix is derived from the
+same deterministic weight sample at the vehicle's spawn/route position (and
+a seeded per-vehicle hash), so replays, save/resume and multiplayer see the
+same kinds of vehicles.
+
+| Environment | Suggested mix bias (tuned in Phase 1/2 screenshots) |
+|---|---|
+| `temperate` | Today's fleet mix (baseline) |
+| `suburbs` | More hatchbacks and compact sedans; light/neutral paints, a few bright colours |
+| `city` | More sedans and delivery vans/taxis-style colours (checker/roof-sign accents as visual-only variants); tighter palette of blacks, whites, greys, yellows, blues |
+| `forest` | More pickups/4x4s and muted greens/browns |
+| `mountains` | More 4x4s/pickups, light/silver/white paints, roof-rack visual variant allowed |
+| `coast` | More vans/hatchbacks and bright surf/pastel paints |
+| `desert` | More pickups/4x4s, sun-faded earth tones/tans/reds |
+| `farmland` | More pickups, vans and utility colours (greens/tans/reds) |
+
+- Implemented as a small visual variant table in the traffic spawn path; no
+  new vehicle meshes beyond shared low-poly traffic variants, instanced like
+  today. If a mix change needs new traffic geometry, it counts against the
+  same cell/draw budgets and is introduced in Phase 2.
+- Traffic is absent in Horizon Ring (as today) and unchanged in rules in
+  Sprint/Free Roam/Endless.
+
 ---
 
 ## 3. What each mode gets
@@ -233,23 +269,26 @@ geometry/paint/barriers are never part of the transition.
 - Existing phased chunk streaming builds each chunk with its environment
   prop set; outer terrain tiles receive matching palette/coast water/snow
   bias; viaducts keep their current geometry and barriers.
-- Traffic count/lanes/speeds stay unchanged; city blocks must not intrude
-  into the 3+3 highway corridor or the visible shoulder; buildings sit
-  behind the existing guardrails on the outer terrain, with colliders only
-  where reachable (if off-road remains out of bounds, buildings are
-  visual, but any new reachable prop is solid).
+- Traffic count/lanes/speeds stay unchanged; the traffic **mix** follows the
+  environment (§2.7, introduced for all environments in Phase 2). City
+  blocks must not intrude into the 3+3 highway corridor or the visible
+  shoulder; buildings sit behind the existing guardrails on the outer
+  terrain, with colliders only where reachable (if off-road remains out of
+  bounds, buildings are visual, but any new reachable prop is solid).
 - Minimap ribbon picks up region tint; `ENDLESS` label/distance unchanged.
 
 ### 3.2 Free Roam island
 
 - 2D region field with soft borders; all 10 existing splines, junctions,
   landmarks, colliders and town buildings stay.
-- Town = `city` core + `suburbs` fringe; mountain loop = `mountains`;
-  valley loop = `forest`; shoreline = `coast`; open interior = `farmland`
-  (and `desert` corner if approved).
+- Town = expanded `city` core (larger skyline around the existing town) +
+  `suburbs` fringe; mountain loop = `mountains`; valley loop = `forest`;
+  shoreline = `coast`; open interior = `farmland`; far dry corner(s) =
+  `desert`.
 - Generic scatter swaps to per-region prop families while keeping the same
   total instance budget per cell; new solid props are collidered; existing
-  landmark colliders untouched.
+  landmark colliders untouched. Traffic keeps existing counts/lanes/speeds
+  and uses the environment mix (§2.7).
 - Minimap gains region tint under the road raster; save/continue and
   pause/resume show identical surroundings.
 
@@ -293,6 +332,7 @@ geometry/paint/barriers are never part of the transition.
 | `src/world/props.ts` | world | Per-environment prop/building families, cell builders, collider emission, budget caps | High (biggest content + perf) |
 | `src/world/roads.ts` | world | Shoulder/verge palette only; no geometry/profile changes | Low |
 | `src/world/sky.ts` | world | Fog/ambient/grade multipliers blended by weights; keep time-of-day intact | Medium |
+| `src/world/traffic.ts` (+ `lane-ai.ts` spawn helpers) | world/traffic | Environment-aware traffic mix (body type/paint variant distribution only; counts/lanes/speeds/AI untouched) | Medium |
 | `src/game/endless.ts` | endless | Route environment per chunk, cell builder dispatch, prefetch/look-ahead, tint for outer tiles/minimap | High |
 | `src/game/sprint.ts` | sprint | Arc sampling, gate/beacon readability guards; no rule/timer changes | Low–Medium |
 | `src/game/circuit.ts` | circuit | Loop section map, off-barrier scenery builders, map tint | Medium |
@@ -300,8 +340,7 @@ geometry/paint/barriers are never part of the transition.
 | `src/main.ts` | orchestrator | Wire mode environment adapters, smoke/QA hooks (`__HD__.environments`, snapshot fields) | Medium |
 | `src/core/types.ts` | orchestrator | Additive snapshot/QA types | Low |
 | `src/save/save.ts` | systems | No new required fields; verify round-trip determinism (optional env version only if a future change needs it) | Low |
-| `scripts/qa-surroundings.mjs` (new), `package.json` script `qa:surroundings` | orchestrator/QA | Determinism, blend, collider coverage, minimap tint, budget and gate-visibility checks | Low |
-| `src/audio/*` (optional) | audio | Ambient bed crossfade only if approved | Low |
+| `scripts/qa-surroundings.mjs` (new), `package.json` script `qa:surroundings` | orchestrator/QA | Determinism, blend, collider coverage, minimap tint, traffic-mix invariants, budget and gate-visibility checks | Low |
 
 No changes planned in `src/vehicle/*`, `src/camera/*`, `src/shared/race-rules.ts`,
 `src/net/*`, `worker/*`, or the road profile contract.
@@ -322,6 +361,7 @@ No changes planned in `src/vehicle/*`, `src/camera/*`, `src/shared/race-rules.ts
 | Phone memory / thermals | Higher prop density and more unique materials | Low-quality mode lowers scatter density/LOD distances; texture atlas caps; reuse the same geometry caches; no per-frame allocations in hot paths | `qa:mobile` (frame budget + console), manual phone pass |
 | Fog/sky jumps | Blend could shorten visibility abruptly | Fog density/exponent range clamped; bias weighted smoothly; color grade interpolated in linear space | Visual sweep at 0/25/50/75/100% blend |
 | Determinism drift | Seeded border noise could depend on draw order | Pure hash functions; all iteration by integer cell/arc index; single sampler used by world and minimap | `qa:surroundings` hash repeat + save/reload check |
+| Traffic mix regressions | Mix code could change spawn counts/lanes/speeds or allocate per frame | Mix only picks visual body/paint variants at spawn from the cached weight sample; pooled/reused entries; counts/lanes/speeds untouched; no new meshes unless instanced within budget | `qa:lanes`, `qa:endless`, `qa:surroundings` (counts/lanes/speeds + deterministic mix), `qa:mobile` |
 | Regression in existing modes | Touching chunk/road code could break sprint gates, circuit barriers, lanes | Additive builders; roads/profiles/race rules untouched; run full serial matrix each phase | Full matrix gate per phase |
 
 ---
@@ -336,10 +376,10 @@ matrix** before commit/merge approval; update `docs/QA.md`, `docs/STATE.md`,
 
 | Phase | Scope | Key deliverables | Exit criteria | Required QA |
 |---|---|---|---|---|
-| **0 — Planning approval** | This plan + docs only | Roster/seeds/order/region map approved; questions in §7 answered | User approves direction and open questions | Docs only (PII grep, no build needed beyond existing green tree) |
-| **1 — Endless: baseline → city** | One transition only, in Endless Highway: `temperate` 0–800 m, smooth 280 m blend to `city` from 800–1,080 m, `city` thereafter | `environments.ts` contract + route sampler; runtime palette/fog blending; city prop family (instanced towers/storefronts/street lamps/signs/planters) + cell builder; shoulder/terrain palette; prefetch & double-buffer chunk swap; minimap region tint; QA hooks + `qa:surroundings` core checks | Driving the transition shows ground/vegetation/props/lighting/fog blending gradually with no near pop-in; all new solid city props collidered; roads/lanes/barriers/traffic unchanged; save/reload at s=600 and s=1,000 shows identical transition and city; draw calls/tris/frame slices within budget incl. mobile viewport | `npm run check`, `check:worker`, `build`, `qa:surroundings`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`; full serial matrix before merge |
-| **2 — Endless: full roster & ordering** | Suburbs, forest, mountains, coast, desert/farmland plus all pairwise blends and the seeded sensible deck | Remaining prop/environment families, adjacency rules, long-drive script, low-quality density tuning | Long drive cycles all environments in sensible order; every adjacent pair blends cleanly; no immediate repeats; all gates/tiers of budgets hold | Above plus `qa:surroundings` full-pair sweep, `qa:handling`, `qa:damage`, `qa:pov`; full serial matrix |
-| **3 — Free Roam island regions** | 2D region sampler + region map; town→city/suburbs, mountain loop→mountains, valley→forest, shore→coast, interior→farmland (desert per approval) | 2D region field, terrain/prop/minimap region layers, modified scatter with colliders, preserved landmarks/roads | Drive across island borders: gradual ground/prop/atmosphere changes; all roads, landmarks, colliders, traffic lanes unchanged; minimap matches each region; save/reload identical | `qa:surroundings`, `qa`, `qa:aaa`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:damage`, `qa:visual`, `qa:mobile`, `qa:pov`; full serial matrix |
+| **0 — Planning approval** | This plan + docs only | Roster/seeds/order/region map approved; questions in §7 answered 2026-12-27 | Decisions recorded in §7 | Docs only (PII grep, no build needed beyond existing green tree) |
+| **1 — Endless: baseline → city** | One transition only, in Endless Highway: `temperate` 0–800 m, smooth 280 m blend to `city` from 800–1,080 m, `city` thereafter | `environments.ts` contract + route sampler; runtime palette/fog blending; city prop family (instanced towers/storefronts/street lamps/signs/planters) + cell builder; shoulder/terrain palette; prefetch & double-buffer chunk swap; minimap region tint; QA hooks + `qa:surroundings` core checks | Driving the transition shows ground/vegetation/props/lighting/fog blending gradually with no near pop-in; all new solid city props collidered; roads/lanes/barriers/traffic counts+speeds unchanged; save/reload at s=600 and s=1,000 shows identical transition and city; draw calls/tris/frame slices within budget incl. mobile viewport | `npm run check`, `check:worker`, `build`, `qa:surroundings`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`; full serial matrix before merge |
+| **2 — Endless: full roster & ordering** | Suburbs, forest, mountains, coast, desert, farmland plus all pairwise blends, the seeded sensible deck and environment traffic mixes | Remaining prop/environment families, adjacency rules, long-drive script, traffic mix variants (§2.7), low-quality density tuning | Long drive cycles all environments in sensible order; every adjacent pair blends cleanly; no immediate repeats; traffic counts/lanes/speeds unchanged while body/paint mix follows the environment deterministically; all gates/tiers of budgets hold | Above plus `qa:surroundings` full-pair sweep + traffic-mix checks, `qa:handling`, `qa:damage`, `qa:pov`; full serial matrix |
+| **3 — Free Roam island regions** | 2D region sampler + region map; expanded town city core/skyline + suburbs, mountain loop→mountains, valley→forest, shore→coast, interior→farmland, dry corner→desert; traffic mix | 2D region field, terrain/prop/minimap region layers, modified scatter with colliders, expanded town skyline, preserved landmarks/roads, traffic mix | Drive across island borders: gradual ground/prop/atmosphere changes; all roads, landmarks, existing colliders, traffic counts/lanes/speeds unchanged; minimap matches each region; save/reload identical | `qa:surroundings`, `qa`, `qa:aaa`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:damage`, `qa:visual`, `qa:mobile`, `qa:pov`; full serial matrix |
 | **4 — Horizon Sprint** | Route map over `highway-sprint`; 4–5 environments across 10 gates; blends between gates; gate/beacon readability | Sprint arc script, gate visibility guards, minimap region tint | All gates visible/legible in every atmosphere/day-night; gate arcs/corridor/timer/records/colliders byte-identical; `qa:sprint` passes untouched; transitions look gradual | `qa:surroundings`, `qa:sprint`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`; full serial matrix |
 | **5 — Horizon Ring (Time Trial + MP)** | Closed-loop section map; outside-barrier scenery for 4 sections; circuit minimap tint; same in multiplayer | Ring section script + builders, barrier/runoff untouched, minimap tint, deterministic client parity | Track/runoff/barriers/colliders/sector lines/timing/records unchanged; scenery changes outside barriers; `qa:circuit` invariant checks pass; all clients see same sections; driver POV not blocked | `qa:surroundings`, `qa:circuit`, `qa:race`, `qa:visual`, `qa:mobile`, `qa:solid`, `qa:damage`, `qa:pov`; full serial matrix |
 | **6 — Polish, perf & release** | Phone tuning, LOD/density caps, visual sweep day/night/weatherless, docs, handoff, release process | Final tuning, full docs, release prep on its own branch per `docs/RELEASES.md` | Full 18-suite matrix green with 0 console issues; live QA green after approved release; docs synced | Full local matrix + live QA matrix after approved deploy |
@@ -364,41 +404,50 @@ matrix** before commit/merge approval; update `docs/QA.md`, `docs/STATE.md`,
   and player markers present.
 - Gate visibility: in Sprint/Ring, next gate is rendered/visible at capture
   range under every environment's fog bias (day/night).
+- Traffic mix: counts, lanes and speeds identical to baseline; visual
+  mix deterministic per position/cell seed; mix responds to dominant
+  environment weights.
 - Budget: frame build slice, draw calls/triangles, program count at high and
   low quality on desktop + phone viewport.
 
 ---
 
-## 7. Open questions (need answers before Phase 1)
+## 7. Decisions (answered 2026-12-27 — approval gate closed)
 
-1. **Desert and farmland**: keep as two separate environments or ship one
-   combined `drylands`/`desert-farmland` environment?
-2. **Free Roam mapping**: approve the proposed mapping in §2.3 (town =
-   city/suburbs, mountain loop = mountains, valley loop = forest, shoreline
-   = coast, open interior = farmland, optional desert corner)? Should the
-   existing town remain the only dense-city core, or get an expanded
-   skyline?
-3. **Endless order**: approve the seeded sensible-deck approach (opening
-   800 m baseline, then blocks of 1.2–2.4 km with 280 m blends), or do you
-   want a fixed repeating order? Any environment you want earlier in the
-   first cycle (after the Phase 1 city)?
-4. **Horizon Ring**: 4 sections around the loop (circuit/suburbs, forest,
-   mountains, coast) — confirm count and which ones; scenery strictly
-   outside the existing barriers?
-5. **Scope of environment effects**: visuals only (terrain, props, sky/fog
-   tint, minimap) or also environment-specific traffic mixes / wildlife /
-   ambient audio beds? Default plan is visuals + optional ambient beds.
-6. **Weather/seasons**: out of scope for this milestone (no rain/snow
-   simulation, no season changes). Confirm.
-7. **New solid scenery**: confirm that adding solid buildings/trees/rocks/
-   lamps outside the road corridor is wanted (roads/barriers unchanged) and
-   that every reachable one gets a matching collider, while off-road driving
-   stays governed by existing terrain/boundary rules.
-8. **Phase 1 transition tuning**: start baseline 0–800 m with a 280 m blend
-   into city, then city held for the rest of that phase — ok, or different
-   distances?
-9. **Target release**: should this be its own milestone release after
-   v0.8.0 (e.g. next minor) once approved, with normal full QA + live
-   verification? No version number is assumed here.
+User answers recorded verbatim in intent; where the answer was "idk / decide",
+the orchestrator chose and noted it.
 
-No implementation starts until these are answered and the plan is approved.
+1. **Desert and farmland** (user: idk): **two separate environments**
+   (`desert`, `farmland`) sharing one dry/agricultural palette helper and
+   neighbouring each other in the adjacency graph.
+2. **Free Roam mapping** (user: "expand ig"): approved, and the town's
+   `city` core is **expanded** with a larger skyline around the existing
+   town footprint while preserving all existing roads, landmarks and
+   building colliders.
+3. **Endless order** (user: "random works, no preference"): deterministic
+   seeded sensible deck (opening 800 m baseline, blocks 1.2–2.4 km, 280 m
+   blends, adjacency rules), no fixed repeating order; the seed is committed
+   so save/resume and multiplayer stay deterministic.
+4. **Horizon Ring** (user: ok): 4 sections around the loop (circuit/suburbs,
+   forest, mountains, coast), scenery strictly outside the existing
+   barriers.
+5. **Scope of environment effects** (user: "traffic mix as well"): visuals
+   (terrain, props, sky/fog tint, minimap) **plus environment-specific
+   traffic mixes** (§2.7). Wildlife and ambient audio beds are not part of
+   this milestone.
+6. **Weather/seasons** (user: ok/idk): out of scope — no rain/snow
+   simulation, no season changes.
+7. **New solid scenery** (user: confirm): solid buildings/trees/rocks/lamps
+   outside the road corridor are wanted (roads/barriers unchanged) and every
+   reachable one gets a matching collider; off-road driving stays governed
+   by existing terrain/boundary rules.
+8. **Phase 1 transition tuning** (user: ok): baseline 0–800 m, 280 m blend
+   into city, then city held for the rest of Phase 1.
+9. **Target release** (user: ok/idk): its own milestone release after
+   v0.8.0 once all phases pass, following the normal release/approval
+   process; no version number is committed here.
+
+**Approval status:** plan approved 2026-12-27; Phase 1 may start on a feature
+branch from `main` (or the agreed current base) after the normal idle-machine
+checks; each phase still requires the listed QA + full serial matrix before
+merge approval.

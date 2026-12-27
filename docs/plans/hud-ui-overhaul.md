@@ -1,9 +1,10 @@
-# HUD and UI/UX Overhaul — audit and proposed direction
+# HUD and UI/UX Overhaul — audit, "Pit Board" direction and rendered mockups
 
-Status: **audit complete, proposed design direction — awaiting your approval.**
-Planning only: no game/UI code has been changed. Branch
+Status: **audit complete; answers recorded in §7; design direction revised
+to "Pit Board" (orchestrator decision) and rendered mockups produced
+(§7).** Planning only so far: no game/UI code has been changed. Branch
 `docs/surroundings-overhaul` (from `main` at `bdf3034`, v0.7.0 + W21 merged;
-W22 results/rematch UI is still in flight on `feat/v0.8-w22`).
+W22 results/rematch UI is landing on `feat/v0.8-w22`).
 
 Scope: title screen, garage, pause, settings, Game Over, Sprint finish card,
 in-game HUD (speed, gear, damage, boost, timers, laps/sectors, gate arrow),
@@ -376,76 +377,110 @@ frozen wreck is expensive on phones).
 
 ---
 
-## 4. Proposed design direction — "Horizon Instrument"
+## 4. Design direction — "Pit Board" (orchestrator decision)
 
-A single design system for every screen: **motorsport instrument clusters
-for the driving HUD, editorial cards for menus.** Warm sunset orange stays
-the identity accent; cyan is reserved for telemetry/timing; everything else
-is neutral dark glass with scenery-proof local scrims.
+The first draft proposed a dark-glass "Horizon Instrument" look with orange/
+cyan neon accents. You asked for a different direction and left the choice
+to me, so the direction is now **"Pit Board"**: **printed race programme for
+menus, trackside timing board for the HUD.** It is deliberately flat,
+opaque, typographic and high-contrast — a real departure from glassmorphism
+and glow:
+
+- **Menus are light editorial paper**: warm off-white sheets, black ink
+  text, hairline/solid rules, near-square corners, bold uppercase display
+  type, monospaced numerals, one signal colour (vermilion). No glass,
+  no backdrop blur, no glow.
+- **The driving HUD is a dark timing board**: opaque ink plates (not
+  translucent glass), white tabular numerals, thin white rules,
+  vermilion/amber/red/green used only as signals, with sector purple for
+  best sectors/laps (like real timing towers). Readability does not depend
+  on scenery or time of day because every text surface is opaque.
+- **Numbers are the visual language**: big tabular speed, segment boost
+  bar, thin health rule, timer/lap rows set in monospace. This reads at
+  speed and scales cleanly from phone to desktop.
+- **Cheaper on phones**: no `backdrop-filter`, fewer shadows/gradients;
+  flat fills and 1 px borders.
 
 ### 4.1 Principles
 
 1. **Road first.** No persistent tutorial or debug text. HUD lives in the
    corners; the centre of the screen is reserved for the car, gates and
    momentary alerts only.
-2. **One instrument cluster.** Speed, gear, boost and vehicle health are
-   one visual object (dial + integrated health strip), not two cards.
-   Health is quiet at 100% and expands into a clear, labelled warning
-   when damaged.
-3. **Only what the mode needs.** Mode-aware presets share one component
+2. **Paper vs board.** Menus (title, settings, garage, pause, game over,
+   results) are ink-on-paper sheets; the driving HUD is opaque ink timing
+   boards. You always know whether you are in a menu or driving.
+3. **One timing board.** Speed, gear, boost and vehicle health are one
+   opaque cluster (`SpeedTower` + integrated `HealthRule`), never two
+   floating cards. Health is a quiet rule at 100% and expands into a
+   labelled hazard banner when damaged.
+4. **Only what the mode needs.** Mode-aware presets share one component
    set: Free Roam (minimal), Endless (+distance), Sprint (+timer/gate),
-   Time Trial/Ring (+laps/sectors/position), Multiplayer (+standings,
-   respawn/results). Unused elements are hidden, not greyed out.
-4. **Colour has meaning.** Orange = primary action / boost; cyan =
-   timing & telemetry; amber = caution; red = critical; green = go/ready.
-   Never colour alone — pair with icon + word.
-5. **Readable against any scenery.** Every text cluster has a local
-   gradient/scrim behind it (not a full-screen blur); minimum 4.5:1 for
-   normal text, 3:1 for large text/icons; no text below 11 px on phones,
+   Time Trial/Ring (+laps/sectors), Multiplayer (+position/standings,
+   respawn/results). Unused elements are hidden, not dimmed.
+5. **Colour has meaning, never alone.** Vermilion = primary action /
+   boost / selected; amber = caution; red = critical/danger; green =
+   go/best; purple = personal-best sector; white/ink = neutral. Every
+   state also carries a word, number or icon.
+6. **Readable against any scenery.** Every HUD text cluster sits on an
+   opaque board (94–100% fill) or a solid dim layer; menus use paper/ink.
+   Minimum 4.5:1 for normal text and 3:1 for large text/icons, measured
+   against the actual token surfaces. No text below 11 px on phones /
    12 px on desktop.
-6. **Input parity.** Keyboard, gamepad and touch each get their own glyph
+7. **Input parity.** Keyboard, gamepad and touch each get their own glyph
    hints; every menu action is a real button reachable by focus/DPad and
-   at least 44×44 px (48 px preferred on touch).
-7. **Motion is feedback, not decoration.** 120–220 ms transform/opacity
-   transitions; respect OS + in-game reduced motion; no flashing > 3 Hz;
-   no information conveyed only by animation.
-8. **One source of truth.** Tokens + components in one CSS layer; no new
-   deps; scripts remain procedural/inline SVG; selectors required by QA
-   stay frozen.
+   at least 44×44 px (48 px for primary and touch driving controls).
+8. **Motion is feedback, not decoration.** 120–220 ms transitions; respect
+   OS and in-game reduced motion; no flashing > 3 Hz; no information
+   conveyed only by animation.
+9. **One source of truth.** Tokens + components live in one CSS layer; no
+   new dependencies; icons are inline SVG/procedural; QA selectors stay
+   frozen.
 
 ### 4.2 Design tokens (target)
 
 | Token family | Proposal |
 |---|---|
-| Type | `display` 48–56 / `h1` 32 / `h2` 24 / `h3` 18 / `body` 14 / `body-sm` 13 / `label` 11 uppercase tracked ≤0.08em / `micro` 11 floor. Numeric: tabular mono, sizes 56 / 36 / 22 / 15. System UI stack (`system-ui, -apple-system, "Segoe UI", Roboto, …`) — no external fonts. Weights 500/600/700. Line heights 1.1 display, 1.45 body. |
+| Type | UI stack `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`; mono stack `ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace`. Display 44–56 px weight 800 uppercase, tracking −0.02em; h1 30; h2 22; h3 17; body 14; body-sm 13; label 11–12 uppercase tracking 0.08em; numeric mono, `font-variant-numeric: tabular-nums`. Weights 500/700/800. Line height 1.05 display, 1.45 body. |
 | Spacing | 4-pt grid: 4, 8, 12, 16, 20, 24, 32, 40, 48, 64. |
-| Radii | 6 (chips), 12 (controls), 18 (cards), 24 (hero/modal), pill for tags. |
-| Surfaces | `ink #05070c`, card glass `rgba(10,15,24,.78)` / elevated `.88`; borders `rgba(245,247,252,.10)` normal, `.28` high contrast; local scrims as top/bottom gradients over the scene. |
-| Text | primary `#f5f7fc` (~18:1 on ink), secondary `rgba(245,247,252,.80)` (~9:1), tertiary `rgba(245,247,252,.64)` (~5.4:1 on ink card). Retire the 34% tier for text. |
-| Semantic | accent `#ff6a3d` (primary/boost), accent-hi `#ff8156`, cyan `#4dd8ff` (timing/telemetry), caution/amber `#ffb84d`, danger `#ff5a52`, go/green `#4ade80`; each with a 12% tint fill for banners. |
-| Elevation | 1 card / 2 modal / 3 toast; shadows soft `0 18px 60px rgba(0,0,0,.45)`. No full-screen `backdrop-filter` blur on phones; modal scrim = rgba(5,7,12,.55–.72) + subtle gradient. |
-| Motion | fast 120 ms, base 180 ms, slow 260 ms; ease `cubic-bezier(.2,.7,.2,1)`; reduced motion → 0 ms/opacity crossfade only. |
-| Sizes | HUD scale `S 0.9 / M 1.0 / L 1.15` (DOM custom property + canvas draw scale); touch targets ≥ 44 px (48 px for main driving pedals/aux row ≥ 48 px height); modal max-width 520–720 px desktop, 100% minus 16 px margins on phones. |
+| Radii | 2 px (HUD boards), 3 px (buttons/inputs), 6 px (paper panels), 12 px (modal cards); pill only for status chips. |
+| Paper (menus) | Panel `#faf9f5`, page/sheet `#f4f2ec`, ink `#111316`, rule `rgba(17,19,22,.16)` hairline (or solid ink for section rules). No transparency behind text, no blur. |
+| Board (HUD) | Board fill `#090b0e` at 94% (visually opaque), border `rgba(255,255,255,.16)` 1 px, divider `rgba(255,255,255,.10)`. Modal dim = solid `rgba(8,9,11,.66)`, no blur. |
+| Text on paper | Ink `#111316` (~16:1), secondary `#3f444b` (~9:1), tertiary `#636a73` (~5.2:1). |
+| Text on board | Primary `#f5f7fa` (~18:1), secondary `#b9c0c9` (~10:1), muted `#8d96a1` (~5.4:1, large/labels only). |
+| Signal | Vermilion paper `#d92d17` (~4.7:1 with white text / ~4.3:1 as text on paper — use bold/large) and board `#ff5a3c`; caution paper `#8a5a00` / board `#ffc247`; danger paper `#b91f18` / board `#ff6259`; go/best paper `#137a45` / board `#5ce08a`; best-sector purple paper `#6a31c4` / board `#c79bff`. Each paired with word/icon/number. |
+| Elevation | Flat: paper card = 1.5 px ink border + hard offset `0 2px 0 rgba(17,19,22,.18)`; modal = solid dim + `0 24px 64px rgba(0,0,0,.35)`; HUD boards 1 px border only. |
+| Motion | Fast 120 ms, base 180 ms, slow 240 ms; ease `cubic-bezier(.2,.7,.2,1)`; reduced motion → instant/opacity fade ≤ 80 ms. |
+| Sizes | HUD scale S 0.9 / M 1.0 / L 1.15 (DOM custom property + canvas draw scale); touch targets ≥ 44 px, 48 px for primary buttons and the touch aux row; modal max-width 560–720 px desktop, `100% − 24px` phone; safe-area insets respected. |
 
 ### 4.3 Shared components
 
-- **Button** (primary filled orange, secondary glass, ghost, danger),
-  fixed heights 48 px (touch) / 44 px (desktop), optional leading icon,
-  one-line sublabel 12 px (never 5 px), right arrow only when navigating.
-- **IconButton** 44–48 px round/rounded (camera, pause, close).
-- **SegmentedControl** 44 px tall with pressed state + check; used for
-  quality, camera, HUD scale, contrast; works with arrows/DPad.
-- **Slider row** 48 px hit area, 6 px track, 20 px thumb, −/+ steppers for
-  touch/precision, value chip.
-- **Switch row** 52 px tall with 44×28 track, ON/OFF label visible.
-- **Modal/Card** with scrim, title, focus trap, restore focus; bottom
-  sheet on portrait for results/pause if needed.
-- **HUD primitives:** `InstrumentCluster`, `HealthStrip`, `MapDisc`,
-  `ModePanel` (timer / gates / laps / position), `ResultCard`, `Toast`,
-  `Banner` (critical, wrong way, respawned).
-- **Icon set:** one inline SVG family, 20 px stroke icons, 24 px map
-  markers (clock, flag, gauge, shield, boost bolt, map pin, camera, pause,
-  speaker, trophy, wrench).
+- **Button:** primary = solid ink fill, paper text, 3 px radius, 48 px
+  (touch) / 44 px (desktop) height; danger = solid `#b91f18` with white
+  text; secondary = paper fill + 1.5 px ink border; ghost = text + underline
+  on hover/focus. On dark boards the primary uses vermilion with ink text
+  only if contrast ≥ 4.5:1, otherwise white-on-ink. Sublabels are 12 px,
+  single line.
+- **IconButton** 44–48 px square, ink border on paper / 1 px white-16% on
+  board (camera, pause, close, sound).
+- **SegmentedControl** 44 px tall, active segment solid ink with paper text
+  (selected state also shown with a ✓), works with arrows/DPad.
+- **Slider row** 48 px hit area, 4 px ink track, 18 px square thumb, −/+
+  stepper buttons 44 px, mono value chip.
+- **Switch row** 52 px tall, 44×26 px ink/vermilion rocker, visible ON/OFF
+  word.
+- **Paper sheet / Modal:** solid dim (no blur), ink border, title, focus
+  trap, restore focus; bottom sheet on portrait for results/pause if
+  needed.
+- **HUD primitives:** `TimingBoard` (opaque plate), `SpeedTower` (large
+  mono speed + `KM/H` + gear chip + segmented boost bar + health rule),
+  `HealthRule` (thin bar +%; expands to hazard banner at critical),
+  `RoadbookMap` (square map plate: white roads, vermilion route, numbered
+  gate ticks / sector pips), `ModeStrip` (timer / gates / laps / position),
+  `ResultSheet` (paper modal for finish/game over/results/rematch),
+  `ToastRail` (one slot, ink plate with icon + message), `AlertBanner`
+  (critical, wrong-way, respawned).
+- **Icon set:** one inline SVG family, 20 px stroke, square caps (technical
+  drawing feel) plus numbered badges for gates (1–10) and sectors (1–3).
 
 ### 4.4 In-game HUD layout sketches
 
@@ -453,235 +488,245 @@ is neutral dark glass with scenery-proof local scrims.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│ ◷ 10:31 · TEMPERATE                                      (no FPS)      │
+│ ┌──────────────┐                                                       │
+│ │ 10:31 · DAY  │   (small opaque timing chip; no FPS, no cheat-sheet) │
+│ └──────────────┘                                                       │
 │                                                                        │
 │                                                                        │
 │                                                                        │
 │                                                                        │
-│                                                                        │
-│  ╭───────────╮                              ╭───────────────────────╮   │
-│  │  minimap  │                              │ ⛨ HEALTH  ▓▓▓▓▓▓▓ 100%│   │
-│  │  (180 px) │                              │ ╭───────────────────╮ │   │
-│  ╰───────────╯                              │ │   0  km/h    N    │ │   │
-│   DST 12.4 KM                                │ │  ╰───── boost ───╯│ │   │
-│                                              │ ╰───────────────────╯ │   │
-│                                              ╰───────────────────────╯   │
-│                    [ contextual toast / hint, 12–13 px ]               │
+│ ┌────────────────┐                    ┌───────────────────────────────┐ │
+│ │ ROADBOOK MAP   │                    │ HEALTH ▓▓▓▓▓▓▓▓▓▓▓▓▓▓ 100%   │ │
+│ │  (square 180)  │                    ├───────────────────────────────┤ │
+│ │  white roads   │                    │  140              GEAR 4      │ │
+│ │  vermilion YOU │                    │  KM/H   BOOST [####------] 62%│ │
+│ └────────────────┘                    └───────────────────────────────┘ │
+│  DIST 12.4 KM                                                          │
+│                     [ toast rail: single line, icon + message ]        │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Health strip is collapsed at 100% (thin line inside the cluster); at
-  < 65% it expands above the dial with icon + `HEALTH 82%`; at critical it
-  becomes an amber/red labelled pill (`⛨ CRITICAL — 18% — ENGINE`) plus the
-  existing audio chime and a thin vignette pulse (disabled in reduced
-  motion). Lamps become full words (`ENGINE · OIL · TEMP`) with icons.
-- At < 100% the expanded state replaces the collapsed line without moving
-  the dial (reserved height).
+- Health: at 100% just a 4 px rule + `100%`; below 65% the rule thickens
+  and turns amber with `HEALTH 48% · ENGINE`; critical adds a full-width
+  hazard banner above the board (`▲ CRITICAL · 18% · ENGINE`), a solid
+  vermilion strip on the board edge, the existing audio chime and a
+  vignette pulse (pulse disabled in reduced motion; banner and words
+  remain). Lamps become words (`ENGINE · OIL · TEMP`) with icons.
+- Boost is a 10-segment bar + percentage; the boost colour is the board
+  vermilion. Speed uses tabular monospace digits that never reflow.
 - Keyboard cheat-sheet and FPS readout are removed from the driving HUD
-  (controls move to Pause; FPS optional under Settings → Display).
+  (controls move to Pause; FPS becomes an optional setting, default off).
 
 **Mobile HUD — portrait 390×844 (touch):**
 
 ```
 ┌────────────────────────────────┐
-│ ◷ 10:31          [camera] [⏸]  │   ← top row, 48px targets
-│  ╭──────╮          ╭─────────╮ │
-│  │ minimap │        │ HEALTH  │ │   ← compact map (96px) under clock
-│  ╰──────╯          │  0 km/h │ │   ← cluster top-right, 128px
-│                    │  gear N │ │
-│                    ╰─────────╯ │
-│                                │
-│            (toast slot)        │
+│ 10:31              [cam] [⏸]   │   ← top row, 48px targets
+│ ┌────────┐  ┌────────────────┐ │
+│ │  MAP   │  │ HEALTH ▓▓▓ 100%│ │   ← square map (96px) under clock
+│ │ 96px   │  │  0 KM/H  N     │ │   ← SpeedTower top-right (136×96)
+│ └────────┘  │ BOOST [####--] │ │
+│             └────────────────┘ │
+│          [ toast rail ]        │
 │                                │
 │                        [BOOST] │
 │                        [DRIFT] │
-│  (◀)  (▶)              [HORN]  │   ← aux row ≥48px high
-│                        (GAS)   │
+│                        [HORN ] │   ← aux row ≥48px high
+│  (◀)  (▶)              (GAS)   │
 │                  (BRAKE)       │
 └────────────────────────────────┘
 ```
 
-- Map is **always available** on touch (compact 96 px disc under the clock;
-  race modes move it below the mode panel), never overlapping panels.
-- Portrait mode panels (Sprint timer / Ring laps): one full-width bar
-  `x 12 → 378` between the top row and the health/cluster block; grid
-  zones guarantee no overlap with speedo, health, map or toasts (replaces
-  the absolute corners that overlap today).
+- Map is **always available** on touch (compact 96 px square under the
+  clock), never hidden and never overlapping another cluster.
+- Portrait mode panels (Sprint timer / Ring laps): one full-width
+  `ModeStrip` `x 12 → 378` between the top row and the map/tower grid
+  (height 64–72 px); grid zones guarantee zero overlap with the map, tower,
+  toasts or controls.
 
 **Mobile HUD — landscape 844×390 (touch):**
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ ◷ 10:31  [cam][⏸]      [ mode panel / timer ]    [cluster]   │
-│  ╭──────╮                            [HEALTH>]              │
-│  │ map  │                                                   │
-│  ╰──────╯                                                   │
-│  (◀)(▶)                [BOOST][DRIFT][HORN]                 │
-│                           [BRAKE] [GAS]                     │
+│ 10:31 [cam][⏸]  [ 0:02.381 · GATE 4/10 · → 251 m ]  [TOWER] │
+│ ┌──────┐                                      HEALTH ▓▓ 100%│
+│ │ MAP  │                                       140 KM/H N   │
+│ └──────┘                                      BOOST [###--] │
+│ (◀)(▶)              [BOOST][DRIFT][HORN]                    │
+│                        [BRAKE] [GAS]                        │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-- Ring/Sprint panel spans the top-centre between buttons and cluster,
-  never covering the speedometer or health; test at 390×844 and 844×390
-  asserts zero rectangle intersections for HUD clusters.
+- ModeStrip sits top-centre between the top-left controls and the top-right
+  tower, never covering either; tests at 390×844 and 844×390 assert zero
+  rectangle intersections for HUD clusters.
 
 **Sprint HUD + finish:**
 
-- Top panel: `HORIZON SPRINT · GATE 4/10`, `0:02.381` (56 px), progress
-  pips for 10 gates, next-gate arrow + `251 m` in 14 px, split/delta if
-  available. Blends with the same card tokens as everything else.
-- Finish: full-viewport scrim (scene dimmed, HUD hidden/suspended, touch
-  controls disabled) + centered `ResultCard`: kicker, `SPRINT COMPLETE`,
-  big time, BEST row + NEW BEST pill, small stat row (top speed, gates
-  perfect), then **real buttons**: `RACE AGAIN` (primary; `T/Enter/A`),
-  `MENU` (secondary; `Esc/B`), optional `GARAGE`. On touch both buttons
-  are full-width 52 px taps. No keyboard hint on touch; hints switch to
-  `TAP` / gamepad glyphs per device.
+- ModeStrip: `HORIZON SPRINT · GATE 4/10`, mono timer `0:02.381` (44–56
+  px), 10 numbered gate ticks (done = ink/white, next = vermilion), arrow +
+  `251 m` in 14 px, optional delta. Same board component as every other
+  mode.
+- Finish: solid dim layer (scene dimmed, HUD hidden/suspended, touch
+  controls disabled) + centered paper `ResultSheet`: kicker
+  `SPRINT COMPLETE`, huge ink time, `BEST` row + vermilion `NEW BEST` tag,
+  small mono stat row (top speed, gates), then **real buttons**:
+  `RACE AGAIN` (ink primary; `T/Enter/A`), `MENU` (outline; `Esc/B`),
+  optional `GARAGE`. Touch: full-width 52 px buttons, no keyboard hint
+  (`TAP`/gamepad glyph per last input device).
 
 **Ring Time Trial / Multiplayer race HUD:**
 
-- Desktop: `ModePanel` top-left under the clock (or top-right if clear of
-  gantry); grid rows: `LAP 1/3` (18 px) + `LAP 0:00.000` (28 px),
-  `TOTAL`, `LAST`, `BEST` (13–15 px), 3 sector pills with numbers and
-  state icons, record line; position + standings (MP); minimap bottom-left
-  with highlighted sector + start line; speed/health cluster bottom-right.
-- Finish results use the same `ResultCard`/result-table component as W22
+- Desktop: paper-free dark `ModeStrip` top-left under the clock (or
+  top-right when clear of the gantry): `LAP 1/3` (18 px) + `LAP 0:00.000`
+  (28 px mono), `TOTAL`, `LAST`, `BEST` (13–15 px mono), 3 numbered sector
+  pills with state words/colours (purple best, green personal best, amber
+  slower), record row; MP adds position `P2/8` and standings. Map square
+  bottom-left with start line + sector highlights; SpeedTower bottom-right.
+- Finish results use the same `ResultSheet`/result table component as W22
   results (RESTART / MENU buttons, touch-friendly).
-- Minimap: night→day adaptive contrast: roads drawn with 3 px cyan-white
-  casing + 1.5 px line, route highlighted, gates/sector pips pinned, N
-  compass fixed; region tint layer from Surroundings milestone when it
-  lands.
+- Minimap: opaque board with white roads, vermilion route, numbered gate
+  ticks, sector pips and fixed N marker; day/night does not change the
+  plate (it is opaque), only the scenery behind it. Region tint layer from
+  the Surroundings milestone when it lands.
 
 ### 4.5 Menu / screen layout sketches
 
-**Title — desktop (≥ 1024 px):** left column 420–460 px, world occupies
-right/behind.
+**Title — desktop (≥ 1024 px):** paper panel 420–460 px on the left; the
+world occupies the right.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  — OPEN-WORLD DRIVING                                        │
-│  HORIZON                                                      │
-│  DRIVE                                                        │
-│  Endless roads. Zero limits.                                  │
-│                                                               │
-│  [ ▶ CONTINUE / NEW DRIVE            primary, 60px ]          │
-│                                                               │
-│  PLAY                                                         │
-│  [ ENDLESS HIGHWAY     ∞ endless          → ]                 │
-│  [ HORIZON SPRINT      10 gates · timed   → ]                 │
-│  [ TIME TRIAL          Ring · 3 laps      → ]                 │
-│  [ MULTIPLAYER RACE    Live · up to 8     → ]                 │
-│  [ GARAGE              4 cars · paint     → ]                 │
-│  [ SETTINGS            display · audio · a11y → ]             │
-│                                                               │
-│  keyboard legend (context)                    v0.7 · autosave  │
+│ (3D scene visible)                                            │
+│ ┌───────────────────────────────┐                             │
+│ │ OPEN-WORLD DRIVING  (label)   │                             │
+│ │ HORIZON                       │                             │
+│ │ DRIVE▮   (display + vermilion)│                             │
+│ │ ───────────────────────────── │                             │
+│ │ [ ▶ CONTINUE / NEW DRIVE ]    │  ink primary, 56 px         │
+│ │ NEW DRIVE · start fresh    →  │  (only when a save exists)  │
+│ │ ───────────────────────────── │                             │
+│ │ PLAY                          │                             │
+│ │ ENDLESS HIGHWAY        ∞   →  │  52 px rows, hairlines      │
+│ │ HORIZON SPRINT  10 GATES   →  │                             │
+│ │ TIME TRIAL       3 LAPS    →  │                             │
+│ │ MULTIPLAYER      UP TO 8   →  │                             │
+│ │ ───────────────────────────── │                             │
+│ │ GARAGE · SETTINGS          →  │                             │
+│ │ footer: v0.7 · autosave       │                             │
+│ └───────────────────────────────┘                             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
 - One filled primary action (Continue when a save exists, otherwise New
-  Drive); secondary rows flat glass with 52–56 px height, 14 px label,
-  12 px sublabel, no inline badges (tags become a short trailing meta
-  chip or are dropped), no coloured glows per row. Modes grouped under
-  `PLAY`, utilities under `SYSTEM` (or simply ordered with a divider).
-- Fits 1280×720 without clipping (verified by QA): max 8 rows × 52 px +
-  gaps = ~460 px + brand block ~200 px = 660 px < 720 px. Footer is single
-  line 11 px.
+  Drive); when a save exists, New Drive is a quiet secondary row that warns
+  it starts fresh. Secondary rows are paper with ink hairlines: 52–56 px,
+  14 px label, 12 px mono meta, right arrow only. No inline badges, no
+  per-row colour glows, no numbered eyebrows. Modes are grouped under
+  `PLAY`; utilities below a divider.
+- Fits 1280×720 without clipping: max 8 rows × 52 px + gaps ≈ 460 px +
+  brand block ≈ 190 px + footer ≈ 30 px ≈ 680 px < 720 px.
 
-**Title — portrait 390×844:** brand compact (~140 px), primary button
-56 px full width, then a 2-column grid of compact mode tiles (4 tiles) or
-6 rows × 48 px; total menu ≤ 380 px so the car/world stays visible;
-touch legend removed from title (contextual hints only).
+**Title — portrait 390×844:** compact brand block (~120 px), primary
+button 56 px full width, then modes as a 2-column grid of paper tiles
+(4 tiles) + GARAGE/SETTINGS row; total menu ≤ 360 px so the car/world
+stays visible. Touch legend removed from title (contextual hints only).
 
 **Settings — desktop / phone:**
 
 ```
 Desktop                                Phone (portrait)
 ┌────────────────────────────────┐     ┌──────────────────────┐
-│ ←  SETTINGS                    │     │ ←  SETTINGS       ✕  │
-│ ┌──────────┬─────────────────┐ │     │ [Display][Audio][A11y]│ tabs (scroll)
-│ │ DISPLAY  │ GRAPHICS QUALITY│ │     │ ── DISPLAY ──        │
-│ │ AUDIO    │ [ LOW ][ HIGH ] │ │     │ GRAPHICS QUALITY     │
-│ │ CAMERA   │ Quality desc…   │ │     │ [ LOW ][  HIGH  ]    │
-│ │ WORLD    │                 │ │     │ 44px segmented       │
-│ │ A11Y     │ FIELD OF VIEW   │ │     │ FIELD OF VIEW  62°   │
-│ │          │ ──●──────  62°  │ │     │ [−] ──●──────  [+]   │
-│ │          │                 │ │     │ (48px hit slider)    │
-│ │          │ …               │ │     │ …                    │
-│ └──────────┴─────────────────┘ │     │ [Reset section]      │
+│ ←  SETTINGS              (✕)  │     │ ←  SETTINGS       ✕  │
+│ ┌─────────┬──────────────────┐ │     │ [Display][Audio][A11y]│ tabs (scroll)
+│ │ DISPLAY │ GRAPHICS QUALITY │ │     │ ── DISPLAY ───────── │
+│ │ AUDIO   │ [ LOW ][ HIGH ]  │ │     │ GRAPHICS QUALITY     │
+│ │ CAMERA  │ Quality desc…    │ │     │ [ LOW ][  HIGH  ]    │
+│ │ A11Y    │ FIELD OF VIEW 62°│ │     │ 44px segmented       │
+│ │ WORLD   │ [−] ──●────  [+] │ │     │ FIELD OF VIEW  62°   │
+│ │         │ (48px hit area)  │ │     │ [−] ──●────  [+]     │
+│ │         │ …                │ │     │ …                    │
+│ └─────────┴──────────────────┘ │     │ [Reset section]      │
 │ Changes apply immediately      │     │ Saved automatically  │
 └────────────────────────────────┘     └──────────────────────┘
 ```
 
 - Add `Accessibility` group: HUD scale (S/M/L), High contrast (On/Off),
   Reduced motion (System/On/Off); FPS counter (On/Off, default Off).
-- Rows: label 14 px + description 13 px secondary; control 48 px tall;
-  tabs/rail eliminate long scroll confusion; sticky footer shows "Saved
-  automatically" with a subtle check animation.
+- Rows: label 14 px ink + description 13 px secondary; controls 48 px
+  tall; left rail/tabs eliminate scroll confusion; footer shows "Saved
+  automatically". Single close affordance (back arrow = close; drop the
+  redundant X on desktop, keep one button on phones).
 
 **Garage — desktop / phone:**
 
 ```
 Desktop                                    Portrait (390×844)
 ┌────────────────────────────────────────┐ ┌──────────────────────┐
-│  LIVE 3D PREVIEW (car large, 60%)      │ │  car preview 32vh    │
+│  LIVE 3D PREVIEW (car large, 60%)      │ │  car preview 30vh    │
 │                                        │ ├──────────────────────┤
-│                          ┌───────────┐ │ │ GARAGE      HORIZON GT│
-│                          │ GARAGE    │ │ │ [Pulse][GT][Ridge]…  │ horizontal
-│                          │ ┌───┐┌───┐│ │ │ ┌──────────────────┐ │
-│                          │ │Pulse││GT ││ │ │ stats + bars     │ │
-│                          │ ├───┤├───┤│ │ │ │ 4 tiles          │ │
-│                          │ │Ridge││Trail│ │ │ paint names +    │ │
-│                          │ └───┘└───┘│ │ │ 44px swatches    │ │
-│                          │ Stats 2×2  │ │ │ [ EQUIPPED / USE ] │ │
-│                          │ ●●●● paint │ │ └──────────────────┘ │
-│                          │ [ EQUIPPED ]│ │                      │
-│                          └───────────┘ │                      │
+│                          ┌───────────┐ │ │ GARAGE               │
+│                          │ PAPER     │ │ │ HORIZON GT  · EQUIPPED│
+│                          │ ┌───────┐ │ │ │ ┌──────────────────┐ │
+│                          │ │Pulse  │ │ │ │ │Pulse│GT│Ridge│Trail│
+│                          │ │GT  ▮  │ │ │ │ └──────────────────┘ │
+│                          │ │Ridge  │ │ │ │ stats 2×2 + bars    │ │
+│                          │ │Trail  │ │ │ │ paint 44px + names  │ │
+│                          │ ├───────┤ │ │ │ [ USE THIS CAR ]    │ │
+│                          │ │stats  │ │ │ └──────────────────────┘ │
+│                          │ │paints │ │ │                        │
+│                          │ └───────┘ │ │                        │
+│                          └───────────┘ │                        │
 └────────────────────────────────────────┘ └──────────────────────┘
 ```
 
-- Roster cards 64–72 px with name 15 px, class 12 px, top speed and a
-  "currently equipped" check; detail panel shows 4 stat tiles with bars
-  and delta vs current car; paint swatches become 44×44 targets with
-  names (Crimson, Navy, Chalk, Graphite, Silver, Amber, Forest, Violet)
-  and check mark; single clear action (`EQUIPPED` state or `USE THIS
-  CAR`), Back 44 px. Landscape phone: 38% stage / 62% card, 4 rows × 48 px
-  and swatches wrap within 390 px height.
+- Roster rows 64–72 px: ink rules, vermilion left bar + `EQUIPPED` tag on
+  the current car, name 15 px, class 12 px secondary, top speed mono.
+  Detail: 4 stat tiles with ink bars + delta vs current car; paint swatches
+  44×44 with names (Crimson, Navy, Chalk, Graphite, Silver, Amber, Forest,
+  Violet) and a check mark; one clear action (`EQUIPPED ✓` disabled state
+  or `USE THIS CAR` ink primary); Back 44 px. Landscape phone: 38% stage /
+  62% paper sheet, 4 rows × 48 px, swatches wrap within 390 px height.
 
 **Pause — desktop / phone:**
 
 ```
 Desktop                                           Phone portrait
 ┌────────────────────────────────────────────┐    ┌──────────────────┐
-│  ⏸ PAUSED            FREE ROAM · 12:34 · 97%│    │ PAUSED    FREE ROAM│
-│  Controls: WASD …  |  [gamepad glyphs]     │    │ [ ▶ RESUME       ] │
-│  ─────────────────────────────────────────  │    │ [ ↻ RESTART RUN  ] │
-│  [ ▶ RESUME                         primary ]│    │ [ SETTINGS       ] │
-│  [ ↻ RESTART RUN                           ]│    │ [ GARAGE         ] │
-│  [ SETTINGS        display · audio · a11y  ]│    │ [ CHANGE MODE  ▸ ] │
-│  [ GARAGE          vehicle · paint         ]│    │ [ QUIT TO TITLE  ] │
-│  [ CHANGE MODE     endless · sprint · ring ]│    │  Controls (expand) │
-│  [ QUIT TO TITLE   saves progress          ]│    └──────────────────┘
-└────────────────────────────────────────────┘
+│  PAUSED       FREE ROAM · 12:34 · 97%      │    │ PAUSED   FREE ROAM│
+│  Controls: WASD …  |  [gamepad glyphs]     │    │ 12:34 · 97% · 4.2km│
+│  ─────────────────────────────────────────  │    │ ──────────────── │
+│  [ ▶ RESUME                         primary ]│    │ [ ▶ RESUME       ] │
+│  [ ↻ RESTART RUN                           ]│    │ [ ↻ RESTART RUN  ] │
+│  [ SETTINGS        display · audio · a11y  ]│    │ [ SETTINGS       ] │
+│  [ GARAGE          vehicle · paint         ]│    │ [ GARAGE         ] │
+│  [ QUIT TO TITLE   saves progress          ]│    │ [ QUIT TO TITLE  ] │
+│  └──────────────────────────────────────────┘    │ ▸ Controls       │
+└────────────────────────────────────────────┘    └──────────────────┘
 ```
 
-- Switch-mode actions move behind one `CHANGE MODE` row (or are removed
-  from Pause and kept on Title); if kept, choosing another mode shows the
-  existing leave-confirmation pattern so runs are never silently replaced.
-- Session summary line (mode · time · distance · HP) orients the player.
+- **Mode switching is removed from Pause** (your answer): no Endless/
+  Sprint/Time Trial rows and no Change Mode row. Modes are chosen from the
+  Title screen only; changing mode means `QUIT TO TITLE` (which saves the
+  current run) and picking a mode there, with the existing leave-confirm
+  guarded if mid-run progress would be lost.
+- Session summary line (mode · time · distance · health · best if any)
+  orients the player. Controls reference is collapsible and matches the
+  last input device (keyboard / gamepad / touch).
 - All buttons ≥ 48 px; landscape phone uses a compact 2-column card that
   fits 390 px height with 44 px rows.
 
 **Game Over / Results / W22 rematch:**
 
-- Game Over: `ResultCard` with cause headline + icon, 4 stat tiles 18 px
-  values, primary `RESTART` (Enter/R/A), secondary `GARAGE` and `TITLE`
-  (buttons, 48 px), no full-screen blur (gradient scrim only).
-- W22 results/rematch: same `ResultCard` + result table (position, driver,
-  time/best lap/DNF, status chip), host sees filled `REMATCH`, guests see
-  waiting state, `LEAVE` secondary; touch-ready 48 px rows; preserve all
+- Game Over: paper `ResultSheet` with vermilion cause tag + icon, 4 mono
+  stat tiles, primary `RESTART` (Enter/R/A), outline `GARAGE`, ghost
+  `TITLE`; solid dim layer only (no blur).
+- W22 results/rematch: same paper sheet + result table (position, driver,
+  time/best lap/DNF, status chip), host sees ink-filled `REMATCH`, guests
+  see waiting note, outline `LEAVE`; 48 px rows on touch; preserve all
   `data-mp-*` / `data-action` hooks.
-- Sprint / Time Trial finish cards: same shell, single primary + secondary
-  buttons, HUD suspended behind scrim.
+- Sprint / Time Trial finish cards: same sheet, primary + secondary
+  buttons, HUD suspended behind the dim layer.
 
 ### 4.6 Mode HUD matrix
 
@@ -706,11 +751,12 @@ Desktop                                           Phone portrait
 - **HUD scale** (S/M/L) driven by a CSS custom property on `.hd-root` /
   canvas draw scale; persisted in settings (additive, migration from v2
   save settings).
-- **High contrast** token set: opaque panels (`.9`), brighter borders,
-  primary text pure white, secondary ≥ 80% white, thicker gauge strokes.
+- **High contrast** token set: pure black boards / near-white paper with
+  full ink text, borders ≥ 50% white or solid ink, thicker health/boost
+  bars and map lines, vermilion shifted to a higher-contrast variant.
 - **Reduced motion:** System / On / Off; when on: disable vignette pulse,
-  panel slides, toast slide (fade only), speedo glow pulse and camera
-  shake default? (camera shake has its own setting; leave it independent).
+  panel slides, toast slide (short fade only), boost-bar pulse/animation
+  and gauge sweeps (camera shake has its own setting; leave it independent).
 - **Screen readers:** remove blanket `aria-hidden` from `.hd-root`;
   expose static semantic structure (speed, gear, health, lap, position)
   in visually hidden live regions with throttled updates; announce only
@@ -720,14 +766,16 @@ Desktop                                           Phone portrait
   just colour.
 - **Zoom:** remove `maximum-scale=1, user-scalable=no` from the viewport
   meta (allow pinch zoom in menus; canvas game input unaffected).
-- **Focus & keyboard/gamepad:** consistent visible focus ring
-  (2 px accent + 2 px offset), modal focus trap + restore, Back/Escape
-  semantics consistent, gamepad DPad/stick navigation + A/B for all menu
-  views (switch glyph hints by last input device).
+- **Focus & keyboard/gamepad:** consistent visible focus ring (2–3 px
+  solid ink outline + 2 px paper gap on paper; 3 px vermilion/white double
+  ring on boards), modal focus trap + restore, Back/Escape semantics
+  consistent, gamepad DPad/stick navigation + A/B for all menu views
+  (switch glyph hints by last input device).
 - **Touch targets:** minimum 44×44 px everywhere, 48 px for primary
   controls and driving aux row; spacing ≥ 8 px.
-- **Contrast:** all text ≥ 4.5:1 (large ≥ 3:1) over its actual worst-case
-  surface; local scrims behind every HUD cluster.
+- **Contrast:** all text ≥ 4.5:1 (large ≥ 3:1) over its actual surface;
+  every HUD cluster sits on an opaque board so scenery can never lower the
+  contrast.
 
 ### 4.8 QA script map
 
@@ -763,10 +811,10 @@ approval.
 
 | Phase | Scope | Acceptance | QA scripts |
 |---|---|---|---|
-| **0 — Audit & direction approval** | This document + doc entries; choose direction/open questions | You approve direction, tokens, screen sketches, phase order | Docs only |
-| **1 — Foundation, tokens, Settings, accessibility plumbing** | New token layer and shared primitives (buttons, segmented, slider, switch, modal/scrim, focus ring, safe-area frame); refactor Settings to groups/tabs + mobile sheet; add Display/Accessibility options (HUD scale, high contrast, reduced motion, FPS toggle); settings schema migration; remove zoom block; fix settings overflow | Settings fits 1280×720 + 390×844 + 844×390 with ≥ 44 px controls, readable 13–14 px text, no clipped rows, keyboard/touch usable | `qa`, `qa:mobile`, `qa:pov` (settings camera + mobile camera button), `qa:visual`, `qa:garage` (settings unaffected) |
-| **2 — Core in-game HUD** | Mode-aware HUD shell; unified instrument cluster (speed/gear/boost + integrated health strip); canvas scale via HUD scale; scrims; remove keyboard cheat-sheet + FPS from default; damage/critical banner + non-colour cues; driver-view adaptation; touch layout grid zones with always-visible minimap; fix Sprint/Ring overlaps; toasts moved to collision-free slot | On desktop + both phone orientations, HUD clusters never intersect; critical damage is obvious (icon+word+colour); no text < 11 px; speed/gear readable at S/M/L; FPS off by default; all existing HUD data hooks intact | `qa`, `qa:damage`, `qa:endless`, `qa:mobile`, `qa:aaa`, `qa:visual`, `qa:pov`, `qa:roads` (minimap debug), optional new `qa:ui` |
-| **3 — Menus: Title, Pause, Game Over, Garage (settings already done)** | Apply tokens/components; title hierarchy + 1280×720/phone fit; pause IA (session summary, single Change Mode path, 48 px rows, controls reference); Game Over result card; garage layout/stat bars/paint names/44 px swatches/equipped state; landscape compact cards | All targets ≥ 44 px; no viewport overflow at 1280×720, 390×844, 844×390; title menu ≤ 380 px tall on portrait; garage/stat/paint changes still persist; selectors intact | `qa`, `qa:garage`, `qa:damage`, `qa:aaa`, `qa:visual`, `qa:mobile`, `qa:pov` |
+| **0 — Audit, direction & mockups** | This document + decisions in §7 + rendered mockups in `docs/plans/mockups/` | Mockups reviewed/signed off (direction already chosen by orchestrator per user's "use different, decide") | Docs only |
+| **1 — Foundation, tokens, Settings, accessibility plumbing** | New "Pit Board" token layer (paper/board/signal/type/space) and shared primitives (paper buttons, ink-bordered inputs, segmented, slider, switch, paper sheet + solid dim, focus ring, safe-area frame); refactor Settings to paper sheet with category rail/tabs + mobile sheet; add Display/Accessibility options (HUD scale, high contrast, reduced motion, FPS toggle); settings schema migration; remove zoom block; fix settings overflow | Settings fits 1280×720 + 390×844 + 844×390 with ≥ 44 px controls, readable 13–14 px text, no clipped rows, keyboard/touch usable | `qa`, `qa:mobile`, `qa:pov` (settings camera + mobile camera button), `qa:visual`, `qa:garage` (settings unaffected) |
+| **2 — Core in-game HUD** | Mode-aware HUD shell; opaque timing-board cluster (`SpeedTower`: tabular speed + gear + segmented boost + `HealthRule`); canvas scale via HUD scale; remove keyboard cheat-sheet + FPS from default; damage/critical hazard banner + non-colour cues; driver-view adaptation; touch layout grid zones with always-visible map; fix Sprint/Ring overlaps; toasts moved to collision-free slot | On desktop + both phone orientations, HUD clusters never intersect; every HUD text sits on an opaque board; critical damage is obvious (icon+word+colour); no text < 11 px; speed/gear readable at S/M/L; FPS off by default; all existing HUD data hooks intact | `qa`, `qa:damage`, `qa:endless`, `qa:mobile`, `qa:aaa`, `qa:visual`, `qa:pov`, `qa:roads` (minimap debug), optional new `qa:ui` |
+| **3 — Menus: Title, Pause, Game Over, Garage (settings already done)** | Apply paper tokens/components; title hierarchy + 1280×720/phone fit; pause IA (session summary, **mode switching removed from Pause** — modes only on Title after Quit to Title, 48 px rows, controls reference); Game Over paper sheet; garage layout/stat bars/paint names/44 px swatches/equipped state; landscape compact cards | All targets ≥ 44 px; no viewport overflow at 1280×720, 390×844, 844×390; title menu ≤ 380 px tall on portrait; Pause has no mode-switch entries; garage/stat/paint changes still persist; selectors intact | `qa`, `qa:garage`, `qa:damage`, `qa:aaa`, `qa:visual`, `qa:mobile`, `qa:pov` |
 | **4 — Mode HUDs, finish cards, multiplayer & W22 results** | Sprint panel + finish `ResultCard` actions; Time Trial/Ring race panel + finish card + results; Endless extras; Multiplayer setup redesign (2-column desktop, compact phone/landscape, 44–48 px inputs/swatches, proper code field), leave confirm, W22 results/rematch/respawn overlay using shared components | Sprint/TT finish reachable by tap/click/keyboard/gamepad; HUD panels never hidden by overlaps; MP create/join/quick/vehicle/paint flows pass desktop+mobile; W22 results/rematch selectors pass | `qa:sprint`, `qa:circuit`, `qa:endless`, `qa:race`, `qa:damage`, `qa:mobile`, `qa:visual`, `qa:aaa` |
 | **5 — Minimap system + notifications** | One minimap renderer (day/night adaptive contrast, route/gate/sector/start markers, pick-up Surroundings region tints when that milestone lands); toast/banner system with priority queue; wrong-way/respawn/finish/critical alerts; input-aware hints (keyboard/gamepad/touch) | Map readable day/night on all modes & devices; markers match world state; toasts never overlap mode panels; critical/wrong-way/respawn clear without colour-only | `qa:roads`, `qa:sprint`, `qa:circuit`, `qa`, `qa:visual`, `qa:mobile`, `qa:aaa` |
 | **6 — Touch controls + responsive polish** | Touch layout grid both orientations; aux buttons ≥ 48 px high; GAS/BRAKE/steer sizing; safe-area insets verified; landscape menus; no pinch zoom block; tap target sweep | Tap targets ≥ 44 px everywhere; controls clear of speedo/health/map/toasts; portrait and landscape phone flows for title/settings/garage/pause/race all fit | `qa:mobile`, `qa:garage`, `qa:sprint`, `qa:circuit`, `qa:pov`, `qa:race`, `qa:visual`, `qa:ui` |
@@ -781,54 +829,91 @@ approval.
   `data-mp-*`, `data-race*` and state classes. Refactor CSS/components
   first, preserve all hooks; where markup moves, update the affected QA
   script in the same commit with the orchestrator/QA gate.
-- **Performance:** avoid `backdrop-filter` blur over the 3D canvas on
-  phones (today's modal scrims blur the full scene; replace with gradient
-  scrims). Keep HUD DOM updates throttled and allocation-free; canvas
-  gauges redraw only on change; HUD scale multiplies canvas draw sizes
-  without reallocating canvases.
+- **Performance:** "Pit Board" uses no `backdrop-filter` at all (today's
+  glass cards blur up to 24 px and the Game Over scrim blurs 9 px over the
+  full scene); moving to flat paper/board surfaces removes that cost.
+  Keep HUD DOM updates throttled and allocation-free; canvas gauges redraw
+  only on change; HUD scale multiplies canvas draw sizes without
+  reallocating canvases.
 - **Settings/save compatibility:** new settings fields must be optional
   with defaults and pass existing save validation/migration (current
   save/settings schema is v2; add a v3 migration only if needed).
-- **Coordination:** W22 (`feat/v0.8-w22`) touches `src/ui/menus.ts`,
-  `hud.ts`, `ui.css` for results/rematch/leave; land W22 first, then base
-  Phase 4 on its markup. `feat/fleet-realism` only touches camera/car/
-  models, no UI collision. Surroundings Overhaul Phase 5 minimap region
-  tint should feed into Phase 5 here (shared palette source) if both are
-  approved.
+- **Coordination:** W22 (`feat/v0.8-w22`, both net and UI handoffs now
+  complete) touches `src/ui/menus.ts`, `hud.ts`, `ui.css` for results/
+  rematch/leave; land W22 first, then base Phase 4 on its markup.
+  `feat/fleet-realism` only touches camera/car/models, no UI collision.
+  Surroundings Overhaul is approved; its minimap region tint feeds into
+  Phase 5 here from a shared palette source.
 - **No regression to gameplay:** HUD/menu work only; do not change input
   mapping, camera anchors, physics, race rules, timers or records.
 
 ---
 
-## 7. Questions for approval (before Phase 1)
+## 7. Decisions (answered 2026-12-27)
 
-1. **Visual direction:** approve "Horizon Instrument" (instrument-cluster
-   HUD + editorial dark-glass menu cards, warm orange primary + cyan
-   telemetry, neutral surfaces)? Any changes to tone (e.g. lighter/less
-   glass, different accent usage)?
-2. **Mockups:** the layout sketches above are the approval artifact. If
-   you want rendered mockups (static HTML/SVG preview images) before any
-   implementation, say so and I will produce them without touching game
-   code.
-3. **Title menu:** OK to make Continue/New Drive the single primary action
-   and group secondary items as uniform rows (drop inline badges and row
-   colour glows)? OK to remove the title-page touch legend (move hints to
-   onboarding toasts/Pause)?
-4. **Pause:** OK to move the three mode-switch actions behind one
-   `Change Mode` row with leave confirmation (or remove them from Pause
-   entirely and keep mode selection on Title)?
-5. **HUD content:** OK to remove the permanent keyboard cheat-sheet and
-   FPS readout from the driving HUD by default (controls in Pause; FPS
-   optional setting)? OK to show a compact minimap on touch in every mode?
-6. **Modes HUD specifics:** approve the mode matrix in §4.6 (e.g. no
-   distance in Time Trial/Sprint; health integrated in one cluster)?
-7. **Accessibility settings:** approve adding HUD scale (S/M/L), High
-   contrast, Reduced motion (System/On/Off), FPS toggle, and removing the
-   pinch-zoom block?
-8. **Phased order:** approve phases 0–7 as listed (foundation + settings →
-   core HUD → menus → mode HUDs/finish/MP/W22 results → minimap +
-   notifications → touch/responsive → accessibility + polish)? Each phase
-   would merge only after its listed QA suites pass, and the milestone
-   release would follow the normal release/approval process after v0.8.0.
+1. **Visual direction** (user: "use different, decide"): the first draft's
+   "Horizon Instrument" (dark glass, orange/cyan glow) is dropped. New
+   direction chosen by the orchestrator: **"Pit Board"** — flat ink-on-paper
+   menus and opaque dark timing-board HUD, vermilion signal colour, tabular
+   monospace numerals, no blur/glass/glow (§4).
+2. **Mockups** (user: "try render"): rendered static mockups were produced
+   without touching game code — see `docs/plans/mockups/` (HTML source +
+   rendered PNGs: title, settings, garage, HUD desktop/phone, Sprint,
+   Ring, Pause, Game Over, results, phone layouts). Review artifact for
+   Phase 1 start.
+3. **Title menu** (user: sounds good): approved — Continue/New Drive is the
+   single primary action, secondary rows uniform, inline badges and per-row
+   colour glows dropped, title-page touch legend removed.
+4. **Pause** (user: remove from pause; only show new game mode options on
+   main menu or reset): **mode-switching actions are removed from Pause
+   entirely.** Pause keeps Resume, Restart Run, Settings, Garage and Quit
+   to Title (saves). New modes are chosen only from the Title screen
+   (reached via Quit to Title), guarded by the existing leave-confirm when
+   a run would be lost.
+5. **HUD content** (user: ok for now): approved — remove the permanent
+   keyboard cheat-sheet and the default FPS readout; show a compact map on
+   touch in every mode.
+6. **Mode HUD specifics** (user: ok): approved — mode matrix §4.6 (no
+   distance in Sprint/Time Trial, health integrated in the timing-board
+   cluster).
+7. **Accessibility settings** (user: ok): approved — HUD scale (S/M/L),
+   High contrast, Reduced motion (System/On/Off), FPS toggle, and removing
+   the pinch-zoom block.
+8. **Phased order** (user: ok): approved — phases 0–7 as listed; each phase
+   merges only after its listed QA suites plus the full serial matrix pass;
+   milestone release follows the normal approval process after v0.8.0.
 
-No implementation starts until this direction is approved.
+**Approval status:** answers recorded; rendered mockups in
+`docs/plans/mockups/` are ready for a look. No game code has been changed
+yet; Phase 1 starts on a feature branch once you give the go-ahead on the
+rendered mockups.
+
+### Rendered mockups (`docs/plans/mockups/`)
+
+Static HTML/CSS source (`index.html`, `style.css`, `render.mjs`; no game
+code, no external assets or fonts) rendered with the repo's existing
+`playwright-core` Chromium into `png/`. Each artboard is a full viewport
+size (1440×900 desktop, 390×844 portrait phone, 844×390 landscape phone);
+scenery behind the panels is a flat CSS stand-in for the 3D world.
+
+| PNG | Screen | Viewport |
+|---|---|---|
+| `title-desktop.png` | Title menu — Continue primary, uniform rows, no legend | 1440×900 |
+| `title-mobile.png` | Title menu — bottom paper sheet, 2×2 mode tiles | 390×844 |
+| `settings-desktop.png` | Settings — category rail, segmented/slider/switch rows | 1440×900 |
+| `settings-mobile.png` | Settings — tabbed sheet, full-width controls | 390×844 |
+| `garage-desktop.png` | Garage — live preview + roster/stats/paint sheet | 1440×900 |
+| `hud-desktop-day.png` | Free Roam / Endless HUD — opaque timing board, Roadbook map, distance, toast | 1440×900 |
+| `hud-desktop-critical.png` | HUD — critical damage hazard banner + lamps on board | 1440×900 |
+| `hud-mobile-portrait.png` | Touch HUD — clock, camera/pause, always-on map, tower, aux row + pedals | 390×844 |
+| `hud-mobile-landscape-sprint.png` | Touch HUD landscape — Sprint gate strip between controls and tower | 844×390 |
+| `ring-hud-desktop.png` | Time Trial / Ring HUD — lap/sector board + circuit map + tower | 1440×900 |
+| `pause-desktop.png` | Pause — session summary, controls reference, no mode switching | 1440×900 |
+| `pause-mobile.png` | Pause — portrait paper card | 390×844 |
+| `gameover-desktop.png` | Game Over — cause tag + stat tiles + Restart/Garage/Title | 1440×900 |
+| `sprint-finish-desktop.png` | Sprint finish — big time, best row, stat tiles, Race Again/Menu | 1440×900 |
+| `results-desktop.png` | W22 multiplayer results — table, status chips, Rematch/Leave | 1440×900 |
+| `mp-setup-desktop.png` | Multiplayer setup — driver/vehicle/paint + room code/actions | 1440×900 |
+
+Re-render locally with `node docs/plans/mockups/render.mjs` from a checkout
+that has `playwright-core` installed (writes to `docs/plans/mockups/out/`).
