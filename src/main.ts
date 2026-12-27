@@ -1263,12 +1263,26 @@ engine.onFrame((dt) => {
   car.setNight(night);
   engine.setEnvironmentIntensity(0.9 - 0.62 * night);
   const cockpitView = chase.isDriverMode();
+  const fxSpec = car.getVehicleSpec();
   engine.setSpeedFx(
     car.telemetry.speedKph,
     car.telemetry.boosting,
     dt,
-    car.getVehicleSpec().hudMaxKph,
+    fxSpec.hudMaxKph,
     cockpitView,
+  );
+  const fxPos = car.telemetry.position;
+  const fxFwd = car.telemetry.forward;
+  /* Car-shield box: model origins sit `rideHeight - sag` below the body
+   * origin, and the tallest fleet GLB reaches ~2.0 m above ground. */
+  engine.setSpeedFxCarPose(
+    fxPos.x,
+    fxPos.y - fxSpec.rideHeight - 0.35,
+    fxPos.z,
+    Math.atan2(fxFwd.x, fxFwd.z),
+    fxSpec.bodyOffset + fxSpec.bodyRadius,
+    Math.max(0.8, fxSpec.track / 2),
+    2.5,
   );
 
   // W22: while results are open (or active) the world stays non-driving.
@@ -1365,7 +1379,6 @@ engine.onFrame((dt) => {
     mode === 'playing' ? car.telemetry.speedKph : 0,
     mode === 'playing' && car.telemetry.boosting,
   );
-  engine.render();
 });
 
 engine.start();

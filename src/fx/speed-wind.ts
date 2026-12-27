@@ -1,24 +1,30 @@
 import * as THREE from 'three';
 
 /**
- * Speed wind: memory-less camera-space wind streaks that stream past the
- * edges of the view and stretch with speed/boost. Lines live in camera space
- * (so they automatically match the chase / far / hood camera), wrap in a
- * bounded volume behind the near plane and are allocation-free per frame.
+ * Speed wind: memory-less camera-space wind ribbons that stream past the
+ * edges of the view and stretch with speed/boost.
  *
- * A radial shader mask keeps the effect out of the middle of the screen: the
- * streaks read as air rushing past the car instead of an overlay converging
- * on the vanishing point. Spawn points also sit in an annulus for the same
- * reason.
+ * Each of the 64 ribbons is a soft tapered quad: a bright, rounded head
+ * (nearest the camera) that fades into a long sweeping feather tail, with a
+ * three-layer cross-section (hot core + soft body + wide halo) computed in
+ * the shader. Per-streak variation in lateral offset, depth, travel speed,
+ * width, tail length, sideways sweep and seed keeps the field organic and
+ * airy instead of reading as hard line strokes.
+ *
+ * Ribbons live in camera space (so they match chase / far / hood cameras),
+ * wrap in a bounded volume behind the near plane and are allocation-free per
+ * frame. A radial mask keeps the centre of the screen (and the vanishing
+ * point) clear, depth fading softens far/very near ribbons, and ribbons
+ * depth-test against the world so the car and scenery occlude them naturally.
  */
 
 const STREAK_COUNT = 64;
-const DEPTH = 46;
-const NEAR_Z = -1.4;
-/** Angular half-width of each streak: constant screen-space thickness. */
-const WIDTH_ANGLE = 0.0016;
+const DEPTH = 44;
+const NEAR_Z = -1.6;
+const SPAWN_X = 19;
+const SPAWN_Y = 11;
 const MIN_SPEED = 26;
-const MAX_OPACITY = 0.32;
+const MAX_OPACITY = 0.46;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -48,10 +54,13 @@ export class SpeedWind {
   private readonly sy = new Float32Array(STREAK_COUNT);
   private readonly sz = new Float32Array(STREAK_COUNT);
   private readonly sv = new Float32Array(STREAK_COUNT);
+  private readonly sw = new Float32Array(STREAK_COUNT);
+  private readonly sr = new Float32Array(STREAK_COUNT);
+  private readonly sk = new Float32Array(STREAK_COUNT);
 
   private randState = 0x7f4a7c15;
   private opacity = 0;
-  private length = 1.6;
+  private length = 1.8;
   private active = false;
   private speedKph = 0;
   private refKph = 175;
@@ -62,67 +71,103 @@ export class SpeedWind {
     this.group.name = 'speed-wind';
     const vertCount = STREAK_COUNT * 6;
     const positions = new Float32Array(vertCount * 3);
-    const colors = new Float32Array(vertCount * 3);
+    const shapes = new Float32Array(vertCount * 2);
+    const seeds = new Float32Array(vertCount);
+    // Quad vertex order: tail-left, tail-right, head-right,
+    // tail-left, head-right, head-left.
+    const sides = [-1, 1, 1, -1, 1, -1];
+    const along = [0, 0, 1, 0, 1, 1];
     for (let i = 0; i < STREAK_COUNT; i++) {
-      const o = i * 18;
-      // Per streak: near-left, near-right, far-right, near-left, far-right,
-      // far-left. Near vertices are bright; the tail fades to black for an
-      // additive comet tail.
-      const near = [o, o + 3, o + 9];
-      const far = [o + 6, o + 12, o + 15];
-      for (const v of near) {
-        colors[v] = 0.95;
-        colors[v + 1] = 0.96;
-        colors[v + 2] = 1.0;
+      this.sr[i] = this.rand();
+      for (let k = 0; k < 6; k++) {
+        const v = i * 6 + k;
+        shapes[v * 2] = sides[k];
+        shapes[v * 2 + 1] = along[k];
+        seeds[v] = this.sr[i];
       }
-      for (const v of far) {
-        colors[v] = 0.0;
-        colors[v + 1] = 0.0;
-        colors[v + 2] = 0.0;
-      }
+      this.resetStreak(i, true);
     }
+
     this.geo = new THREE.BufferGeometry();
     this.pos = new THREE.BufferAttribute(positions, 3);
     this.pos.setUsage(THREE.DynamicDrawUsage);
     this.geo.setAttribute('position', this.pos);
-    this.geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    this.geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, -24), 60);
+    this.geo.setAttribute('aShape', new THREE.BufferAttribute(shapes, 2));
+    this.geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    this.geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, -22), 80);
 
-    this.tint = new THREE.Color(0.82, 0.92, 1.0);
+    this.tint = new THREE.Color(0.86, 0.94, 1.0);
     this.material = new THREE.ShaderMaterial({
+      name: 'speed-wind',
       uniforms: {
         uOpacity: { value: 0 },
         uAspect: { value: camera.aspect > 0 ? camera.aspect : 1.78 },
         uTint: { value: this.tint },
       },
       vertexShader: /* glsl */ `
-        attribute vec3 color;
-        varying vec3 vColor;
+        attribute vec2 aShape;
+        attribute float aSeed;
         varying vec2 vNdc;
+        varying vec2 vShape;
+        varying float vSeed;
+        varying float vDepth;
         void main() {
-          vColor = color;
+          vShape = aShape;
+          vSeed = aSeed;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vDepth = max(0.001, -mv.z);
           gl_Position = projectionMatrix * mv;
-          vNdc = gl_Position.xy / gl_Position.w;
+          vNdc = gl_Position.xy / max(gl_Position.w, 1e-4);
         }
       `,
       fragmentShader: /* glsl */ `
         uniform float uOpacity;
         uniform float uAspect;
         uniform vec3 uTint;
-        varying vec3 vColor;
         varying vec2 vNdc;
+        varying vec2 vShape;
+        varying float vSeed;
+        varying float vDepth;
         void main() {
+          // Cross-section: hot core + soft body + wide feathered halo.
+          float side = clamp(abs(vShape.x), 0.0, 1.0);
+          float edge = 1.0 - smoothstep(0.0, 1.0, side);
+          float core = pow(edge, 3.2);
+          float body = pow(edge, 1.6) * 0.55;
+          float halo = pow(edge, 0.9) * 0.16;
+          float cross = core + body + halo;
+
+          // Long feather tail toward t = 0, rounded bright head near t = 1.
+          float t = clamp(vShape.y, 0.0, 1.0);
+          float tail = smoothstep(0.0, 0.82, t);
+          float nose = 1.0 - smoothstep(0.88, 1.0, t);
+          float along = pow(tail, 1.35) * nose;
+          float headGlow = exp(-pow((t - 0.84) / 0.07, 2.0)) * 0.3 * nose;
+          along += headGlow;
+
+          // Keep the view centre / vanishing point clear.
           float r = length(vec2(vNdc.x * uAspect, vNdc.y));
-          float mask = smoothstep(0.34, 0.62, r);
-          vec3 c = vColor * uTint * uOpacity * mask;
-          gl_FragColor = vec4(c, 1.0);
+          float radial = smoothstep(0.2, 0.54, r);
+
+          // Fade in just before the near plane and soften distant ribbons.
+          float depthFade =
+            smoothstep(0.8, 2.3, vDepth) *
+            (1.0 - 0.55 * smoothstep(8.0, 44.0, vDepth));
+
+          float bright = 0.62 + 0.5 * vSeed;
+          vec3 ribbonTint = mix(
+            vec3(0.78, 0.9, 1.0),
+            vec3(1.0, 0.95, 0.86),
+            vSeed * 0.42
+          );
+          float a = cross * along * radial * depthFade * bright * uOpacity * 1.7;
+          gl_FragColor = vec4(ribbonTint * uTint * a, 1.0);
         }
       `,
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      depthTest: false,
+      depthTest: true,
       side: THREE.DoubleSide,
       toneMapped: false,
       fog: false,
@@ -133,11 +178,10 @@ export class SpeedWind {
     this.mesh.name = 'speed-wind-streaks';
     this.mesh.frustumCulled = false;
     this.mesh.matrixAutoUpdate = false;
-    this.mesh.renderOrder = 900;
+    this.mesh.renderOrder = 6;
     this.mesh.visible = false;
     this.group.add(this.mesh);
 
-    for (let i = 0; i < STREAK_COUNT; i++) this.resetStreak(i, true);
     // Keep the camera in the render graph so its camera-space child renders.
     if (!camera.parent) scene.add(camera);
     camera.add(this.group);
@@ -149,7 +193,7 @@ export class SpeedWind {
   }
 
   /**
-   * Mute the streaks (first-person driver view: the camera is inside the car,
+   * Mute the ribbons (first-person driver view: the camera is inside the car,
    * so wind rushing past the windshield would read as an overlay and cause
    * motion discomfort). Clearing the mute snaps the opacity back to zero.
    */
@@ -164,7 +208,7 @@ export class SpeedWind {
     this.suppressed = on;
   }
 
-  /** Advance and redraw the streaks. `dt` is clamped for tab-switch safety. */
+  /** Advance and redraw the ribbons. `dt` is clamped for tab-switch safety. */
   update(dt: number, speedKph: number, boosting: boolean): void {
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
     const sp = Math.max(0, Number.isFinite(speedKph) ? speedKph : 0);
@@ -178,7 +222,7 @@ export class SpeedWind {
 
     const k = 1 - Math.exp(-5.5 * step);
     this.opacity += (targetOpacity - this.opacity) * k;
-    const targetLen = speedNorm > 0 ? lerp(1.6, 7.2, clamp(speedNorm, 0, 1)) : 1.6;
+    const targetLen = speedNorm > 0 ? lerp(1.8, 8.6, clamp(speedNorm, 0, 1)) : 1.8;
     this.length += (targetLen - this.length) * k;
 
     const active = !this.suppressed && this.opacity > 0.008 && speedNorm > 0.01;
@@ -190,9 +234,9 @@ export class SpeedWind {
     if (!active) return;
 
     // Cool white wind normally; warm edge during boost.
-    const tr = boosting ? 1.0 : 0.82;
-    const tg = boosting ? 0.9 : 0.92;
-    const tb = boosting ? 0.76 : 1.0;
+    const tr = boosting ? 1.0 : 0.86;
+    const tg = boosting ? 0.9 : 0.94;
+    const tb = boosting ? 0.78 : 1.0;
     const c = this.tint;
     c.r += (tr - c.r) * k;
     c.g += (tg - c.g) * k;
@@ -210,46 +254,44 @@ export class SpeedWind {
       const x = this.sx[i];
       const y = this.sy[i];
       const r = Math.hypot(x, y);
-      const px = -y / r;
-      const py = x / r;
-      const depthNear = Math.max(0.8, -z);
-      const zFar = z - this.length * this.sv[i];
-      const depthFar = Math.max(0.8, -zFar);
-      const wN = depthNear * WIDTH_ANGLE;
-      const wF = depthFar * WIDTH_ANGLE;
+      const px = r > 1e-4 ? -y / r : 1;
+      const py = r > 1e-4 ? x / r : 0;
+      const depthNear = Math.max(0.5, -z);
+      const lenWorld = this.length * (0.55 + 0.75 * this.sr[i]) * this.sv[i];
+      const zFar = z - lenWorld;
+      const depthFar = Math.max(0.5, -zFar);
+      // Sideways sweep: most wisps curve a little off the pure radial line.
+      const sweep = this.sk[i] * lenWorld * 0.13;
+      const tx = x + px * sweep;
+      const ty = y + py * sweep;
+      const halfW = this.sw[i] * 0.5;
+      const wN = depthNear * halfW;
+      const wF = depthFar * halfW * 0.34;
       const o = i * 18;
-      const nlx = x + px * wN;
-      const nly = y + py * wN;
-      const nrx = x - px * wN;
-      const nry = y - py * wN;
-      const flx = x + px * wF;
-      const fly = y + py * wF;
-      const frx = x - px * wF;
-      const fry = y - py * wF;
-      // near-left
-      arr[o] = nlx;
-      arr[o + 1] = nly;
-      arr[o + 2] = z;
-      // near-right
-      arr[o + 3] = nrx;
-      arr[o + 4] = nry;
-      arr[o + 5] = z;
-      // far-right
-      arr[o + 6] = frx;
-      arr[o + 7] = fry;
-      arr[o + 8] = zFar;
-      // near-left
-      arr[o + 9] = nlx;
-      arr[o + 10] = nly;
-      arr[o + 11] = z;
-      // far-right
-      arr[o + 12] = frx;
-      arr[o + 13] = fry;
-      arr[o + 14] = zFar;
-      // far-left
-      arr[o + 15] = flx;
-      arr[o + 16] = fly;
-      arr[o + 17] = zFar;
+      // tail-left
+      arr[o] = tx + px * wF;
+      arr[o + 1] = ty + py * wF;
+      arr[o + 2] = zFar;
+      // tail-right
+      arr[o + 3] = tx - px * wF;
+      arr[o + 4] = ty - py * wF;
+      arr[o + 5] = zFar;
+      // head-right
+      arr[o + 6] = x - px * wN;
+      arr[o + 7] = y - py * wN;
+      arr[o + 8] = z;
+      // tail-left
+      arr[o + 9] = tx + px * wF;
+      arr[o + 10] = ty + py * wF;
+      arr[o + 11] = zFar;
+      // head-right
+      arr[o + 12] = x - px * wN;
+      arr[o + 13] = y - py * wN;
+      arr[o + 14] = z;
+      // head-left
+      arr[o + 15] = x + px * wN;
+      arr[o + 16] = y + py * wN;
+      arr[o + 17] = z;
     }
     this.pos.needsUpdate = true;
   }
@@ -272,13 +314,15 @@ export class SpeedWind {
   }
 
   private resetStreak(i: number, initial: boolean, z = 0): void {
-    // Annulus spawn: no streak is born on the vanishing point, so the mask
-    // never has to hide a bright head in the middle of the view.
-    const r = 0.42 + Math.sqrt(this.rand()) * 0.58;
+    // Annulus spawn: no ribbon starts on the vanishing point, and broad
+    // lateral offsets keep ribbons distributed across the whole depth range.
+    const r = 0.3 + Math.sqrt(this.rand()) * 0.72;
     const a = this.rand() * Math.PI * 2;
-    this.sx[i] = Math.cos(a) * r * 13.5;
-    this.sy[i] = Math.sin(a) * r * 8.2;
+    this.sx[i] = Math.cos(a) * r * SPAWN_X;
+    this.sy[i] = Math.sin(a) * r * SPAWN_Y;
     this.sv[i] = 0.72 + this.rand() * 0.66;
+    this.sw[i] = 0.01 + Math.pow(this.rand(), 1.6) * 0.034;
+    this.sk[i] = this.rand() * 2 - 1;
     this.sz[i] = initial ? NEAR_Z - this.rand() * DEPTH : z;
   }
 

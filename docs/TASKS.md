@@ -341,17 +341,24 @@ Release train (2026-12-26):
       and no-pause Esc leave confirm, mobile layouts, `qa:race` (raw WS +
       browser desktop/mobile), `docs/handoffs/W21.md`
 - [x] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
-      results/rematch/reconnect/host migration — done on `feat/v0.8-w22`
-      (branched from `main` at `bdf3034`: W20 + W21 merged; awaiting
-      merge approval; production stays v0.7.0): server cap/corridor/pose-
-      budget validation, reported + overlap-scan contact damage, wreck →
-      1.6 s beat → 14 m upstream respawn (60% HP, 1.5 s invuln, free lane,
-      reliable resend + ack), authoritative sector/lap/finish/wrong-way,
-      abandoned/DNF/60 s timeout, results ordering, reconnect resync /
-      results replay, host returnLobby + rematch, results overlay + HUD
-      wreck/invuln/await overlays + toasts + damage flash, `qa:race`
-      102/102 (31 raw W22 + 8 browser W22 checks), full 17-suite serial
-      matrix green, `docs/handoffs/W22.md`
+      results/rematch/reconnect/host migration — merged to `main`
+      (`03f7787`; not deployed, production stays v0.7.0): server
+      cap/corridor/pose-budget validation, reported + overlap-scan contact
+      damage, wreck → 1.6 s beat → 14 m upstream respawn (60% HP, 1.5 s
+      invuln, free lane, reliable resend + ack), authoritative
+      sector/lap/finish/wrong-way, abandoned/DNF/60 s timeout, results
+      ordering, reconnect resync / results replay, host returnLobby +
+      rematch, results overlay + HUD wreck/invuln/await overlays + toasts +
+      damage flash, `qa:race` 102/102 (31 raw W22 + 8 browser W22 checks),
+      full 17-suite serial matrix green, `docs/handoffs/W22.md`
+- [x] Speed FX rework (user request 2026-12-27, merged to `main` from
+      `feat/speed-fx`; `docs/handoffs/speed-fx.md`):
+      depth-aware `SpeedBlurPass` (depth reprojection, 12-tap gather, shutter
+      stretch, OBB car shield, first-person near fade, vignette; replaced
+      radial blur), fresh per-target composer `DepthTexture` (fixes GL
+      feedback-loop warning), rewritten 64-ribbon soft wind streaks, car-pose
+      wiring, removed duplicate `engine.render()`; `check`/`build`, captures
+      (0 console issues at 150–176 km/h), full 17-suite local matrix green
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
       race QA, release v0.8.0
 

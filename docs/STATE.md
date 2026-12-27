@@ -36,7 +36,7 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22 done on `feat/v0.8-w22`, awaiting approval; W21 merged to `main`, not deployed).
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22 and speed FX merged to `main`, not deployed).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -742,9 +742,15 @@ integration, QA and commits.
    **W21 is merged to `main`** (`248c34e`, from `feat/v0.8-w21`,
    `docs/handoffs/W21.md`): live lobby + race sync + MP HUD + browser QA,
    `qa:race` 63/63 and the full 16-suite local matrix green; not deployed
-   (production stays v0.7.0). W22 is done on `feat/v0.8-w22` awaiting
-   merge approval (`qa:race` 102/102, full 17-suite matrix green); then W23
-   → v0.8.0.
+   (production stays v0.7.0). **W22 is merged to `main`** (`03f7787`, from
+   `feat/v0.8-w22`, `docs/handoffs/W22.md`): `qa:race` 102/102, full
+   17-suite matrix green. **Speed FX rework** (user request 2026-12-27) is
+   merged to `main` from `feat/speed-fx` (`docs/handoffs/speed-fx.md`):
+   `SpeedBlurPass` depth-reprojected 12-tap background motion blur (car
+   shield, hood/driver near fade, fresh per-target `DepthTexture` fixing a
+   composer feedback-loop GL warning), rewritten 64-ribbon soft wind
+   streaks, duplicate `engine.render()` removed; 0 console issues and full
+   17-suite serial matrix green. Then W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.

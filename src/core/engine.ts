@@ -3,64 +3,13 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SpeedBlurPass } from '../fx/speed-blur-pass';
 
 /**
- * Radial speed blur + vignette. The blur only grows toward the screen edges,
- * so the car stays sharp while the world rushes past; strength is driven by
- * speed and boost (0 at rest). Also applies a soft cinematic vignette.
+ * Speed-blur tuning: the depth-aware background motion-blur pass reprojects
+ * every pixel through the previous frame's camera to get real camera-motion
+ * flow (roadside geometry streaks, distant geometry and the car stay sharp).
  */
-const SpeedBlurShader = {
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    uStrength: { value: 0 },
-    uCenter: { value: new THREE.Vector2(0.5, 0.56) },
-    uVignette: { value: 0.14 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uStrength;
-    uniform vec2 uCenter;
-    uniform float uVignette;
-    varying vec2 vUv;
-
-    void main() {
-      vec2 dir = vUv - uCenter;
-      float dist = length(dir);
-      float mask = smoothstep(0.16, 0.72, dist);
-      float amt = uStrength * mask;
-      vec3 col = texture2D(tDiffuse, vUv).rgb;
-
-      if (amt > 0.00002) {
-        vec3 sum = vec3(0.0);
-        float total = 0.0;
-        for (int i = 0; i < 8; i++) {
-          float t = float(i) / 7.0;
-          float w = 1.0 - t * 0.55;
-          sum += texture2D(tDiffuse, vUv - dir * amt * t).rgb * w;
-          total += w;
-        }
-        col = sum / total;
-
-        /* Gentle chromatic fringe at the edges sells the speed. */
-        float fringe = clamp(amt * 10.0, 0.0, 0.22);
-        vec3 split;
-        split.r = texture2D(tDiffuse, vUv - dir * amt * 1.22).r;
-        split.g = col.g;
-        split.b = texture2D(tDiffuse, vUv - dir * amt * 0.78).b;
-        col = mix(col, split, fringe);
-      }
-
-      float vig = 1.0 - uVignette * smoothstep(0.42, 1.05, dist);
-      gl_FragColor = vec4(col * vig, 1.0);
-    }`,
-};
 
 /**
  * Renderer, camera, post-processing and the main RAF loop.
@@ -73,8 +22,24 @@ export class Engine {
 
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
-  private speedFx: ShaderPass;
+  private speedFx: SpeedBlurPass;
   private speedFxStrength = 0;
+  private readonly prevViewProj = new THREE.Matrix4();
+  private readonly curViewProj = new THREE.Matrix4();
+  private readonly invViewProj = new THREE.Matrix4();
+  private readonly prevCamPos = new THREE.Vector3();
+  private hasPrevView = false;
+  private readonly carMask = {
+    enabled: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    halfLength: 0,
+    halfWidth: 0,
+    height: 0,
+  };
+  private readonly maskClip = new THREE.Vector4();
   private frameCbs: ((dt: number) => void)[] = [];
   private last = performance.now();
   private quality: 'low' | 'high' = 'high';
@@ -121,7 +86,23 @@ export class Engine {
     this.camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 7000);
     this.camera.position.set(0, 12, -24);
 
-    this.composer = new EffectComposer(this.renderer);
+    /* Composer targets with depth textures: the depth-aware speed pass
+     * reconstructs world positions from the read buffer's depth. RenderPass
+     * writes the scene into the current read buffer, so both ping-pong
+     * targets need a depth texture, and each must be a fresh DepthTexture:
+     * EffectComposer clones the first target, and RenderTarget.copy() clones
+     * the DepthTexture while sharing its Source, which aliases the same GL
+     * texture and triggers a framebuffer/texture feedback loop when the
+     * speed pass samples one buffer's depth while rendering into the other. */
+    const rtWidth = Math.max(1, Math.round(innerWidth * this.pixelRatio));
+    const rtHeight = Math.max(1, Math.round(innerHeight * this.pixelRatio));
+    const target = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
+      type: THREE.HalfFloatType,
+    });
+    target.texture.name = 'EffectComposer.rt1';
+    this.composer = new EffectComposer(this.renderer, target);
+    this.composer.renderTarget1.depthTexture = new THREE.DepthTexture(rtWidth, rtHeight);
+    this.composer.renderTarget2.depthTexture = new THREE.DepthTexture(rtWidth, rtHeight);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(
       new THREE.Vector2(innerWidth, innerHeight),
@@ -130,8 +111,7 @@ export class Engine {
       0.82,
     );
     this.composer.addPass(this.bloom);
-    this.speedFx = new ShaderPass(SpeedBlurShader);
-    this.speedFx.uniforms.uCenter.value.set(0.5, 0.56);
+    this.speedFx = new SpeedBlurPass();
     this.composer.addPass(this.speedFx);
     this.composer.addPass(new OutputPass());
 
@@ -384,8 +364,8 @@ export class Engine {
   }
 
   /**
-   * Speed-driven radial blur + vignette (high quality only). `dt` smooths
-   * the ramp so lifting off or braking eases the effect out.
+   * Speed-driven background motion blur + vignette (high quality only).
+   * `dt` smooths the ramp so lifting off or braking eases the effect out.
    */
   setSpeedFx(
     speedKph: number,
@@ -395,23 +375,179 @@ export class Engine {
     cockpit = false,
   ): void {
     const ref = Number.isFinite(refKph) && refKph > 20 ? refKph : 260;
-    const sp = Math.max(0, Math.min(1.25, (Number.isFinite(speedKph) ? speedKph : 0) / ref));
-    /* Ramp from a slow cruise to a hard edge smear: the blur grows faster
-     * than the speedo needle, so 200 km/h reads dramatically different from
-     * 100 km/h instead of merely being 2x. */
-    const ramp = Math.max(0, Math.min(1.1, (sp - 0.08) / 0.92));
+    /* Normalise against the lower of the car's rated top speed and 185 km/h
+     * so slower vehicles still get a dramatic edge smear while hypercars are
+     * not over-blurred at half throttle. */
+    const speedRef = Math.min(ref, 185);
+    const sp = Math.max(
+      0,
+      Math.min(1.35, (Number.isFinite(speedKph) ? speedKph : 0) / speedRef),
+    );
+    /* Ramp from a slow cruise to a hard background smear: the blur grows
+     * faster than the speedo needle, so 180 km/h reads dramatically different
+     * from 100 km/h instead of merely being 2x. */
+    const ramp = Math.max(0, Math.min(1.08, (sp - 0.1) / 0.72));
     /* Inside the cockpit the blur/vignette is dialled down: the eye is close
      * to the dash and windscreen, so the exterior edge smear reads as nausea
      * rather than speed. */
-    const scale = cockpit ? 0.35 : 1;
+    const scale = cockpit ? 0.3 : 1;
     const target = Math.min(
-      0.16,
-      Math.pow(ramp, 1.35) * 0.135 * scale + (boosting ? 0.02 * scale : 0),
+      1.25,
+      Math.pow(ramp, 1.15) * 1.02 * scale + (boosting ? 0.14 * scale : 0),
     );
     const k = dt > 0 ? 1 - Math.exp(-6 * dt) : 1;
     this.speedFxStrength += (target - this.speedFxStrength) * k;
     this.speedFx.uniforms.uStrength.value = this.speedFxStrength;
-    this.speedFx.uniforms.uVignette.value = 0.12 + this.speedFxStrength * 1.45;
+    this.speedFx.uniforms.uVignette.value =
+      0.1 + Math.min(1, this.speedFxStrength) * 0.2;
+  }
+
+  /**
+   * Player car OBB pose for the speed pass car-shield mask (world position
+   * of the car origin on the ground plane, heading yaw, half extents in
+   * metres). Call once per frame before the engine renders; the mask keeps
+   * the chase-camera car crisp while the background blurs around it.
+   */
+  setSpeedFxCarPose(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    halfLength: number,
+    halfWidth: number,
+    height: number,
+  ): void {
+    const ok =
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Number.isFinite(z) &&
+      Number.isFinite(yaw) &&
+      halfLength > 0.2 &&
+      halfWidth > 0.2 &&
+      height > 0.2;
+    this.carMask.enabled = ok;
+    if (!ok) return;
+    this.carMask.x = x;
+    this.carMask.y = y;
+    this.carMask.z = z;
+    this.carMask.yaw = yaw;
+    this.carMask.halfLength = halfLength;
+    this.carMask.halfWidth = halfWidth;
+    this.carMask.height = height;
+  }
+
+  /** Compute per-frame uniforms for the depth-aware speed pass. */
+  private updateSpeedFxUniforms(): void {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    this.curViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const strength = this.speedFxStrength;
+    if (!this.hasPrevView || strength < 0.002) {
+      this.prevViewProj.copy(this.curViewProj);
+      this.prevCamPos.setFromMatrixPosition(cam.matrixWorld);
+      this.hasPrevView = true;
+    } else {
+      // Camera cut / teleport: restart the history instead of smearing.
+      const cx = cam.matrixWorld.elements[12];
+      const cy = cam.matrixWorld.elements[13];
+      const cz = cam.matrixWorld.elements[14];
+      const dx = cx - this.prevCamPos.x;
+      const dy = cy - this.prevCamPos.y;
+      const dz = cz - this.prevCamPos.z;
+      if (dx * dx + dy * dy + dz * dz > 400) {
+        this.prevViewProj.copy(this.curViewProj);
+      }
+    }
+    const u = this.speedFx.uniforms;
+    this.invViewProj.copy(this.curViewProj).invert();
+    u.uInvViewProj.value.copy(this.invViewProj);
+    u.uPrevViewProj.value.copy(this.prevViewProj);
+    u.uCameraPos.value.setFromMatrixPosition(cam.matrixWorld);
+    u.uCarEnable.value = 0;
+
+    const m = this.carMask;
+    if (m.enabled && strength >= 0.002) {
+      const fx = Math.sin(m.yaw);
+      const fz = Math.cos(m.yaw);
+      const rx = Math.cos(m.yaw);
+      const rz = -Math.sin(m.yaw);
+      /* Hood / driver cameras sit inside the car footprint: the body is
+       * rigidly attached to the lens, so widen the near fade past the hood
+       * and dash instead of using the projected OBB rect (whose rear corners
+       * sit behind the camera). */
+      const camX = cam.matrixWorld.elements[12];
+      const camY = cam.matrixWorld.elements[13];
+      const camZ = cam.matrixWorld.elements[14];
+      const dxc = camX - m.x;
+      const dzc = camZ - m.z;
+      const localF = dxc * fx + dzc * fz;
+      const localR = dxc * rx + dzc * rz;
+      const firstPerson =
+        localF > -0.25 * m.halfLength &&
+        localF < m.halfLength + 0.4 &&
+        Math.abs(localR) < m.halfWidth + 0.15 &&
+        camY > m.y - 0.5 &&
+        camY < m.y + m.height + 0.8;
+      u.uNearFade.value.set(
+        firstPerson ? 2.2 : 0.6,
+        firstPerson ? 3.4 : 2.4,
+      );
+      if (firstPerson) {
+        u.uCarEnable.value = 0;
+        return;
+      }
+      const hl = m.halfLength + 0.2;
+      const hw = m.halfWidth + 0.15;
+      const hh = m.height * 0.5 + 0.15;
+      const cx = m.x;
+      const cy = m.y + m.height * 0.5;
+      const cz = m.z;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let valid = true;
+      for (let i = 0; i < 8; i++) {
+        const sx = (i & 1) !== 0 ? 1 : -1;
+        const sy = (i & 2) !== 0 ? 1 : -1;
+        const sz = (i & 4) !== 0 ? 1 : -1;
+        const px = cx + rx * sx * hw + fx * sz * hl;
+        const py = cy + sy * hh;
+        const pz = cz + rz * sx * hw + fz * sz * hl;
+        this.maskClip.set(px, py, pz, 1).applyMatrix4(this.curViewProj);
+        if (this.maskClip.w <= 0.05) {
+          valid = false;
+          break;
+        }
+        const invW = 1 / this.maskClip.w;
+        const ux = this.maskClip.x * invW * 0.5 + 0.5;
+        const uy = this.maskClip.y * invW * 0.5 + 0.5;
+        if (ux < minX) minX = ux;
+        if (ux > maxX) maxX = ux;
+        if (uy < minY) minY = uy;
+        if (uy > maxY) maxY = uy;
+      }
+      if (valid) {
+        const pad = 0.003;
+        u.uCarRect.value.set(
+          Math.max(0, minX - pad),
+          Math.max(0, minY - pad),
+          Math.min(1, maxX + pad),
+          Math.min(1, maxY + pad),
+        );
+        const camP = u.uCameraPos.value;
+        const ddx = cx - camP.x;
+        const ddy = cy - camP.y;
+        const ddz = cz - camP.z;
+        const carDist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+        u.uCarDepth.value = carDist;
+        /* Wide enough that the hood-camera hood (much nearer than the car
+         * centre) stays inside the shielded rect, while the chase camera
+         * still only protects geometry close to the car plane. */
+        u.uCarHalfDepth.value = Math.max(m.halfLength + 0.7, carDist + 0.8);
+        u.uCarEnable.value = 1;
+      }
+    }
   }
 
   /** Scale image-based lighting for night / dusk (1 = bright day). */
@@ -470,7 +606,11 @@ export class Engine {
       return;
     }
     if (this.quality === 'high') {
+      this.updateSpeedFxUniforms();
       this.composer.render();
+      this.prevViewProj.copy(this.curViewProj);
+      this.prevCamPos.setFromMatrixPosition(this.camera.matrixWorld);
+      this.hasPrevView = true;
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -507,6 +647,7 @@ export class Engine {
     this.adaptCooldown = 2;
     this.renderer.setPixelRatio(pr);
     this.composer.setPixelRatio(pr);
+    this.hasPrevView = false;
     this.resize();
   }
 

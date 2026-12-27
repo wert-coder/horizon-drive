@@ -27,7 +27,7 @@ src/
     room-client.ts      (W20/W21) WebSocket transport, reconnect token grace, ping/latency, optional raw-byte hook; feature flag ON (W21)
     race-client.ts      (W21/W22) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data; W22 event ring, wreck hold, respawn dedupe/resync, authoritative HP/flags, results/rematch
   core/
-    engine.ts           renderer, camera, composer/bloom, RAF loop
+    engine.ts           renderer, camera, composer (bloom + depth-aware speed pass), RAF loop
     input.ts            keyboard + gamepad → CarControls
     types.ts            FROZEN contracts shared by all modules
   world/
@@ -284,7 +284,11 @@ message shapes or 14-number snapshot tuples.
 3. `sky.update(dt, focusPos)` — day cycle, clouds, shadow follow.
 6. `audio.update(telemetry, dt)` — engine sound follows RPM.
 7. `hud.update(data)` — gauges/minimap.
-8. `engine.render()` — composer (bloom) or plain renderer.
+8. `engine.render()` — once per RAF tick from the engine loop. High quality
+   runs the composer (`RenderPass → UnrealBloomPass → SpeedBlurPass →
+   OutputPass`); both ping-pong targets carry their own `DepthTexture`.
+   Low quality uses the plain renderer; the showroom path renders the studio
+   scene directly.
 
 Paused freezes simulation; sky advances only when playing (and slowly on title).
 
@@ -326,7 +330,8 @@ in `src/core/types.ts` are additive and optional.
   `restoreForNewRun(pos?, yaw?)` restores full health.
 - **Spec-scaled feel**: HUD gauge max (`hudMaxKph`), engine audio
   (`audioMaxSpeedKph`, `engineProfile`), speed wind (`speedWindRefKph`),
-  radial blur (`engine.setSpeedFx(..., refKph)`) and chase/far/hood camera
+  speed FX (`engine.setSpeedFx(..., refKph)` + `setSpeedFxCarPose`) and
+  chase/far/hood camera
   framing all follow the active spec.
 - **Garage**: title/pause `GARAGE` opens a 4-card roster with live backdrop
   preview, 8-swatch paint palette and 4 stats (top speed, boost, mass,
@@ -434,9 +439,22 @@ in `src/core/types.ts` are additive and optional.
   or mirror slab) renders at the spec eye when the GLB fails. `getCockpitState()` reports the full state.
   `getBodyPitch()`, `getBodyRoll()`, `getDriverEyeWorld(out)` feed the rig.
   Only the local player car shows an interior.
-- **Speed FX**: `SpeedWind.setSuppressed(true)` in driver (streaks muted,
-  `WindState.suppressed`); `Engine.setSpeedFx(..., cockpit)` scales radial
-  blur/fringe/vignette ×0.35 inside the cockpit.
+- **Speed FX** (`feat/speed-fx`, `docs/handoffs/speed-fx.md`):
+  `SpeedBlurPass` (`src/fx/speed-blur-pass.ts`) replaces the radial blur —
+  scene depth reconstructs world positions, previous-frame reproduction
+  gives true screen flow (12-tap gather, shutter stretch
+  `1.15 + 1.45 × clamp(strength, 0, 1.25)`, `uMaxBlur 0.075`), sky skipped,
+  history reset on camera cuts/quality switches, vignette
+  `0.1 + 0.2 × min(1, strength)`. Strength ramp normalises to
+  `min(refKph, 185)` km/h with `scale 0.3` in the driver cockpit.
+  `Engine.setSpeedFxCarPose(...)` protects the car in chase/far via a
+  projected OBB rect + depth band; hood/driver cameras are detected inside
+  the car footprint and widen the near fade to 2.2–3.4 m. `SpeedWind` is
+  rewritten as 64 soft tapered ribbons (core + body + halo, sweep, bright
+  head/feather tail, `MAX_OPACITY 0.46`, 1.8–8.6 m) and stays muted in
+  driver (`WindState.suppressed`, `streaks: 64`). Composer ping-pong
+  targets get fresh `DepthTexture` instances (cloned depth textures share
+  their `Source` and alias one GL texture → feedback loop).
 - **UI + hooks**: settings `CAMERA VIEW` selector
   (`button[data-camera]`) and `FIRST-PERSON SHAKE` switch
   (`#hd-driver-shake`); `onCameraModeChange` → `announceCameraMode()` uses
