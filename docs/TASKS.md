@@ -535,3 +535,97 @@ Release train (2026-12-26):
       change (title + pause, no active-run mutation), showroom framing,
       shared materials/env, model pre-warm/cache, renderer frame-time budgets,
       `qa:garage` 20 checks (0 console issues)
+
+## Future milestone — Surroundings Overhaul (proposed, awaiting approval)
+
+Plan: `docs/plans/surroundings-overhaul.md` (PLAN M6). Planning only so far;
+no code tasks start until the plan and its open questions are approved.
+Each code phase runs `npm run check`, `npm run check:worker`,
+`npm run build`, the listed QA suites, then the full serial local QA matrix
+before merge approval, and updates `docs/QA.md`, `docs/STATE.md`,
+`docs/ARCHITECTURE.md`, `docs/TASKS.md` + a handoff doc.
+
+- [ ] SO-00 Phase 0 — approve roster, seeds/order, Free Roam region map,
+      Ring sections and open questions in the plan (docs only)
+- [ ] SO-01 Phase 1 — Endless single transition `temperate` → `city`:
+      `src/shared/environments.ts` contract + route sampler, runtime
+      palette/fog blending, city prop family + cell builder, shoulder/
+      terrain palette, budgeted prefetch/double-buffered swap, minimap
+      region tint, QA hooks (`__HD__.environments`) + `qa:surroundings`
+      core checks. QA: `qa:surroundings`, `qa:endless`, `qa:roads`,
+      `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`, full
+      matrix
+- [ ] SO-02 Phase 2 — Endless full roster (suburbs, forest, mountains,
+      coast, desert/farmland) + seeded sensible-deck ordering, all pair
+      blends, low-quality caps. QA: SO-01 list + `qa:surroundings` pair
+      sweep, `qa:handling`, `qa:damage`, `qa:pov`, full matrix
+- [ ] SO-03 Phase 3 — Free Roam island 2D region field (town =
+      city/suburbs, mountain loop = mountains, valley = forest, shore =
+      coast, interior = farmland; desert per approval), region terrain/
+      prop/minimap layers, colliders, preserved roads/landmarks. QA:
+      `qa:surroundings`, `qa`, `qa:aaa`, `qa:roads`, `qa:solid`,
+      `qa:lanes`, `qa:damage`, `qa:visual`, `qa:mobile`, `qa:pov`, full
+      matrix
+- [ ] SO-04 Phase 4 — Horizon Sprint route environments (4–5 across 10
+      gates, blends between gates), gate/beacon visibility guards,
+      minimap tint. QA: `qa:surroundings`, `qa:sprint`, `qa:roads`,
+      `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`, full
+      matrix
+- [ ] SO-05 Phase 5 — Horizon Ring (Time Trial + MP) closed-loop sections
+      outside barriers + circuit minimap tint, client parity. QA:
+      `qa:surroundings`, `qa:circuit`, `qa:race`, `qa:visual`,
+      `qa:mobile`, `qa:solid`, `qa:damage`, `qa:pov`, full matrix
+- [ ] SO-06 Phase 6 — polish, phone tuning, LOD/density caps, day/night
+      sweep, docs, handoff, release prep per `docs/RELEASES.md` (full
+      matrix + live QA after approved deploy)
+
+## Future milestone — HUD and UI/UX Overhaul (proposed, awaiting approval)
+
+Plan: `docs/plans/hud-ui-overhaul.md` (PLAN M7; includes the screen-by-screen
+audit, proposed "Horizon Instrument" direction and layout sketches). Land
+W22 first so the results/rematch overlay is in the Phase 4 baseline.
+Preserve all QA selectors/aria/data attributes. Each phase runs
+`npm run check`, `npm run check:worker`, `npm run build`, listed QA suites,
+then the full serial local QA matrix before merge approval.
+
+- [ ] UIX-00 Phase 0 — approve design direction, token set, layout
+      sketches, phase order and open questions (docs only)
+- [ ] UIX-01 Phase 1 — foundation: token layer, shared primitives
+      (button/icon button/segmented/slider/switch/modal/scrim/focus ring/
+      safe-area frame), Settings redesign (groups/tabs + mobile sheet),
+      new Display & Accessibility options (HUD scale, high contrast,
+      reduced motion, FPS toggle) + save migration, remove pinch-zoom
+      block, fix settings overflow. QA: `qa`, `qa:mobile`, `qa:pov`,
+      `qa:visual`, `qa:garage`
+- [ ] UIX-02 Phase 2 — core in-game HUD: mode-aware shell, unified
+      instrument cluster (speed/gear/boost + health strip), canvas HUD
+      scale, scrims, remove permanent cheat-sheet + default FPS, critical
+      damage banner/non-colour cues, driver-view layout, touch HUD grid +
+      always-visible minimap, Sprint/Ring overlap fixes, toast slot. QA:
+      `qa`, `qa:damage`, `qa:endless`, `qa:mobile`, `qa:aaa`, `qa:visual`,
+      `qa:pov`, `qa:roads`, `qa:ui` (new)
+- [ ] UIX-03 Phase 3 — menus: Title hierarchy + 1280×720/phone fit, Pause
+      IA (session summary, single Change Mode path, 48 px rows), Game
+      Over result card, Garage layout/stat bars/paint names/44 px swatches/
+      equipped state. QA: `qa`, `qa:garage`, `qa:damage`, `qa:aaa`,
+      `qa:visual`, `qa:mobile`, `qa:pov`
+- [ ] UIX-04 Phase 4 — mode HUDs + finish cards + multiplayer: Sprint
+      panel + finish ResultCard actions, Time Trial/Ring race panel +
+      finish, Endless extras, Multiplayer setup redesign, leave confirm,
+      W22 results/rematch/respawn overlay on shared components. QA:
+      `qa:sprint`, `qa:circuit`, `qa:endless`, `qa:race`, `qa:damage`,
+      `qa:mobile`, `qa:visual`, `qa:aaa`
+- [ ] UIX-05 Phase 5 — minimap system (adaptive contrast, markers,
+      Surroundings region tint when available) + notification/toast
+      priority system + input-aware hints. QA: `qa:roads`, `qa:sprint`,
+      `qa:circuit`, `qa`, `qa:visual`, `qa:mobile`, `qa:aaa`
+- [ ] UIX-06 Phase 6 — touch controls + responsive polish (aux row
+      ≥ 48 px, safe areas, landscape menus, target sweep). QA:
+      `qa:mobile`, `qa:garage`, `qa:sprint`, `qa:circuit`, `qa:pov`,
+      `qa:race`, `qa:visual`, `qa:ui`
+- [ ] UIX-07 Phase 7 — accessibility + final polish: end-to-end HUD scale/
+      high contrast/reduced motion, screen-reader live regions + canvas
+      labels, focus traps/restoration, gamepad menu navigation, contrast
+      audit, day/night visual sweep, docs/handoff/release prep. QA: full
+      serial matrix (`qa:*` incl. `qa:race`) + live QA after approved
+      deploy

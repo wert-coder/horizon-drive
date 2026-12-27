@@ -51,6 +51,16 @@ anywhere, chase speed, drift the mountain loops. No install, no download,
 | M4 | QA | No console errors, save round-trip verified, perf target met |
 | M5 | Stretch | Photo mode, time-trial checkpoints, weather, radio |
 
+### Future milestones (proposed, planning only — awaiting approval)
+
+| ID | Milestone | Plan | Acceptance (summary) |
+|----|-----------|------|----------------------|
+| M6 | **Surroundings Overhaul** | [`docs/plans/surroundings-overhaul.md`](plans/surroundings-overhaul.md) | One shared deterministic environment system (current look → suburbs, dense city, forest, mountains, coast, desert/farmland) across every mode; gradual ground/prop/atmosphere blends with no pop-in; roads, lanes, barriers, collisions, timers and records unchanged; matching colliders; minimaps match; streaming/phone budgets hold |
+| M7 | **HUD and UI/UX Overhaul** | [`docs/plans/hud-ui-overhaul.md`](plans/hud-ui-overhaul.md) | Screen-by-screen audit done; one consistent design system, mode-aware HUD readable at speed day/night, clear damage/warning feedback, simple keyboard/gamepad/touch menu flow, phone layouts with safe areas, HUD scale/high-contrast/reduced-motion; delivered in small phases with QA scripts |
+
+Neither milestone is approved or scheduled yet; both plans list open
+questions that need answers before any game code changes.
+
 ## Quality bar
 
 - 60 fps at 1080p on Apple Silicon at high quality; graceful low mode.
