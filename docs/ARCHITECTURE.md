@@ -832,3 +832,24 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   `backdrop-filter`/blur; CSS/GLB/bundle diet. Gameplay, physics, rules and
   high-tier look unchanged. `qa:perf` becomes a required gate in every
   later milestone phase.
+- **Rendering & Visuals Overhaul** (`docs/plans/rendering-visuals-overhaul.md`,
+  PLAN M11; planned 2026-12-27): visual-only upgrade layered on the approved
+  speed FX fix (depth-aware background motion blur + reworked wind streaks)
+  and M10 tiers/budgets. New `src/render/` modules: `instancing.ts`
+  (deterministic descriptor/layer registry, instanceMatrix/instanceColor
+  variation, chunk-swap rebuilds, tier density/LOD, near-solid parity),
+  `procedural-textures.ts` + `material-library.ts` (seeded tileable albedo/
+  normal/packed-ORM sets, shared cached materials with M6 palette tint,
+  tier sizes/anisotropy, disposal), `emissive.ts` (registry/clamps +
+  day/dusk/night + environment schedule on the existing half-res
+  `UnrealBloomPass`, Sprint beacon night tune), `volumetric.ts` (high-tier
+  half-res ≤ 12-tap sun/fog screen-space scatter + bounded additive
+  headlight/lamp beam pool, zero-fade, reduces-motion aware),
+  `color-grade.ts` + `presets.ts` (bounded environment/time-of-day LUT
+  presets baked once, shader weight blend, one `OutputGradePass` merging
+  ACES + sRGB + LUT in place of `OutputPass`). No new npm deps or network
+  assets; `standard`/`mobile` stay direct-render with bloom/volumetric/
+  grade off; at most +1 high-tier pass inside M10 §2.2 budgets; world
+  geometry/colliders/physics/rules untouched (consumes M6 environments and
+  PF-01/PF-02 outputs). New `qa:render` + `scripts/render-budgets.mjs` +
+  additive `__HD__.renderDebug()`; tasks `RV-00…RV-06`.

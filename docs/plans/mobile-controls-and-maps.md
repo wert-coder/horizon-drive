@@ -48,6 +48,10 @@ Hard constraints:
   air-time toast uses the same reserved toast slot, never the thumb zones.
 - **Performance Optimization (M10, PLAN M10)** budgets the compact map
   redraw, DPR caps, cached map rasters and CSS `backdrop-filter` removal.
+- **Rendering & Visuals Overhaul (M11, PLAN M11)** is WebGL-only: it does
+  not change DOM selectors, HUD layout, touch controls or the map. M9's
+  reduced-motion setting is read for pulsing light effects/static grain;
+  bloom, volumetric light and colour grading stay off on `mobile`.
 - **W22 / multiplayer**: multiplayer is race-only on Ring; the compact map
   shows rivals, and the Map Sheet is available only before/after an active
   race (no pause while racing).

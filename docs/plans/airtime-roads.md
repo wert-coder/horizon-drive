@@ -63,6 +63,12 @@ Hard constraints:
   signs) counts against the same per-mode draw call/triangle budgets; the
   feature evaluator is a handful of arithmetic ops per sample, called only
   when road/terrain samples are built or queried (never per frame allocation).
+- **Rendering & Visuals Overhaul (M11)**: M8 owns road feature geometry,
+  embankments, chevrons and signs; M11 supplies procedural instance and
+  material descriptors for those visuals (procedural instancing + PBR
+  textures) without altering feature envelopes, colliders, lift or Ring.
+  M8's chunk-merged dressing stays deterministic and is emitted through the
+  M11 material/instance registries once RV-01/RV-02 land.
 - **W22 multiplayer**: Horizon Ring (the only multiplayer world) stays flat,
   so `worker/*`, `src/net/*`, `src/shared/race-rules.ts` and protocol are
   untouched.

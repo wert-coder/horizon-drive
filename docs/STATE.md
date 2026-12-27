@@ -35,9 +35,10 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
 `v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not
 deployed; Surroundings Overhaul plan approved; HUD/UI/UX direction revised
-to "Pit Board" with rendered mockups pending sign-off; three follow-up plans
+to "Pit Board" with rendered mockups pending sign-off; four follow-up plans
 added — M8 Road Character & Air-Time, M9 Mobile Touch Controls & Maps, M10
-Performance Optimization — planning only, docs only).
+Performance Optimization, M11 Rendering & Visuals Overhaul — planning only,
+docs only).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -788,11 +789,33 @@ integration, QA and commits.
      CSS gzip ≤ 16 KB, GLBs ≤ 5.6 MB. Gameplay/handling/rules unchanged.
      Phases `PF-00…06`; `qa:perf` becomes a required gate for every later
      milestone. Planning only.
-   - Recommended order after v0.8.0: **PF-00 baseline → M8 core
-     (RC-01…RC-03) → M6 Phase 1 → remaining M6 phases with M7/M9/PF
-     workstreams interleaved** (SO-01 starts after M8 core so the
-     unchanged-road baseline is final; M9 MB-01/02 land with UIX-01/02;
-     PF-03 aligns with UIX-01/02).
+   - `docs/plans/rendering-visuals-overhaul.md` (PLAN M11) — **planned
+     2026-12-27**: visual-only rendering upgrade built on the approved
+     speed FX fix (depth-aware background motion blur + reworked wind
+     streaks) and M10 tiers/budgets. `src/render/*` modules: procedural
+     instancing (deterministic descriptors/layers, instanceMatrix/
+     instanceColor variation, chunk rebuilds, tier density/LOD, near-solid
+     parity), procedural PBR textures (seeded tileable albedo + normal +
+     packed ORM sets, shared material library with M6 palette tint and
+     disposal, tier caps), emissive bloom (registry/clamps + day/dusk/night
+     + environment schedule reusing half-res bloom, Sprint beacon night
+     tune), volumetric light (high-tier half-res ≤ 12-tap sun/fog scatter
+     + bounded additive headlight/lamp beam pool, zero-fade), colour
+     grading (bounded environment/time-of-day LUT presets, cached textures,
+     merged `OutputGradePass` replacing `OutputPass`, neutral parity).
+     No new npm deps/network assets; `standard`/`mobile` stay direct-render
+     (bloom/volumetric/grade off); max +1 high-tier pass inside M10 §2.2
+     budgets; world layout/colliders/physics/rules untouched (M6/M8 own
+     world geometry; M11 consumes environment ids/weights/descriptors).
+     New `qa:render` + `scripts/render-budgets.mjs` + additive
+     `__HD__.renderDebug()`; phases `RV-00…06` in `docs/TASKS.md`; qa:perf +
+     qa:render gate every phase. Planning only.
+   - Recommended order after v0.8.0: **speed FX fix → PF-00 baseline → M8
+     core (RC-01…RC-03) → M6 Phase 1 → PF-01 tiers → RV-00 baseline →
+     PF-02 batching → RV-01…RV-06** (remaining M6 phases with M7/M9/PF
+     workstreams interleaved; SO-01 starts after M8 core so the unchanged-
+     road baseline is final; M9 MB-01/02 land with UIX-01/02; PF-03 aligns
+     with UIX-01/02).
 
 ## Known issues
 

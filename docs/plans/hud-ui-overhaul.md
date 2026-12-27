@@ -16,7 +16,11 @@ and the `qa:perf` harness live in
 (PLAN M10, tasks `PF-00…PF-06`); its HUD/CSS workstream (PF-03) is aligned
 with Phase 1/2. Road shape/air-time feedback for the HUD lives in
 [`docs/plans/airtime-roads.md`](airtime-roads.md) (PLAN M8; air-time toast
-only, Phase 5 toast rail).
+only, Phase 5 toast rail). Rendering-only polish (procedural instancing,
+PBR textures, emissive bloom, volumetric light, colour grading) lives in
+[`docs/plans/rendering-visuals-overhaul.md`](rendering-visuals-overhaul.md)
+(PLAN M11, tasks `RV-00…RV-06`); it is WebGL-only and leaves the DOM HUD
+outside the colour grade.
 
 Scope: title screen, garage, pause, settings, Game Over, Sprint finish card,
 in-game HUD (speed, gear, damage, boost, timers, laps/sectors, gate arrow),

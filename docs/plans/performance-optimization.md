@@ -351,12 +351,23 @@ race, garage).
 - **M8 Air-Time Roads**: new embankments/decals/signs are merged, reuse
   materials, add 0 programs and stay inside the per-mode call/triangle
   caps; RC phases run `qa:perf`.
+- **M11 Rendering & Visuals Overhaul** (`docs/plans/rendering-visuals-overhaul.md`,
+  tasks `RV-00…RV-06`): consumes PF-00/PF-01/PF-02 outputs rather than
+  replacing them — RV-00 freezes the tiered composer/depth contract,
+  RV-01 builds procedural instancing on PF-02's merged/instanced families,
+  RV-02 applies PBR material/texture sets within the PF-00 texture/program
+  counts, RV-03 reuses half-res bloom, RV-04 shares the composer depth
+  texture, RV-05 merges grading into `OutputPass`. M11 adds no tier work
+  to `standard`/`mobile` and must pass `qa:perf` every phase; PF-01 should
+  merge before RV-00 and PF-02 before RV-01 so builders are not edited
+  twice.
 - **v0.8.0 / W22**: no protocol/worker changes; ring/race budgets untouched.
 
-Recommended order after v0.8.0: **PF-00 (baseline harness) → RC (M8) with
-`qa:perf` gates → SO (M6) → UIX/MB + PF-01/03/05 in step → PF-02/04/06**.
-Pure performance phases PF-01…PF-06 can be pulled earlier whenever a
-milestone needs the headroom.
+Recommended order after v0.8.0: **speed FX fix → PF-00 (baseline harness)
+→ RC (M8) with `qa:perf` gates → SO (M6) → PF-01 → RV-00 → PF-02 →
+RV-01…RV-06** (UIX/MB + PF-03/05/06 in step/interleaved). Pure performance
+phases PF-01…PF-06 can be pulled earlier whenever a milestone needs the
+headroom.
 
 ---
 

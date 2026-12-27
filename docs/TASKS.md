@@ -835,3 +835,96 @@ matrix, before/after tables in handoff.
       and release checklist, docs/handoff/release prep per
       `docs/RELEASES.md`. QA: full serial matrix incl. `qa:perf`,
       `qa:race`, `qa:ui`; live QA after approved deploy
+
+## Future milestone — Rendering & Visuals Overhaul (planned 2026-12-27, planning only)
+
+Plan: `docs/plans/rendering-visuals-overhaul.md` (PLAN M11). Visual only:
+make Horizon Drive richer, more grounded and more cinematic at speed and at
+night — procedural instancing, procedural PBR textures, emissive bloom,
+volumetric light, colour grading — without changing handling, physics, race
+rules, saves, world layout, colliders, lanes or gameplay. No new npm
+dependencies, no runtime network assets (textures/LUTs/displays generated
+deterministically in code); every existing QA selector/hook and `__HD__`
+snapshot field preserved (additive only). M10 tiers are authoritative:
+`standard`/`mobile` stay direct-render with no bloom/volumetric/grade
+passes; `high` keeps the composer with bloom half-res, zero-strength speed
+pass skipped, at most +1 pass (volumetric scatter) and colour grade merged
+into the output pass. Speed FX fix (depth-aware background motion blur +
+reworked wind streaks) is preserved as the baseline. `qa:perf` and
+`qa:render` + `scripts/render-budgets.mjs` gate every phase. Each phase:
+feature branch from the latest approved base, `check`, `check:worker`,
+`build`, listed suites + full serial matrix, handoff with before/after
+tables; no merge/deploy without explicit approval.
+
+- [ ] RV-00 Phase 0 — baseline, contracts & QA skeleton: rebase on merged
+      speed FX + PF-00/PF-01; record baseline screenshots, tier pass matrix
+      and texture/program/call numbers in `docs/QA.md`; freeze composer
+      pass order + depth contract; add `scripts/qa-render.mjs` +
+      `scripts/render-budgets.mjs` + `npm run qa:render` skeleton;
+      `src/render/` scaffolds and additive `__HD__.renderDebug()`; no
+      visual change. QA: `qa:render`, `qa:perf`, `qa:visual`, `qa` smoke
+- [ ] RV-01 Phase 1 — procedural instancing (`src/render/instancing.ts`):
+      descriptor/layer registry for deterministic per-cell families
+      (foliage/trees/bushes, rocks, rails/delineators, street lamps, signs,
+      city/farm/coast/desert props), pooled chunk rebuilds on M6 swaps,
+      per-instance variation via `instanceMatrix`/`instanceColor` (scale,
+      yaw, tint), tier density/LOD rules (near solid identical on every
+      tier), debug layer/instance counters; consumes PF-02 output instead of
+      duplicating batching. QA: `qa:render`, `qa:perf`, `qa:solid`,
+      `qa:surroundings`, `qa:endless`, `qa:roads`, `qa:lanes`, `qa:visual`,
+      `qa:mobile`, `qa:aaa`; full matrix
+- [ ] RV-02 Phase 2 — procedural PBR textures
+      (`src/render/procedural-textures.ts`, `src/render/material-library.ts`):
+      seeded tileable albedo + tangent-space normal + packed ORM sets for
+      asphalt/concrete/gravel/dirt/grass/soil/rock/sand/farmland/
+      painted-metal/brushed-metal/brick/stucco/roof/wood; tier sizes and
+      anisotropy caps (high ≤ 1024² hero / 512² default / aniso ≤ 8;
+      standard 512² / ≤ 4; mobile 256² / ≤ 2); shared material cache keyed
+      by surface/tint/palette with disposal; apply to roads, terrain,
+      props/buildings, rails/street furniture and M6/M8 surface families;
+      keep existing sign/billboard/clock/plaza/water-tower/flag canvas
+      textures and GLB vehicle materials. QA: `qa:render`, `qa:perf`,
+      `qa:visual`, `qa:garage`, `qa:pov`, `qa:endless`, `qa:roads`,
+      `qa:surroundings`, `qa:mobile`, `qa:aaa`; full matrix
+- [ ] RV-03 Phase 3 — emissive bloom (`src/render/emissive.ts`): emissive
+      registry/profiles (headlights, brake, reverse, boost, traffic lamps,
+      street lamp heads, night windows/neon, Sprint beacon) with day/night/
+      boost levels and HDR clamps; schedule existing half-res
+      `UnrealBloomPass` by time-of-day/night factor + M6 environment
+      weights with hysteresis and smooth blends; tune Sprint beacon night
+      hotspot (no blowout within ~50 m); bloom off on standard/mobile;
+      debug params/night factor/clamped count. QA: `qa:render`, `qa:perf`,
+      `qa:visual`, `qa:sprint`, `qa:circuit`, `qa:garage`, `qa:pov`,
+      `qa:mobile`; full matrix
+- [ ] RV-04 Phase 4 — volumetric light (`src/render/volumetric.ts` +
+      high-tier composer wiring): shared depth contract from RV-00 (no
+      extra scene render); additive half-res ≤ 12-tap sun/fog screen-space
+      scatter with sky/depth masking, sun height/fog/view-alignment weights
+      and zero-fade when inactive; bounded pool of additive soft beam meshes
+      for headlight cones at night/fog and selected near street lamps (no
+      new real lights); reduced-motion aware; disabled on standard/mobile;
+      preserve speed FX pass order/shots. QA: `qa:render`, `qa:perf`,
+      `qa:visual`, `qa:pov`, `qa:endless`, `qa:sprint`, `qa:circuit`,
+      `qa:mobile`, `qa:race` (smoke); full matrix
+- [ ] RV-05 Phase 5 — colour grading (`src/render/color-grade.ts`,
+      `src/render/presets.ts`, `OutputGradePass`): bounded presets per M6
+      environment + time-of-day bucket (+ optional mode modifier) with a
+      neutral preset matching current output; cached LUT textures baked once;
+      shader blends active environment weights/day-night buckets (no CPU
+      per-frame rebuild); merges ACES tone mapping + sRGB conversion + LUT
+      into one `OutputGradePass` replacing `OutputPass` (pass count
+      unchanged); static grain only, reduced-motion aware; DOM HUD outside
+      WebGL; standard/mobile stock ACES + palette; debug preset/weights/LUT
+      size/exposure. QA: `qa:render`, `qa:perf`, `qa:visual`, `qa:pov`,
+      `qa:garage`, `qa:circuit`, `qa:endless`, `qa:mobile`, `qa:race`
+      (smoke); full matrix
+- [ ] RV-06 Phase 6 — integration, tuning & rollout: tune cross-effects
+      (grade + bloom + volumetric + PBR at day/dusk/night across M6
+      environments, modes and tiers); desktop/phone perf pass; freeze
+      `scripts/render-budgets.mjs` aligned with `perf-budgets.mjs`; visual
+      review checklist (all modes/tiers, reduced-motion, phone thermal);
+      docs (`QA.md`, `ARCHITECTURE.md`, `STATE.md`, `TASKS.md`, handoffs)
+      and release prep per `docs/RELEASES.md`; add `qa:render`/`qa:perf` to
+      every later phase/release gate. QA: full serial local matrix incl.
+      `qa:render`, `qa:perf`, `qa:race`, `qa:visual`; live QA after
+      approved deploy

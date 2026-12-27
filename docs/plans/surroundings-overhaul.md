@@ -484,11 +484,22 @@ the orchestrator chose and noted it.
       post-processing/shadow/DPR changes, scene batching/LOD, HUD/CSS blur
       removal, streaming/GC work and boot/bundle/GLB diet. Every M6/M7/M8/M9
       phase runs `qa:perf` once it exists and must fit its tier budgets.
-    Recommended order after v0.8.0: **PF-00 baseline → M8 core (RC-01…03) →
-    M6 Phase 1 → remaining M6 phases with M7/M9/PF workstreams interleaved**.
+    - **PLAN M11 — Rendering & Visuals Overhaul**
+      (`docs/plans/rendering-visuals-overhaul.md`, tasks `RV-00…RV-06`):
+      visual-only upgrade on top of the speed FX fix and M10 tiers —
+      procedural instancing, procedural PBR textures, emissive bloom,
+      volumetric light and colour grading. M6 keeps ownership of
+      environment ids/weights/geometry and colliders; M11 consumes them for
+      material tint, instance/LOD presets, bloom/grade schedules and new
+      surface families emitted through the material/instance registries.
+      `standard`/`mobile` stay direct-render; `qa:perf` + new `qa:render`
+      gate every phase.
+    Recommended order after v0.8.0: **speed FX fix → PF-00 baseline → M8
+    core (RC-01…03) → M6 Phase 1 → PF-01 tiers → RV-00 → PF-02 → RV-01…06**,
+    with remaining M6 phases and M7/M9/PF workstreams interleaved.
 
 **Approval status:** plan approved 2026-12-27; Phase 1 may start on a feature
 branch from `main` (or the agreed current base) after the normal idle-machine
 checks; each phase still requires the listed QA + full serial matrix before
-merge approval. The three follow-up plans (M8/M9/M10) are planning only and
-await implementation approval.
+merge approval. The four follow-up plans (M8/M9/M10/M11) are planning only
+and await implementation approval.
