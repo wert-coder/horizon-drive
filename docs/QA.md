@@ -785,9 +785,9 @@ mirror intrusion on GT and Muscle in driver view.
 ### v0.8.0 W21 — live multiplayer lobby + race sync (`feat/v0.8-w21`)
 
 Branch `feat/v0.8-w21` from `main` at `e81652c` (includes W20 + cockpit
-windscreen fix). **No production deploy and not merged to `main`:**
-`MULTIPLAYER_FEATURE_ENABLED = true` on this branch only; production and
-`main` stay v0.7.0 until the v0.8.0 release train. Handoff:
+windscreen fix), merged to `main` at `248c34e` (fast-forward). **No
+production deploy:** `MULTIPLAYER_FEATURE_ENABLED = true` is on `main`, but
+production stays v0.7.0 until the v0.8.0 release train (W22/W23). Handoff:
 `docs/handoffs/W21.md`.
 
 | Area | Result |
@@ -799,4 +799,4 @@ windscreen fix). **No production deploy and not merged to `main`:**
 | `qa:race` mobile flows (844×390 landscape + 390×844 portrait, touch) | fresh title actions fit above the fold; multiplayer setup (18 controls) and lobby (22 controls) all ≥38 px, inside viewport, no overlaps, no horizontal overflow; saved title with 8 actions still fits; no console errors |
 | Full serial local QA matrix (Vite preview 127.0.0.1:4173, idle machine, 0 console issues) | All 16 suites PASS: `qa:smoke` PASS (28 s), `qa:sprint` PASS (20 s), `qa:aaa` 22/22 (16 s), `qa:endless` 19/19 (24 s), `qa:lanes` 27/27 (66 s), `qa:visual` PASS (62 s), `qa:mobile` 20/20 (10 s), `qa:handling` 9/9 (47 s), `qa:crash` 11/11 (5 s), `qa:garage` 20/20 (43 s), `qa:circuit` 34/34 (27 s), `qa:damage` 43/43 (52 s), `qa:pov` 106/106 (108 s), `qa:solid` 79/79 (14 s), `qa:roads` 97/97 (13 s), `qa:race` 63/63 (102 s, rerun isolated after clearing a leftover dev server on 8787) |
 | Harness fixes during W21 QA | `qa:garage` swatch-count assertion scoped to `.hd-garage.hd-active` (multiplayer setup also renders `.hd-paint-swatch` pickers, so the global count became 16); `.hd-race-online` modifier replaces the `.hd-race-mp` root collision; MP-only HUD `data-*` hooks renamed `data-mp-race` so single-player `[data-race]` queries stay unaffected; browser QA waits for CSS entry transitions (`document.getAnimations()` + 2 rAF) before mobile hit-box measurement |
-| Not yet / limits | Server validation is clamp-based only (no corridor/cap/pose-delta anti-cheat, no authoritative sector/lap/finish rejection); contact damage, wreck/respawn, results/rematch and race-phase host migration are W22. Not merged/deployed; awaiting explicit approval |
+| Not yet / limits | Server validation is clamp-based only (no corridor/cap/pose-delta anti-cheat, no authoritative sector/lap/finish rejection); contact damage, wreck/respawn, results/rematch and race-phase host migration are W22. Merged to `main` (`248c34e`); production deploy pending v0.8.0 release |

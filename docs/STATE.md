@@ -4,9 +4,8 @@
 Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
 windscreen view fix done** on `fix/driver-view` at `88a7b50`
 (`docs/handoffs/cockpit-view-fix.md`); **W21 (live multiplayer lobby +
-race sync) done on `feat/v0.8-w21`** (branched from `e81652c`,
-`docs/handoffs/W21.md`), awaiting approval to merge — not deployed
-(production remains v0.7.0). W19
+race sync) merged to `main`** (`248c34e`, branch `feat/v0.8-w21`,
+`docs/handoffs/W21.md`) — not deployed (production remains v0.7.0). W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
@@ -34,7 +33,7 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27.
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W21 merged to `main`, not deployed).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -51,8 +50,8 @@ deployed and was removed cleanly). Process: `docs/RELEASES.md`, history:
 released tag (`v0.7.0`, head `a5147d9`). W20 is merged to `main` (`a5147d9`)
 and not deployed to production. The driver windscreen view fix is done on
 `fix/driver-view` (`88a7b50`; `main` at `e81652c` records it merged, live
-remains v0.7.0). W21 is done on `feat/v0.8-w21` (branched from `e81652c`,
-`docs/handoffs/W21.md`, awaiting approval; not deployed).
+remains v0.7.0). W21 is merged to `main` (`248c34e`, `docs/handoffs/W21.md`;
+not deployed — production stays v0.7.0 until the v0.8.0 release).
 
 - **W12 done** on `feat/v0.6-foundation` (`docs/handoffs/W12.md`): pure
   `src/shared/*` contracts + additive `src/core/types.ts`. No runtime
@@ -337,8 +336,8 @@ remains v0.7.0). W21 is done on `feat/v0.8-w21` (branched from `e81652c`,
   flow, mobile) wired into `qa:race` → **63/63 checks**. Full serial
   matrix (16 suites, Vite preview, idle machine) green, 0 console issues.
   Not deployed; production stays v0.7.0.
-- **v0.8.0** = W20–W23 multiplayer: W20 merged; W21 done on
-  `feat/v0.8-w21` (awaiting approval); W22–W23 next → v0.8.0.
+- **v0.8.0** = W20–W23 multiplayer: W20 + W21 merged to `main` (not
+  deployed); W22–W23 next → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -708,11 +707,10 @@ integration, QA and commits.
    `a5147d9` (not yet deployed; production stays v0.7.0). **Cockpit
    windscreen fix** is on `main` (`88a7b50`, `docs/handoffs/cockpit-view-
    fix.md`): driver view on GT/Muscle now has an open windscreen.
-   **W21 is done on `feat/v0.8-w21`** (branched from `e81652c`,
+   **W21 is merged to `main`** (`248c34e`, from `feat/v0.8-w21`,
    `docs/handoffs/W21.md`): live lobby + race sync + MP HUD + browser QA,
-   `qa:race` 63/63 and the full 16-suite local matrix green; awaiting
-   approval to merge/deploy (production stays v0.7.0). Then W22–W23 →
-   v0.8.0.
+   `qa:race` 63/63 and the full 16-suite local matrix green; not deployed
+   (production stays v0.7.0). Then W22–W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
