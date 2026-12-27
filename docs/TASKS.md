@@ -275,8 +275,9 @@ Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 Object eligibility is confirmed (SQLite-backed migration probe deployed and
 removed). W20 is merged to `main` (`a5147d9`; no production deploy —
 backend/flagged only). Follow-up cockpit windscreen view fix is done on
-`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). W21 is done
-on `feat/v0.8-w21` (branched from `e81652c`, awaiting approval). Next: W22.
+`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). W21 is
+merged to `main` (`248c34e`). W22 is done on `feat/v0.8-w22` (branched from
+`bdf3034`, awaiting approval; production stays v0.7.0). Next: W23.
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
@@ -339,8 +340,18 @@ Release train (2026-12-26):
       + snap, snapshot interpolation + remote exterior cars, in-race HUD
       and no-pause Esc leave confirm, mobile layouts, `qa:race` (raw WS +
       browser desktop/mobile), `docs/handoffs/W21.md`
-- [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
-      results/rematch/reconnect/host migration
+- [x] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
+      results/rematch/reconnect/host migration — done on `feat/v0.8-w22`
+      (branched from `main` at `bdf3034`: W20 + W21 merged; awaiting
+      merge approval; production stays v0.7.0): server cap/corridor/pose-
+      budget validation, reported + overlap-scan contact damage, wreck →
+      1.6 s beat → 14 m upstream respawn (60% HP, 1.5 s invuln, free lane,
+      reliable resend + ack), authoritative sector/lap/finish/wrong-way,
+      abandoned/DNF/60 s timeout, results ordering, reconnect resync /
+      results replay, host returnLobby + rematch, results overlay + HUD
+      wreck/invuln/await overlays + toasts + damage flash, `qa:race`
+      102/102 (31 raw W22 + 8 browser W22 checks), full 17-suite serial
+      matrix green, `docs/handoffs/W22.md`
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
       race QA, release v0.8.0
 

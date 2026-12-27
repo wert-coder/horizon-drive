@@ -29,7 +29,9 @@ import {
   CAR_FLAG_BOOSTING,
   CAR_FLAG_DISCONNECTED,
   CAR_FLAG_DRIFTING,
+  CAR_FLAG_INVULN,
   CAR_FLAG_REVERSING,
+  CAR_FLAG_WRECKED,
   DEFAULT_LAPS,
   INPUT_HZ,
   MAX_PLAYERS,
@@ -38,20 +40,32 @@ import {
   generateRoomCode,
   normalizeRoomCode,
   sanitizeName,
+  type HitKind,
+  type RacerResult,
+  type RacerStatus,
   type RoomConfig,
   type RosterPlayer,
+  type ServerEventType,
   type ServerMessage,
   type VehicleId,
 } from '../shared/protocol';
 import { RoomClient, type RoomConnectionStatus } from './room-client';
-import { CIRCUIT_GRID_SLOTS, CIRCUIT_SECTOR_COUNT } from '../shared/circuit-path';
 import {
+  CIRCUIT_ASPHALT_ELEVATION,
+  CIRCUIT_GRID_SLOTS,
+  CIRCUIT_SECTOR_COUNT,
+  offsetPose,
+} from '../shared/circuit-path';
+import {
+  RACE_ARBITRATION,
+  RACE_RULES,
   advanceRacerProgress,
+  applyRacerRespawn,
   createRacerProgress,
   updateWrongWayDt,
   type RacerProgress,
 } from '../shared/race-rules';
-import { clampVehicleId, specOf } from '../shared/vehicle-specs';
+import { clampVehicleId, isVehicleId, specOf } from '../shared/vehicle-specs';
 import {
   disposeCarModelInstance,
   instantiateCarModel,
@@ -70,7 +84,162 @@ export interface RaceClientCallbacks {
   onError?: (code: string, message: string) => void;
   /** Authoritative pose (ground-contact y): the local car should snap here. */
   onSnap?: (x: number, y: number, z: number, yaw: number) => void;
+  /** W22: authoritative server race event (normalized, defensive parse). */
+  onEvent?: (ev: RaceClientEvent) => void;
+  /** W22: authoritative respawn / reconnect position resync (local or remote). */
+  onRespawn?: (info: RaceRespawnInfo) => void;
+  /** W22: final standings when the race ends or when reconnecting into results. */
+  onResults?: (standings: readonly RacerResult[]) => void;
 }
+
+/* ------------------------------------------------------------------ */
+/* W22 event / respawn / results view types                            */
+/* ------------------------------------------------------------------ */
+
+export type RaceRespawnKind = 'wreck' | 'resync';
+
+/** Authoritative respawn or reconnect position resync. */
+export interface RaceRespawnInfo {
+  id: number;
+  isLocal: boolean;
+  /**
+   * 'wreck': a real wreck → respawn (a local/remote wreck was seen first).
+   * 'resync': reconnect position resync (no preceding wreck; no boost reset).
+   */
+  kind: RaceRespawnKind;
+  s: number;
+  lateral: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  /** Seconds of invulnerability remaining at receipt (>= 0). */
+  invulnSeconds: number;
+  /** True only for a local real wreck respawn: restore boost to RACE_RULES.respawnBoostFraction. */
+  restoreBoost: boolean;
+}
+
+export interface RaceHitEvent {
+  type: 'hit';
+  attacker: number;
+  target: number;
+  source: string;
+  closingSpeed: number;
+  /** HP lost by the target. */
+  amount: number;
+  /** Remaining HP of the target. */
+  hp: number;
+  /** HP lost by the attacker. */
+  attackerDamage: number;
+  /** Remaining HP of the attacker. */
+  attackerHp: number;
+  nx: number;
+  nz: number;
+  pointX: number;
+  pointZ: number;
+}
+
+export interface RaceDamageEvent {
+  type: 'damage';
+  id: number;
+  amount: number;
+  hp: number;
+  maxHp: number;
+  kind: 'car' | 'wall';
+  by: number | null;
+  closingSpeed: number;
+  x: number;
+  z: number;
+}
+
+export interface RaceWreckEvent {
+  type: 'wreck';
+  id: number;
+  name: string;
+  s: number;
+  lateral: number;
+  /** Server epoch ms when auto-respawn fires. */
+  at: number;
+  hp: number;
+  cause: string;
+}
+
+export interface RaceRespawnEvent {
+  type: 'respawn';
+  id: number;
+  s: number;
+  lateral: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  /** Server epoch ms. */
+  invulnUntil: number;
+  /** Server epoch ms. */
+  at: number;
+}
+
+export interface RaceLapEvent {
+  type: 'lap';
+  id: number;
+  lap: number;
+  lapTimeMs: number;
+  bestLapMs: number;
+  raceTimeMs: number;
+}
+
+export interface RaceFinishEvent {
+  type: 'finish';
+  id: number;
+  name: string;
+  vehicle: VehicleId;
+  position: number;
+  timeMs: number;
+  bestLapMs: number;
+  lap: number;
+}
+
+export interface RaceWrongWayEvent {
+  type: 'wrongWay';
+  id: number;
+  wrongWay: boolean;
+  s: number;
+}
+
+export interface RaceEndEvent {
+  type: 'raceEnd';
+  reason: string;
+  standings: RacerResult[];
+}
+
+export interface RacePlayerJoinedEvent {
+  type: 'playerJoined';
+  id: number;
+  name: string;
+  vehicle: VehicleId;
+  paint: number;
+}
+
+export interface RacePlayerLeftEvent {
+  type: 'playerLeft';
+  id: number;
+  name: string;
+  reason: string;
+}
+
+export type RaceClientEvent =
+  | RaceHitEvent
+  | RaceDamageEvent
+  | RaceWreckEvent
+  | RaceRespawnEvent
+  | RaceLapEvent
+  | RaceFinishEvent
+  | RaceWrongWayEvent
+  | RaceEndEvent
+  | RacePlayerJoinedEvent
+  | RacePlayerLeftEvent;
 
 /** Local car sample fed into the race client every frame. */
 export interface RaceLocalSample {
@@ -108,6 +277,14 @@ const SNAP_COOLDOWN_MS = 250;
 const SNAP_RING = 32;
 const HISTORY_RING = 64;
 const TWO_PI = Math.PI * 2;
+/** W22: bounded recent-event ring size exposed in getState().events. */
+const EVENT_RING = 32;
+/** Client-side debounce slightly above the server's 350 ms pair cooldown. */
+const CAR_HIT_DEBOUNCE_MS = 360;
+/** Client-side debounce slightly above the server's 300 ms wall cooldown. */
+const WALL_HIT_DEBOUNCE_MS = 320;
+/** Snapshot HP is rounded to 1 decimal; ignore smaller deltas vs exact event HP. */
+const HP_ROUND_EPS = 0.06;
 
 /** Errors that close/abort the join attempt instead of retrying. */
 const TERMINAL_ERRORS = new Set([
@@ -130,6 +307,10 @@ function wrapAngle(a: number): number {
 
 function finiteOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function strOr(v: unknown, fallback: string): string {
+  return typeof v === 'string' ? v : fallback;
 }
 
 function friendlyError(code: string | null, fallback?: string): string {
@@ -231,6 +412,13 @@ interface RemoteCar {
   steer: number;
   flags: number;
   hasPose: boolean;
+  /* W22 authoritative flags/HP from snapshots + events */
+  hp: number;
+  maxHp: number;
+  wrecked: boolean;
+  invulnerable: boolean;
+  disconnected: boolean;
+  invulnUntil: number;
 }
 
 export class RaceClient {
@@ -286,6 +474,37 @@ export class RaceClient {
   private reconcileX = 0;
   private reconcileZ = 0;
   private reconcileSeq = 0;
+
+  /* W22 authoritative local race state */
+  private localMaxHp = specOf('gt').maxHp;
+  private localHp = this.localMaxHp;
+  private localWrecked = false;
+  private localWreckedAt = 0;
+  private localWreckRespawnAt = 0;
+  private localWreckCause: string | null = null;
+  private localFinished = false;
+  private localFinishTime = 0;
+  private localFinishPosition = 0;
+  private localInvulnUntil = 0;
+  private localInvulnFlag = false;
+  private wreckHintSent = false;
+  private lastLocalRespawnSig = '';
+  private localProgressNeedsResync = false;
+  private progressSeedPending = false;
+
+  /* W22 results + bounded event log */
+  private readonly results: RacerResult[] = [];
+  private resultsActive = false;
+  private resultsReason: string | null = null;
+  private resultsDirty = false;
+  private readonly eventRing: RaceClientEvent[] = [];
+  private eventTotal = 0;
+  private lastEvent: RaceClientEvent | null = null;
+  private lastEvents: Partial<Record<ServerEventType, RaceClientEvent>> = {};
+
+  /* W22 outbound hit/wreck debounce */
+  private readonly carHitSentAt = new Map<number, number>();
+  private lastWallHitAt = -Infinity;
 
   private readonly standingsPool: RaceStandingHud[] = [];
   private readonly standingsView: RaceStandingHud[] = [];
@@ -348,6 +567,8 @@ export class RaceClient {
       connection: 'offline',
       latencyMs: 0,
       roomCode: undefined,
+      invulnSeconds: 0,
+      respawning: false,
     };
   }
 
@@ -423,6 +644,8 @@ export class RaceClient {
       ? request.paint
       : spec.defaultPaint;
     this.selfName = sanitizeName(request.name);
+    this.localMaxHp = spec.maxHp;
+    this.localHp = spec.maxHp;
 
     this.room = new RoomClient({
       onMessage: (message) => this.handleMessage(message),
@@ -443,6 +666,8 @@ export class RaceClient {
     this.selfVehicle = spec.id;
     this.selfPaint = spec.paints.includes(paint) ? paint : spec.defaultPaint;
     this.localReady = ready;
+    this.localMaxHp = spec.maxHp;
+    if (this.phase !== 'racing' && this.phase !== 'finished') this.localHp = spec.maxHp;
     return this.room?.sendLobby(ready, this.selfVehicle, this.selfPaint, laps) ?? false;
   }
 
@@ -450,8 +675,141 @@ export class RaceClient {
     return this.room?.sendStart(laps) ?? false;
   }
 
+  /** Host rematch / abort: only host and in countdown/racing/results (finished). */
   sendReturnLobby(): boolean {
+    if (!this.isLocalHost()) return false;
+    if (this.phase !== 'countdown' && this.phase !== 'racing' && this.phase !== 'finished') return false;
     return this.room?.sendReturnLobby() ?? false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* W22 outbound race messages                                          */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Report a contact for server-side damage arbitration. Client-side gates:
+   * racing phase, not wrecked/finished/invulnerable, finite inputs within the
+   * server's closing-speed window, and a local debounce slightly above the
+   * server cooldown (360 ms car pairs / 320 ms wall). The server derives
+   * damage and normals from authoritative poses; `nx`/`nz` and `pointX/Z`
+   * are only sent for wall contact-point radius validation.
+   */
+  sendHit(
+    kind: HitKind,
+    targetId: number,
+    closingSpeed: number,
+    nx: number,
+    nz: number,
+    pointX: number,
+    pointZ: number,
+  ): boolean {
+    const room = this.room;
+    if (!room) return false;
+    if (this.phase !== 'racing' || this.resultsActive) return false;
+    if (this.playerId === null || this.localWrecked || this.localFinished) return false;
+    if (this.localHp <= 0 || this.isLocalInvulnerable()) return false;
+    if (
+      !Number.isFinite(targetId) ||
+      !Number.isFinite(closingSpeed) ||
+      !Number.isFinite(nx) ||
+      !Number.isFinite(nz) ||
+      !Number.isFinite(pointX) ||
+      !Number.isFinite(pointZ)
+    ) {
+      return false;
+    }
+    const now = Date.now();
+    if (kind === 'car') {
+      if (closingSpeed < RACE_ARBITRATION.hitMinClosingSpeed || closingSpeed > RACE_ARBITRATION.hitMaxClosingSpeed) {
+        return false;
+      }
+      const target = Math.trunc(targetId);
+      if (target === this.playerId) return false;
+      const last = this.carHitSentAt.get(target);
+      if (last !== undefined && now - last < CAR_HIT_DEBOUNCE_MS) return false;
+      const ok = room.send({
+        t: 'hit',
+        kind: 'car',
+        target,
+        closingSpeed,
+        nx,
+        nz,
+        pointX,
+        pointZ,
+      });
+      if (ok) this.carHitSentAt.set(target, now);
+      return ok;
+    }
+    if (kind === 'wall') {
+      if (closingSpeed < RACE_ARBITRATION.wallMinClosingSpeed || closingSpeed > RACE_ARBITRATION.wallMaxClosingSpeed) {
+        return false;
+      }
+      if (now - this.lastWallHitAt < WALL_HIT_DEBOUNCE_MS) return false;
+      const ok = room.send({
+        t: 'hit',
+        kind: 'wall',
+        target: 0,
+        closingSpeed,
+        nx,
+        nz,
+        pointX,
+        pointZ,
+      });
+      if (ok) this.lastWallHitAt = now;
+      return ok;
+    }
+    return false;
+  }
+
+  /** Convenience wrapper for `sendHit('car', ...)`. */
+  reportCarHit(
+    targetId: number,
+    closingSpeed: number,
+    nx: number,
+    nz: number,
+    pointX: number,
+    pointZ: number,
+  ): boolean {
+    return this.sendHit('car', targetId, closingSpeed, nx, nz, pointX, pointZ);
+  }
+
+  /** Convenience wrapper for `sendHit('wall', ...)`; `target` is sent as 0 (unused by the server). */
+  reportWallHit(
+    closingSpeed: number,
+    nx: number,
+    nz: number,
+    pointX: number,
+    pointZ: number,
+  ): boolean {
+    return this.sendHit('wall', 0, closingSpeed, nx, nz, pointX, pointZ);
+  }
+
+  /**
+   * Safety-net wreck hint. Only sent when authoritative local HP has reached
+   * 0 (or a local wreck hold is active) and once per wreck. The server ignores
+   * it unless its own HP is already <= 0.
+   */
+  sendWreckHint(s: number, lateral: number): boolean {
+    const room = this.room;
+    if (!room) return false;
+    if (this.phase !== 'racing' || this.resultsActive) return false;
+    if (this.playerId === null) return false;
+    if (!(this.localHp <= 0 || this.localWrecked)) return false;
+    if (this.wreckHintSent) return false;
+    if (!Number.isFinite(s) || !Number.isFinite(lateral)) return false;
+    const ok = room.send({ t: 'wreck', s, lateral });
+    if (ok) this.wreckHintSent = true;
+    return ok;
+  }
+
+  /** Acknowledge a local respawn notice (also sent automatically on apply). */
+  sendRespawnAck(): boolean {
+    return this.room?.send({ t: 'respawnAck' }) ?? false;
+  }
+
+  /** Last normalized server event of a given type (null until seen / after reset). */
+  getLastEvent(type: ServerEventType): RaceClientEvent | null {
+    return this.lastEvents[type] ?? null;
   }
 
   /** Leave the room (or abandon a pending connection) and reset state. */
@@ -494,11 +852,53 @@ export class RaceClient {
   }
 
   controlsLocked(): boolean {
-    return this.phase !== 'racing';
+    // Wreck hold and server-confirmed finish lock controls; client-side
+    // progress.finished alone does not (finish stays server-authoritative).
+    return this.phase !== 'racing' || this.localWrecked || this.localFinished || this.resultsActive;
   }
 
   isWorldPhase(): boolean {
     return this.phase === 'countdown' || this.phase === 'racing' || this.phase === 'finished';
+  }
+
+  /** W22: true while local wreck hold applies (server wrecked, awaiting respawn). */
+  get isLocalWrecked(): boolean {
+    return this.localWrecked;
+  }
+
+  /** W22: current results overlay active (race ended / reconnected into results). */
+  get isResultsActive(): boolean {
+    return this.resultsActive;
+  }
+
+  /** W22: authoritative local HP (allocation-free per-frame readback for main). */
+  getLocalHp(): number {
+    return this.localHp;
+  }
+
+  /** W22: remaining local respawn-invulnerability seconds (allocation-free). */
+  getLocalInvulnSeconds(): number {
+    return this.localInvulnSeconds();
+  }
+
+  private isLocalHost(): boolean {
+    if (this.playerId === null || !this.roster) return false;
+    for (let i = 0; i < this.roster.length; i++) {
+      const p = this.roster[i];
+      if (p.id === this.playerId) return p.host;
+    }
+    return false;
+  }
+
+  private isLocalInvulnerable(): boolean {
+    if (this.localInvulnFlag) return true;
+    return this.localInvulnUntil > this.serverNow();
+  }
+
+  private localInvulnSeconds(): number {
+    if (this.localInvulnUntil <= 0) return 0;
+    const rem = (this.localInvulnUntil - this.serverNow()) / 1000;
+    return rem > 0 ? rem : 0;
   }
 
   /* ------------------------------------------------------------------ */
@@ -543,7 +943,15 @@ export class RaceClient {
   }
 
   private updateLocalProgressAndSend(step: number, sample: RaceLocalSample | null): void {
-    if (sample && this.phase === 'racing' && this.progress && !this.progress.finished) {
+    if (
+      sample &&
+      this.phase === 'racing' &&
+      this.progress &&
+      !this.progress.finished &&
+      !this.localWrecked &&
+      !this.localFinished &&
+      !this.resultsActive
+    ) {
       advanceRacerProgress(this.progress, sample.x, sample.z, this.raceTime);
       if (!this.progress.finished) {
         const fx = Math.sin(sample.yaw);
@@ -554,7 +962,14 @@ export class RaceClient {
       }
     }
 
-    if (!sample || (this.phase !== 'countdown' && this.phase !== 'racing')) {
+    // Stream during countdown/racing; wreck hold keeps acking seq (server
+    // ignores the frozen pose), while local finish/results stop streaming.
+    if (
+      !sample ||
+      (this.phase !== 'countdown' && this.phase !== 'racing') ||
+      this.localFinished ||
+      this.resultsActive
+    ) {
       this.sendAccumulator = 0;
       return;
     }
@@ -680,6 +1095,57 @@ export class RaceClient {
     const diff = sample - this.serverOffsetMs;
     if (Math.abs(diff) > 500) this.serverOffsetMs = sample;
     else this.serverOffsetMs += diff * 0.05;
+    this.applySnapshotCars(slot);
+  }
+
+  /**
+   * W22: track authoritative HP/flags for local + remote cars from the newest
+   * snapshot tuple. Wrecked/invuln/disconnect flags are authoritative; local
+   * wreck hold is also entered from snapshot WRECKED / hp <= 0 as a fallback
+   * when the `wreck` event was missed. Runs on message arrival only.
+   */
+  private applySnapshotCars(slot: SnapSlot): void {
+    const cars = slot.cars;
+    const n = slot.count;
+    for (let i = 0; i < n; i++) {
+      const c = cars[i];
+      if (this.playerId !== null && c.id === this.playerId) {
+        this.localInvulnFlag = (c.flags & CAR_FLAG_INVULN) !== 0;
+        if (this.phase !== 'racing') continue;
+        if (this.progressSeedPending && this.progress && !this.progress.finished) {
+          // One-shot progress hint after a reconnect respawn/resync seed.
+          this.progressSeedPending = false;
+          if (Number.isFinite(c.progress) && c.progress >= 0) {
+            this.progress.distance = c.progress;
+            if (c.progress > 0) this.progress.started = true;
+          }
+          if (Number.isFinite(c.lap) && c.lap >= 1) {
+            const laps = this.progress.totalLaps;
+            this.progress.lap = Math.min(laps, Math.max(1, c.lap));
+          }
+        }
+        if ((c.flags & CAR_FLAG_WRECKED) !== 0 || c.hp <= 0) {
+          if (!this.localFinished) this.markLocalWrecked(0, null);
+          continue;
+        }
+        if (this.localWrecked || this.localFinished) continue;
+        if (
+          Number.isFinite(c.hp) &&
+          Math.abs(c.hp - this.localHp) > HP_ROUND_EPS
+        ) {
+          this.localHp = clamp(c.hp, 0, this.localMaxHp);
+        }
+        continue;
+      }
+      const rc = this.remotes.get(c.id);
+      if (!rc) continue;
+      if (Number.isFinite(c.hp)) rc.hp = Math.max(0, c.hp);
+      const flags = c.flags;
+      rc.flags = flags;
+      rc.disconnected = (flags & CAR_FLAG_DISCONNECTED) !== 0;
+      rc.wrecked = (flags & CAR_FLAG_WRECKED) !== 0 || c.hp <= 0;
+      rc.invulnerable = (flags & CAR_FLAG_INVULN) !== 0;
+    }
   }
 
   private slotAtChronological(k: number): SnapSlot {
@@ -883,17 +1349,29 @@ export class RaceClient {
           steer: 0,
           flags: 0,
           hasPose: false,
+          hp: specOf(p.vehicle).maxHp,
+          maxHp: specOf(p.vehicle).maxHp,
+          wrecked: false,
+          invulnerable: false,
+          disconnected: !p.connected,
+          invulnUntil: 0,
         };
         this.remotes.set(p.id, rc);
         this.remoteList.push(rc);
       } else {
         rc.name = p.name;
+        rc.disconnected = !p.connected;
         if (rc.vehicle !== p.vehicle) {
           this.disposeRemoteModel(rc);
           rc.vehicle = p.vehicle;
           rc.requested = false;
           rc.hasPose = false;
           rc.wheelSpin = 0;
+          rc.maxHp = specOf(p.vehicle).maxHp;
+          rc.hp = rc.maxHp;
+          rc.wrecked = false;
+          rc.invulnerable = false;
+          rc.invulnUntil = 0;
         }
         if (rc.paint !== p.paint) {
           rc.paint = p.paint;
@@ -916,6 +1394,7 @@ export class RaceClient {
         this.disposeRemoteModel(rc);
         this.remotes.delete(rc.id);
         this.remoteList.splice(i, 1);
+        this.carHitSentAt.delete(rc.id);
       }
     }
   }
@@ -941,6 +1420,7 @@ export class RaceClient {
 
   private reconcileLocal(): void {
     if (this.phase !== 'racing' || this.playerId === null || this.historyCount === 0) return;
+    if (this.localWrecked || this.localFinished || this.resultsActive) return;
     const newest = this.newestSlot();
     if (!newest) return;
     const car = this.findCar(newest, this.playerId);
@@ -1030,6 +1510,7 @@ export class RaceClient {
         row.connected = p.connected;
         row.finished = false;
         row.finishTime = undefined;
+        row.bestLap = null;
         row.vehicleId = p.vehicle;
         view[i] = row;
       }
@@ -1042,6 +1523,34 @@ export class RaceClient {
         }
       }
       this.standingsCount = n;
+      return;
+    }
+
+    if (this.resultsActive) {
+      // Final results overlay data: reuse pooled rows, ordered by server position.
+      const n = Math.min(this.results.length, MAX_PLAYERS);
+      const laps = this.config?.laps ?? DEFAULT_LAPS;
+      let localPos = this.localPosition;
+      for (let i = 0; i < n; i++) {
+        const r = this.results[i];
+        const row = this.standingsPool[i];
+        row.id = String(r.id);
+        row.name = r.name;
+        row.position = r.position;
+        row.lap = laps;
+        row.gap = 0;
+        row.isLocal = r.id === this.playerId;
+        row.connected = r.status !== 'abandoned';
+        row.finished = r.status === 'finished';
+        row.finishTime = r.status === 'finished' && r.timeMs > 0 ? r.timeMs / 1000 : undefined;
+        row.bestLap = r.bestLapMs > 0 ? r.bestLapMs / 1000 : null;
+        row.vehicleId = r.vehicle;
+        view[i] = row;
+        if (row.isLocal) localPos = r.position;
+      }
+      view.length = n;
+      this.standingsCount = n;
+      this.localPosition = Math.max(1, localPos);
       return;
     }
 
@@ -1084,8 +1593,9 @@ export class RaceClient {
       row.gap = Math.max(0, leaderProgress - c.progress);
       row.isLocal = c.id === this.playerId;
       row.connected = (c.flags & CAR_FLAG_DISCONNECTED) === 0;
-      row.finished = false;
+      row.finished = p ? p.status === 'finished' : false;
       row.finishTime = undefined;
+      row.bestLap = null;
       row.vehicleId = p ? p.vehicle : undefined;
       view[i] = row;
       if (row.isLocal) this.localPosition = i + 1;
@@ -1114,6 +1624,15 @@ export class RaceClient {
         break;
       case 'snapshot':
         this.writeSnapshot(msg);
+        break;
+      case 'event':
+        this.handleEventMessage(msg);
+        break;
+      case 'respawn':
+        this.handleRespawnMessage(msg);
+        break;
+      case 'results':
+        this.handleResultsMessage(msg.standings);
         break;
       case 'error':
         this.handleError(msg.code, msg.message);
@@ -1164,18 +1683,28 @@ export class RaceClient {
       this.clearSnapshots();
       this.clearHistory();
       this.clearRemotes();
+      this.resetRaceState();
       this.standingsTick = -1;
       this.standingsView.length = 0;
       this.standingsCount = 0;
+      this.syncLocalFromRoster();
       const derived = this.derivePhase();
       this.phase = derived;
       if (this.phase === 'racing' || this.phase === 'finished') {
         this.raceStartedAt = this.serverNow();
         this.ensureLocalProgress();
+        this.localProgressNeedsResync = true;
       }
       this.callbacks.onPhase?.(this.phase);
     } else {
       // Reconnect inside the room: keep prediction/progress; settle phase.
+      // A new socket may receive the identical pending respawn notice again,
+      // so allow it to re-apply once on this connection.
+      this.lastLocalRespawnSig = '';
+      // In results the server resends `results` after `welcome`; re-emit
+      // onResults for listeners even if the standings are unchanged.
+      if (this.resultsActive) this.resultsDirty = true;
+      this.syncLocalFromRoster();
       const derived = this.derivePhase();
       if (derived !== this.phase) {
         if (derived === 'lobby') this.transitionToLobby();
@@ -1192,6 +1721,7 @@ export class RaceClient {
     this.config = config;
     this.grid = roster.map((p) => p.id);
     this.syncRemotes();
+    this.syncLocalFromRoster();
     const derived = this.derivePhase();
     if (derived !== this.phase) {
       if (derived === 'lobby') {
@@ -1225,6 +1755,7 @@ export class RaceClient {
       this.standingsTick = -1;
       this.clearSnapshots();
       this.clearHistory();
+      this.resetRaceState();
       for (let i = 0; i < this.remoteList.length; i++) this.remoteList[i].hasPose = false;
     }
     if (this.phase !== 'countdown') {
@@ -1261,6 +1792,7 @@ export class RaceClient {
     this.standingsTick = -1;
     this.clearSnapshots();
     this.clearHistory();
+    this.resetRaceState();
     for (let i = 0; i < this.remoteList.length; i++) this.remoteList[i].hasPose = false;
     if (was !== 'lobby') this.callbacks.onPhase?.('lobby');
   }
@@ -1359,7 +1891,544 @@ export class RaceClient {
     this.clearSnapshots();
     this.clearHistory();
     this.clearRemotes();
+    this.resetRaceState();
     this.remoteGroup.visible = false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* W22 race state: wreck/respawn/finish/results/events                 */
+  /* ------------------------------------------------------------------ */
+
+  /** Clear local/remote W22 race overrides + results + event ring for a new race. */
+  private resetRaceState(): void {
+    const spec = specOf(this.selfVehicle);
+    this.localMaxHp = spec.maxHp;
+    this.localHp = spec.maxHp;
+    this.localWrecked = false;
+    this.localWreckedAt = 0;
+    this.localWreckRespawnAt = 0;
+    this.localWreckCause = null;
+    this.localFinished = false;
+    this.localFinishTime = 0;
+    this.localFinishPosition = 0;
+    this.localInvulnUntil = 0;
+    this.localInvulnFlag = false;
+    this.wreckHintSent = false;
+    this.lastLocalRespawnSig = '';
+    this.localProgressNeedsResync = false;
+    this.progressSeedPending = false;
+    this.results.length = 0;
+    this.resultsActive = false;
+    this.resultsReason = null;
+    this.resultsDirty = false;
+    this.eventRing.length = 0;
+    this.eventTotal = 0;
+    this.lastEvent = null;
+    this.lastEvents = {};
+    this.carHitSentAt.clear();
+    this.lastWallHitAt = -Infinity;
+    for (let i = 0; i < this.remoteList.length; i++) {
+      const rc = this.remoteList[i];
+      const maxHp = specOf(rc.vehicle).maxHp;
+      rc.maxHp = maxHp;
+      rc.hp = maxHp;
+      rc.wrecked = false;
+      rc.invulnerable = false;
+      rc.disconnected = false;
+      rc.invulnUntil = 0;
+    }
+  }
+
+  /** Mark the local racer finished from an authoritative source (roster/results). */
+  private syncLocalFromRoster(): void {
+    if (this.playerId === null) return;
+    const p = findRoster(this.roster, this.playerId);
+    if (!p) return;
+    if (p.status === 'finished') {
+      this.localFinished = true;
+      this.localWrecked = false;
+      this.localWreckedAt = 0;
+      this.localWreckRespawnAt = 0;
+      this.localWreckCause = null;
+      this.localInvulnUntil = 0;
+      this.localInvulnFlag = false;
+      if (this.progress && !this.progress.finished) {
+        this.progress.finished = true;
+        if (this.localFinishTime > 0) this.progress.finishTime = this.localFinishTime;
+        this.progress.wrongWay = false;
+      }
+    }
+  }
+
+  private localStatusValue(): RacerStatus {
+    if (this.localFinished) return 'finished';
+    if (this.resultsActive && this.playerId !== null) {
+      for (let i = 0; i < this.results.length; i++) {
+        const r = this.results[i];
+        if (r.id === this.playerId) {
+          if (r.status === 'finished') return 'finished';
+          if (r.status === 'abandoned') return 'abandoned';
+          break;
+        }
+      }
+    }
+    if (this.playerId !== null) {
+      const p = findRoster(this.roster, this.playerId);
+      if (p) return p.status;
+    }
+    if (this.phase === 'countdown') return 'countdown';
+    if (this.phase === 'racing') return 'racing';
+    return 'lobby';
+  }
+
+  /**
+   * Enter/maintain the local wreck hold. `atServerMs` is the server epoch ms
+   * when auto-respawn fires (0 = derive now + RACE_RULES.wreckBeatSeconds).
+   */
+  private markLocalWrecked(atServerMs: number, cause: string | null): void {
+    const now = this.serverNow();
+    const was = this.localWrecked;
+    this.localWrecked = true;
+    this.localHp = 0;
+    this.localInvulnUntil = 0;
+    this.localInvulnFlag = false;
+    if (atServerMs > 0) {
+      // `event wreck.at` is the server-time auto-respawn instant; derive the
+      // approximate wreck instant from the fixed beat duration.
+      const beatMs = Math.round(RACE_RULES.wreckBeatSeconds * 1000);
+      this.localWreckedAt = Math.max(0, Math.min(now, atServerMs - beatMs));
+      this.localWreckRespawnAt = atServerMs;
+    } else if (!was) {
+      this.localWreckedAt = now;
+      this.localWreckRespawnAt = now + Math.round(RACE_RULES.wreckBeatSeconds * 1000);
+    }
+    if (cause !== null) this.localWreckCause = cause;
+    // A wreck before the server accepted a finish invalidates the predicted finish.
+    if (this.progress && !this.localFinished) {
+      this.progress.finished = false;
+      this.progress.finishTime = 0;
+      this.progress.wrongWay = false;
+      this.progress.wrongWayTimer = 0;
+    }
+  }
+
+  /** Parse a loose server event payload into a normalized event (null = ignore). */
+  private normalizeEvent(msg: Extract<ServerMessage, { t: 'event' }>): RaceClientEvent | null {
+    const m = msg as Record<string, unknown>;
+    switch (msg.type) {
+      case 'hit':
+        return {
+          type: 'hit',
+          attacker: Math.trunc(finiteOr(m.attacker, 0)),
+          target: Math.trunc(finiteOr(m.target, 0)),
+          source: strOr(m.source, 'report'),
+          closingSpeed: finiteOr(m.closingSpeed, 0),
+          amount: finiteOr(m.amount, 0),
+          hp: finiteOr(m.hp, finiteOr(m.targetHp, 0)),
+          attackerDamage: finiteOr(m.attackerDamage, 0),
+          attackerHp: finiteOr(m.attackerHp, 0),
+          nx: finiteOr(m.nx, 0),
+          nz: finiteOr(m.nz, 0),
+          pointX: finiteOr(m.pointX, 0),
+          pointZ: finiteOr(m.pointZ, 0),
+        };
+      case 'damage':
+        return {
+          type: 'damage',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          amount: finiteOr(m.amount, 0),
+          hp: finiteOr(m.hp, 0),
+          maxHp: finiteOr(m.maxHp, 0),
+          kind: m.kind === 'wall' ? 'wall' : 'car',
+          by: typeof m.by === 'number' && Number.isFinite(m.by) ? Math.trunc(m.by) : null,
+          closingSpeed: finiteOr(m.closingSpeed, 0),
+          x: finiteOr(m.x, 0),
+          z: finiteOr(m.z, 0),
+        };
+      case 'wreck':
+        return {
+          type: 'wreck',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          name: strOr(m.name, ''),
+          s: finiteOr(m.s, 0),
+          lateral: finiteOr(m.lateral, 0),
+          at: finiteOr(m.at, 0),
+          hp: finiteOr(m.hp, 0),
+          cause: strOr(m.cause, 'car'),
+        };
+      case 'respawn':
+        return {
+          type: 'respawn',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          s: finiteOr(m.s, 0),
+          lateral: finiteOr(m.lateral, 0),
+          x: finiteOr(m.x, 0),
+          y: finiteOr(m.y, 0),
+          z: finiteOr(m.z, 0),
+          yaw: finiteOr(m.yaw, 0),
+          hp: finiteOr(m.hp, 0),
+          invulnUntil: finiteOr(m.invulnUntil, 0),
+          at: finiteOr(m.at, 0),
+        };
+      case 'lap':
+        return {
+          type: 'lap',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          lap: Math.trunc(finiteOr(m.lap, 1)),
+          lapTimeMs: finiteOr(m.lapTimeMs, 0),
+          bestLapMs: finiteOr(m.bestLapMs, 0),
+          raceTimeMs: finiteOr(m.raceTimeMs, 0),
+        };
+      case 'finish': {
+        const vehicle = isVehicleId(m.vehicle) ? m.vehicle : 'gt';
+        return {
+          type: 'finish',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          name: strOr(m.name, ''),
+          vehicle,
+          position: Math.trunc(finiteOr(m.position, 1)),
+          timeMs: finiteOr(m.timeMs, 0),
+          bestLapMs: finiteOr(m.bestLapMs, 0),
+          lap: Math.trunc(finiteOr(m.lap, 1)),
+        };
+      }
+      case 'wrongWay':
+        return {
+          type: 'wrongWay',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          wrongWay: m.wrongWay === true,
+          s: finiteOr(m.s, 0),
+        };
+      case 'raceEnd':
+        return {
+          type: 'raceEnd',
+          reason: strOr(m.reason, ''),
+          standings: normalizeStandings(m.standings),
+        };
+      case 'playerJoined': {
+        const vehicle = isVehicleId(m.vehicle) ? m.vehicle : 'gt';
+        return {
+          type: 'playerJoined',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          name: strOr(m.name, ''),
+          vehicle,
+          paint: Math.trunc(finiteOr(m.paint, 0)),
+        };
+      }
+      case 'playerLeft':
+        return {
+          type: 'playerLeft',
+          id: Math.trunc(finiteOr(m.id, 0)),
+          name: strOr(m.name, ''),
+          reason: strOr(m.reason, 'left'),
+        };
+      default:
+        return null;
+    }
+  }
+
+  private handleEventMessage(msg: Extract<ServerMessage, { t: 'event' }>): void {
+    const ev = this.normalizeEvent(msg);
+    if (!ev) return;
+    this.eventRing.push(ev);
+    if (this.eventRing.length > EVENT_RING) this.eventRing.shift();
+    this.eventTotal++;
+    this.lastEvent = ev;
+    this.lastEvents[ev.type] = ev;
+
+    switch (ev.type) {
+      case 'damage':
+        this.applyDamageEvent(ev);
+        break;
+      case 'wreck':
+        this.applyWreckEvent(ev);
+        break;
+      case 'respawn':
+        this.applyRespawnEvent(ev);
+        break;
+      case 'finish':
+        this.applyFinishEvent(ev);
+        break;
+      case 'raceEnd':
+        this.applyResultsData(ev.standings, ev.reason);
+        this.callbacks.onEvent?.(ev);
+        this.finalizeResults();
+        return;
+      case 'playerLeft':
+        this.removeRemoteById(ev.id);
+        break;
+      default:
+        break;
+    }
+    this.callbacks.onEvent?.(ev);
+  }
+
+  /** Drop a remote seat immediately (left / expired); roster sync also does this. */
+  private removeRemoteById(id: number): void {
+    const rc = this.remotes.get(id);
+    if (!rc) return;
+    this.remotes.delete(id);
+    const i = this.remoteList.indexOf(rc);
+    if (i >= 0) this.remoteList.splice(i, 1);
+    this.disposeRemoteModel(rc);
+    this.carHitSentAt.delete(id);
+  }
+
+  private applyDamageEvent(ev: RaceDamageEvent): void {
+    if (this.playerId !== null && ev.id === this.playerId) {
+      if (this.localFinished || this.resultsActive) return;
+      if (ev.maxHp > 0) this.localMaxHp = ev.maxHp;
+      this.localHp = clamp(ev.hp, 0, this.localMaxHp);
+      if (this.localHp <= 0 || this.localWrecked) this.markLocalWrecked(0, null);
+      return;
+    }
+    const rc = this.remotes.get(ev.id);
+    if (!rc) return;
+    if (ev.maxHp > 0) rc.maxHp = ev.maxHp;
+    rc.hp = clamp(ev.hp, 0, rc.maxHp);
+    if (rc.hp <= 0) rc.wrecked = true;
+  }
+
+  private applyWreckEvent(ev: RaceWreckEvent): void {
+    if (this.playerId !== null && ev.id === this.playerId) {
+      // A finished / results racer cannot be wrecked by a late/replayed event.
+      if (this.localFinished || this.resultsActive) return;
+      this.markLocalWrecked(ev.at, ev.cause);
+      if (this.progress) this.progress.wrongWay = false;
+      // A reloaded client reconnecting mid-wreck has no local pose at the
+      // wreck site yet; place it from the event's s/lateral for the beat.
+      if (this.localProgressNeedsResync) {
+        const pose = offsetPose(ev.s, ev.lateral);
+        this.callbacks.onSnap?.(pose.x, CIRCUIT_ASPHALT_ELEVATION, pose.z, pose.yaw);
+      }
+      return;
+    }
+    const rc = this.remotes.get(ev.id);
+    if (!rc) return;
+    rc.wrecked = true;
+    rc.hp = 0;
+    rc.invulnerable = false;
+    rc.invulnUntil = 0;
+  }
+
+  /** `event respawn` mirrors the `respawn` message; only sync flags/HP (no duplicate onRespawn). */
+  private applyRespawnEvent(ev: RaceRespawnEvent): void {
+    const now = this.serverNow();
+    if (this.playerId !== null && ev.id === this.playerId) {
+      if (ev.invulnUntil > this.localInvulnUntil) this.localInvulnUntil = ev.invulnUntil;
+      if (ev.invulnUntil > now) this.localInvulnFlag = true;
+      return;
+    }
+    const rc = this.remotes.get(ev.id);
+    if (!rc) return;
+    rc.wrecked = false;
+    rc.hp = clamp(ev.hp, 0, rc.maxHp);
+    rc.invulnUntil = ev.invulnUntil;
+    rc.invulnerable = ev.invulnUntil > now;
+  }
+
+  private applyFinishEvent(ev: RaceFinishEvent): void {
+    if (this.playerId === null || ev.id !== this.playerId) return;
+    this.localFinished = true;
+    if (ev.position >= 1) this.localFinishPosition = ev.position;
+    if (ev.timeMs >= 0) this.localFinishTime = ev.timeMs / 1000;
+    this.localWrecked = false;
+    this.localWreckedAt = 0;
+    this.localWreckRespawnAt = 0;
+    this.localWreckCause = null;
+    this.localInvulnUntil = 0;
+    this.localInvulnFlag = false;
+    if (this.progress) {
+      this.progress.finished = true;
+      this.progress.finishTime = this.localFinishTime;
+      this.progress.wrongWay = false;
+    }
+  }
+
+  /**
+   * Authoritative respawn / reconnect resync. Local: snap pose via onSnap,
+   * zero prediction history, set HP/invuln, clear wreck hold, call onRespawn
+   * (kind 'wreck' if a local wreck preceded it, else 'resync'), then ack.
+   */
+  private handleRespawnMessage(msg: Extract<ServerMessage, { t: 'respawn' }>): void {
+    const id = Math.trunc(finiteOr(msg.id, -1));
+    const s = finiteOr(msg.s, 0);
+    const lateral = finiteOr(msg.lateral, 0);
+    const x = finiteOr(msg.x, 0);
+    const y = finiteOr(msg.y, 0);
+    const z = finiteOr(msg.z, 0);
+    const yaw = wrapAngle(finiteOr(msg.yaw, 0));
+    const hp = Math.max(0, finiteOr(msg.hp, 0));
+    const invulnUntil = finiteOr(msg.invulnUntil, 0);
+    const isLocal = this.playerId !== null && id === this.playerId;
+
+    if (isLocal) {
+      const sig = `${id}|${x}|${y}|${z}|${yaw}|${hp}|${invulnUntil}`;
+      // Retransmitted notices (sent until respawnAck is processed) are idempotent:
+      // only re-acknowledge; never re-snap or clobber newer wreck state.
+      if (sig === this.lastLocalRespawnSig) {
+        this.sendRespawnAck();
+        return;
+      }
+      const wasWrecked = this.localWrecked;
+      const kind: RaceRespawnKind = wasWrecked ? 'wreck' : 'resync';
+      this.lastLocalRespawnSig = sig;
+      this.localWrecked = false;
+      this.localWreckedAt = 0;
+      this.localWreckRespawnAt = 0;
+      this.localWreckCause = null;
+      this.wreckHintSent = false;
+      this.localHp = clamp(hp, 0, this.localMaxHp);
+      this.localInvulnUntil = invulnUntil;
+      this.localInvulnFlag = invulnUntil > this.serverNow();
+      this.localX = x;
+      this.localZ = z;
+      // Drop stale echoes/history so old prediction cannot yank the car back.
+      this.clearHistory();
+      this.lastReconciledSeq = 0;
+      this.sendAccumulator = 0;
+      if (this.phase === 'racing' && this.progress && !this.localFinished) {
+        if (this.localProgressNeedsResync) {
+          this.seedLocalProgress(s);
+        } else {
+          // A reconnect resync moves progress to the authoritative `s` but
+          // must not count as a fresh wreck respawn. A real wreck respawn
+          // increments `respawnCount` via the shared helper.
+          const respawnCount = this.progress.respawnCount;
+          applyRacerRespawn(this.progress, s, this.raceTime);
+          if (!wasWrecked) this.progress.respawnCount = respawnCount;
+          if (this.progress.finished) {
+            this.progress.finished = false;
+            this.progress.finishTime = 0;
+          }
+        }
+      }
+      this.localProgressNeedsResync = false;
+      this.callbacks.onSnap?.(x, y, z, yaw);
+      this.callbacks.onRespawn?.({
+        id,
+        isLocal: true,
+        kind,
+        s,
+        lateral,
+        x,
+        y,
+        z,
+        yaw,
+        hp: this.localHp,
+        invulnSeconds: this.localInvulnSeconds(),
+        restoreBoost: wasWrecked && !this.localFinished && !this.resultsActive,
+      });
+      this.sendRespawnAck();
+      return;
+    }
+
+    const rc = this.remotes.get(id);
+    if (!rc) return;
+    const wasWrecked = rc.wrecked;
+    rc.wrecked = false;
+    rc.hp = clamp(hp, 0, rc.maxHp);
+    rc.invulnUntil = invulnUntil;
+    rc.invulnerable = invulnUntil > this.serverNow();
+    this.callbacks.onRespawn?.({
+      id,
+      isLocal: false,
+      kind: wasWrecked ? 'wreck' : 'resync',
+      s,
+      lateral,
+      x,
+      y,
+      z,
+      yaw,
+      hp: rc.hp,
+      invulnSeconds: Math.max(0, (invulnUntil - this.serverNow()) / 1000),
+      restoreBoost: false,
+    });
+  }
+
+  /** Rebuild local progress from an authoritative respawn/resync arc length. */
+  private seedLocalProgress(s: number): void {
+    const laps = this.config?.laps ?? DEFAULT_LAPS;
+    const p = createRacerProgress(s, laps, String(this.playerId ?? 0), this.localName());
+    // `started` and accumulated distance are filled from the next snapshot
+    // (index 13 distance): avoids inventing a lap-1 completion if reconnect
+    // happens on the grid before the start line.
+    p.started = false;
+    p.nextGate = Math.max(0, Math.min(2, p.sector));
+    this.progress = p;
+    this.progressSeedPending = true;
+  }
+
+  private handleResultsMessage(rawStandings: unknown): void {
+    this.applyResultsData(normalizeStandings(rawStandings), null);
+    this.finalizeResults();
+  }
+
+  /** Copy results defensively (no server object references kept). */
+  private applyResultsData(standings: RacerResult[], reason: string | null): void {
+    const changed = !this.resultsActive || !sameStandings(this.results, standings);
+    if (changed) {
+      this.results.length = 0;
+      for (let i = 0; i < standings.length; i++) {
+        const r = standings[i];
+        this.results.push({
+          id: r.id,
+          name: r.name,
+          vehicle: r.vehicle,
+          position: r.position,
+          timeMs: r.timeMs,
+          bestLapMs: r.bestLapMs,
+          status: r.status,
+        });
+      }
+    }
+    if (reason !== null) this.resultsReason = reason;
+    this.resultsActive = true;
+    if (changed) this.resultsDirty = true;
+
+    if (this.playerId !== null) {
+      for (let i = 0; i < this.results.length; i++) {
+        const r = this.results[i];
+        if (r.id !== this.playerId) continue;
+        if (this.localFinishPosition <= 0) this.localFinishPosition = r.position;
+        if (r.status === 'finished') {
+          this.localFinished = true;
+          this.localWrecked = false;
+          this.localWreckedAt = 0;
+          this.localWreckRespawnAt = 0;
+          this.localWreckCause = null;
+          this.localInvulnUntil = 0;
+          this.localInvulnFlag = false;
+          const t = r.timeMs / 1000;
+          if (t > 0 || this.localFinishTime <= 0) this.localFinishTime = t;
+          if (this.progress && !this.progress.finished) {
+            this.progress.finished = true;
+            this.progress.finishTime = this.localFinishTime;
+            this.progress.wrongWay = false;
+          }
+        }
+        break;
+      }
+    }
+    // Make the final standings rows visible to getHudData() immediately.
+    this.updateStandings();
+  }
+
+  /** Phase + callback side of results (phase → 'finished', onPhase, onResults). */
+  private finalizeResults(): void {
+    let phaseChanged = false;
+    if (this.phase === 'racing' || this.phase === 'countdown') {
+      this.countdownStartAt = 0;
+      if (!this.progress) this.ensureLocalProgress();
+      this.phase = 'finished';
+      phaseChanged = true;
+      this.callbacks.onPhase?.('finished');
+    }
+    if (phaseChanged) this.emitLobby();
+    if (this.resultsDirty) {
+      this.resultsDirty = false;
+      this.callbacks.onResults?.(this.results.slice());
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -1443,10 +2512,18 @@ export class RaceClient {
     h.lastLap = p.lastLap;
     h.bestLap = p.bestLap;
     h.countdown = phase === 'countdown' ? this.getCountdownSeconds() : 0;
-    h.wrongWay = phase === 'racing' && !p.finished && p.wrongWay;
-    h.finished = p.finished;
-    h.finishTime = p.finished ? p.finishTime : 0;
+    h.wrongWay = phase === 'racing' && !p.finished && !this.localWrecked && p.wrongWay;
+    h.finished = this.localFinished || p.finished;
+    h.finishTime = this.localFinished
+      ? this.localFinishTime > 0
+        ? this.localFinishTime
+        : p.finishTime
+      : p.finished
+        ? p.finishTime
+        : 0;
     h.sector = p.sector;
+    h.invulnSeconds = this.localInvulnSeconds();
+    h.respawning = phase === 'racing' && this.localWrecked && !this.localFinished && !this.resultsActive;
     h.recordBestLap = null;
     h.recordBestTotal = null;
     h.newBestLap = false;
@@ -1511,6 +2588,17 @@ export class RaceClient {
       wrongWay: boolean;
       controlsLocked: boolean;
       s: number;
+      /* W22 authoritative race state */
+      hp: number;
+      maxHp: number;
+      wrecked: boolean;
+      status: RacerStatus;
+      invulnSeconds: number;
+      respawnInSeconds: number;
+      finishPosition: number;
+      wreckedAt: number;
+      respawnAt: number;
+      wreckCause: string | null;
     } | null;
     standings: Array<{
       id: string;
@@ -1536,6 +2624,12 @@ export class RaceClient {
       yaw: number;
       wheelSpin: number;
       steerPivots: number;
+      /* W22 authoritative remote state */
+      hp: number;
+      maxHp: number;
+      wrecked: boolean;
+      invulnerable: boolean;
+      disconnected: boolean;
     }>;
     snapshotCars: Array<{
       id: number;
@@ -1548,6 +2642,7 @@ export class RaceClient {
       vz: number;
       steer: number;
       flags: number;
+      hp: number;
       lap: number;
       sector: number;
       progress: number;
@@ -1562,6 +2657,12 @@ export class RaceClient {
       connected: boolean;
       status: string;
     }>;
+    resultsActive: boolean;
+    resultsReason: string | null;
+    results: RacerResult[];
+    eventCount: number;
+    events: RaceClientEvent[];
+    lastEvent: RaceClientEvent | null;
     error: string | null;
   } {
     const room = this.room;
@@ -1578,6 +2679,7 @@ export class RaceClient {
       vz: number;
       steer: number;
       flags: number;
+      hp: number;
       lap: number;
       sector: number;
       progress: number;
@@ -1596,6 +2698,7 @@ export class RaceClient {
           vz: c.vz,
           steer: c.steer,
           flags: c.flags,
+          hp: c.hp,
           lap: c.lap,
           sector: c.sector,
           progress: c.progress,
@@ -1617,6 +2720,11 @@ export class RaceClient {
       yaw: number;
       wheelSpin: number;
       steerPivots: number;
+      hp: number;
+      maxHp: number;
+      wrecked: boolean;
+      invulnerable: boolean;
+      disconnected: boolean;
     }> = [];
     for (let i = 0; i < this.remoteList.length; i++) {
       const rc = this.remoteList[i];
@@ -1635,6 +2743,11 @@ export class RaceClient {
         yaw: +rc.yaw.toFixed(4),
         wheelSpin: +rc.wheelSpin.toFixed(3),
         steerPivots: rc.steerPivots.length,
+        hp: +rc.hp.toFixed(2),
+        maxHp: rc.maxHp,
+        wrecked: rc.wrecked,
+        invulnerable: rc.invulnerable,
+        disconnected: rc.disconnected,
       });
     }
     const local = p
@@ -1663,6 +2776,18 @@ export class RaceClient {
             wrongWay: p.wrongWay,
             controlsLocked: this.controlsLocked(),
             s: +p.s.toFixed(2),
+            hp: +this.localHp.toFixed(2),
+            maxHp: this.localMaxHp,
+            wrecked: this.localWrecked,
+            status: this.localStatusValue(),
+            invulnSeconds: +this.localInvulnSeconds().toFixed(2),
+            respawnInSeconds: this.localWrecked
+              ? +Math.max(0, (this.localWreckRespawnAt - this.serverNow()) / 1000).toFixed(2)
+              : 0,
+            finishPosition: this.localFinishPosition,
+            wreckedAt: this.localWreckedAt,
+            respawnAt: this.localWreckRespawnAt,
+            wreckCause: this.localWreckCause,
           };
         })()
       : null;
@@ -1720,6 +2845,20 @@ export class RaceClient {
         connected: r.connected,
         status: r.status,
       })),
+      resultsActive: this.resultsActive,
+      resultsReason: this.resultsReason,
+      results: this.results.map((r) => ({
+        id: r.id,
+        name: r.name,
+        vehicle: r.vehicle,
+        position: r.position,
+        timeMs: r.timeMs,
+        bestLapMs: r.bestLapMs,
+        status: r.status,
+      })),
+      eventCount: this.eventTotal,
+      events: this.eventRing.slice(),
+      lastEvent: this.lastEvent,
       error: this.lastErrorText,
     };
   }
@@ -1731,4 +2870,48 @@ function findRoster(roster: RosterPlayer[] | null, id: number): RosterPlayer | n
     if (roster[i].id === id) return roster[i];
   }
   return null;
+}
+
+/** Defensive copy of a results/standings payload (drops malformed entries). */
+function normalizeStandings(raw: unknown): RacerResult[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RacerResult[] = [];
+  const limit = Math.min(raw.length, MAX_PLAYERS * 4);
+  for (let i = 0; i < limit; i++) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const status: RacerStatus =
+      r.status === 'finished' || r.status === 'abandoned' || r.status === 'racing' ? r.status : 'abandoned';
+    out.push({
+      id: Math.trunc(finiteOr(r.id, 0)),
+      name: strOr(r.name, 'RACER'),
+      vehicle: isVehicleId(r.vehicle) ? r.vehicle : 'gt',
+      position: Math.max(1, Math.trunc(finiteOr(r.position, out.length + 1))),
+      timeMs: Math.max(0, finiteOr(r.timeMs, 0)),
+      bestLapMs: Math.max(0, finiteOr(r.bestLapMs, 0)),
+      status,
+    });
+  }
+  return out;
+}
+
+function sameStandings(a: readonly RacerResult[], b: readonly RacerResult[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.position !== y.position ||
+      x.timeMs !== y.timeMs ||
+      x.bestLapMs !== y.bestLapMs ||
+      x.status !== y.status ||
+      x.name !== y.name ||
+      x.vehicle !== y.vehicle
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

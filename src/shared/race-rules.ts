@@ -26,6 +26,11 @@ import {
 } from './circuit-path';
 
 import type { CircuitPose, CircuitProgress } from './circuit-path';
+import {
+  computeImpactDamage,
+  directionFromLocalContact,
+  type ImpactDirection,
+} from './damage-rules';
 
 /* Reusable scratch targets: hot-path progress/heading updates stay allocation-free. */
 const scratchProgress: CircuitProgress = {
@@ -467,3 +472,249 @@ export function raceResultSummary(racers: readonly RacerProgress[]): string {
 }
 
 export { CIRCUIT_SECTOR_COUNT, CIRCUIT_LENGTH, sectorStartS, sectorAt, wrapCircuitS };
+
+/* ------------------------------------------------------------------ */
+/* W22 netcode arbitration (validation, contact damage, respawn)       */
+/* Pure helpers shared by the multiplayer Worker and QA probes.        */
+/* ------------------------------------------------------------------ */
+
+export const RACE_ARBITRATION = {
+  /** Velocity cap = boostSpeedKph / 3.6 * speedFactor + speedGraceMps. */
+  speedFactor: 1.1,
+  speedGraceMps: 2.0,
+  /** Pose budget refills at maxPlausibleSpeedMs * poseRateFactor; burst cap = RACE_RULES.maxForwardStepMeters. */
+  poseRateFactor: 1.6,
+  /** Numerical slack when spending the pose budget (m). */
+  poseBudgetSlackMeters: 0.05,
+  /** Reported car hits are accepted while the two-circle body gap is within this tolerance (m). */
+  hitContactToleranceMeters: 2.5,
+  /** Plausible car-car closing speed window (m/s); below the shared 3 m/s damage minimum is cosmetic. */
+  hitMinClosingSpeed: 3.0,
+  hitMaxClosingSpeed: 90,
+  /** Wall hit report window (m/s); below damage-rules' 3 m/s minimum the hit is cosmetic. */
+  wallMinClosingSpeed: 2,
+  wallMaxClosingSpeed: 45,
+  /** Wall contact point must lie within this radius of the car centre (m). */
+  wallPointMaxMeters: 7,
+  wallHitCooldownMs: 300,
+  /** Unordered pair cooldown shared by reported hits and the snapshot overlap scan (ms). */
+  carHitCooldownMs: 350,
+  attackerHitWindowMs: 1000,
+  attackerHitMaxPerWindow: 6,
+  /** Overlap scan fires only when the two-circle bodies interpenetrate by more than this (m). */
+  overlapPenetrationMeters: 0.15,
+  overlapMinClosingSpeed: 3.0,
+  /** Respawn notice reliability: resend to the owner until respawnAck (or window expiry). */
+  respawnResendMs: 600,
+  respawnResendWindowMs: 3000,
+  respawnMaxResends: 4,
+} as const;
+
+/** Per-vehicle velocity cap in m/s used to clamp submitted state and velocity. */
+export function maxPlausibleSpeedMs(boostSpeedKph: number): number {
+  const kph = Number.isFinite(boostSpeedKph) && boostSpeedKph > 0 ? boostSpeedKph : 0;
+  return (kph / 3.6) * RACE_ARBITRATION.speedFactor + RACE_ARBITRATION.speedGraceMps;
+}
+
+/** Token bucket bounding how far an accepted pose may move between state samples. */
+export interface PoseBudget {
+  /** Remaining distance allowance (m), capped at RACE_RULES.maxForwardStepMeters. */
+  meters: number;
+  /** Server ms of the last refill. */
+  atMs: number;
+}
+
+/**
+ * Refill the pose budget for elapsed server time. The first sample after GO or
+ * a respawn starts from zero, so a client cannot teleport the grid pose away.
+ */
+export function refillPoseBudget(budget: PoseBudget, nowMs: number, maxSpeedMs: number): void {
+  const dt =
+    Number.isFinite(budget.atMs) && Number.isFinite(nowMs) ? Math.max(0, Math.min(1.5, (nowMs - budget.atMs) / 1000)) : 0;
+  if (!Number.isFinite(budget.meters) || budget.meters < 0) budget.meters = 0;
+  budget.atMs = nowMs;
+  if (!(maxSpeedMs > 0)) return;
+  budget.meters = Math.min(RACE_RULES.maxForwardStepMeters, budget.meters + maxSpeedMs * dt * RACE_ARBITRATION.poseRateFactor);
+}
+
+/** True when a pose step fits both the elapsed-time budget and the per-message cap. */
+export function poseStepAllowed(budget: PoseBudget, distanceMeters: number): boolean {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) return false;
+  if (distanceMeters > RACE_RULES.maxForwardStepMeters) return false;
+  return distanceMeters <= budget.meters + RACE_ARBITRATION.poseBudgetSlackMeters;
+}
+
+/** Consume accepted pose distance from the budget. */
+export function spendPoseBudget(budget: PoseBudget, distanceMeters: number): void {
+  if (!(distanceMeters > 0)) return;
+  budget.meters = Math.max(0, budget.meters - distanceMeters);
+}
+
+/** Two-circle car footprint (circles at ±bodyOffset along the heading). */
+export interface CarBodyPose {
+  x: number;
+  z: number;
+  yaw: number;
+  bodyOffset: number;
+  bodyRadius: number;
+}
+
+/**
+ * Gap between the two-circle bodies of two cars (m): negative = touching or
+ * overlapping, 0 = exactly touching, positive = clear space between them.
+ */
+export function carBodyGap(a: CarBodyPose, b: CarBodyPose): number {
+  const afx = Math.sin(a.yaw);
+  const afz = Math.cos(a.yaw);
+  const bfx = Math.sin(b.yaw);
+  const bfz = Math.cos(b.yaw);
+  let bestSq = Infinity;
+  for (let ia = -1; ia <= 1; ia += 2) {
+    const ax = a.x + afx * a.bodyOffset * ia;
+    const az = a.z + afz * a.bodyOffset * ia;
+    for (let ib = -1; ib <= 1; ib += 2) {
+      const bx = b.x + bfx * b.bodyOffset * ib;
+      const bz = b.z + bfz * b.bodyOffset * ib;
+      const dx = ax - bx;
+      const dz = az - bz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+  }
+  return Math.sqrt(bestSq) - (a.bodyRadius + b.bodyRadius);
+}
+
+/**
+ * Impact direction on a car for a contact located at `otherX/otherZ` (same
+ * local-frame classification as `Car.handleCrash`).
+ */
+export function contactDirection(
+  carX: number,
+  carZ: number,
+  carYaw: number,
+  halfTrackOrWidth: number,
+  otherX: number,
+  otherZ: number,
+): ImpactDirection {
+  const fx = Math.sin(carYaw);
+  const fz = Math.cos(carYaw);
+  const rx = Math.cos(carYaw);
+  const rz = -Math.sin(carYaw);
+  const dx = otherX - carX;
+  const dz = otherZ - carZ;
+  const localLong = dx * fx + dz * fz;
+  const localLat = dx * rx + dz * rz;
+  return directionFromLocalContact(localLat, localLong, 1.1, Math.max(0.7, halfTrackOrWidth));
+}
+
+export interface CarDamageSpec {
+  mass: number;
+  maxHp: number;
+  damageTaken: number;
+  track: number;
+}
+
+export interface CarContactDamageResult {
+  closingSpeed: number;
+  /** HP lost by the attacker (before clamping to remaining HP). */
+  attackerHpLoss: number;
+  /** HP lost by the target. */
+  targetHpLoss: number;
+  attackerDirection: ImpactDirection;
+  targetDirection: ImpactDirection;
+}
+
+/**
+ * Server-side car-car contact damage: both cars take damage from the shared
+ * impact formula, each scaled by its own `damageTaken`, mass ratio and impact
+ * direction derived from the authoritative centre positions (front rams rear:
+ * attacker 1.0 / target 0.85; side contact 1.15).
+ */
+export function carContactDamage(
+  attacker: CarDamageSpec,
+  attackerPose: { x: number; z: number; yaw: number },
+  target: CarDamageSpec,
+  targetPose: { x: number; z: number; yaw: number },
+  closingSpeed: number,
+): CarContactDamageResult {
+  const v = Number.isFinite(closingSpeed)
+    ? Math.max(0, Math.min(RACE_ARBITRATION.hitMaxClosingSpeed, closingSpeed))
+    : 0;
+  const attackerDirection = contactDirection(
+    attackerPose.x,
+    attackerPose.z,
+    attackerPose.yaw,
+    attacker.track * 0.5,
+    targetPose.x,
+    targetPose.z,
+  );
+  const targetDirection = contactDirection(
+    targetPose.x,
+    targetPose.z,
+    targetPose.yaw,
+    target.track * 0.5,
+    attackerPose.x,
+    attackerPose.z,
+  );
+  const a = computeImpactDamage({
+    closingSpeed: v,
+    ownMass: attacker.mass,
+    otherMass: target.mass,
+    colliderKind: 'traffic',
+    direction: attackerDirection,
+  });
+  const b = computeImpactDamage({
+    closingSpeed: v,
+    ownMass: target.mass,
+    otherMass: attacker.mass,
+    colliderKind: 'traffic',
+    direction: targetDirection,
+  });
+  return {
+    closingSpeed: v,
+    attackerHpLoss: a.hpLoss * attacker.damageTaken,
+    targetHpLoss: b.hpLoss * target.damageTaken,
+    attackerDirection,
+    targetDirection,
+  };
+}
+
+export interface WallContactDamageResult {
+  closingSpeed: number;
+  hpLoss: number;
+  direction: ImpactDirection;
+}
+
+/**
+ * Server-side wall/barrier damage for a validated report: shared wall kind
+ * factor (1.0), mass factor 1, direction from the contact point in the car's
+ * local frame, scaled by the vehicle's `damageTaken`.
+ */
+export function wallContactDamage(
+  spec: CarDamageSpec,
+  car: { x: number; z: number; yaw: number },
+  pointX: number,
+  pointZ: number,
+  closingSpeed: number,
+): WallContactDamageResult {
+  const v = Number.isFinite(closingSpeed)
+    ? Math.max(0, Math.min(RACE_ARBITRATION.wallMaxClosingSpeed, closingSpeed))
+    : 0;
+  const fx = Math.sin(car.yaw);
+  const fz = Math.cos(car.yaw);
+  const rx = Math.cos(car.yaw);
+  const rz = -Math.sin(car.yaw);
+  const dx = pointX - car.x;
+  const dz = pointZ - car.z;
+  const localLong = dx * fx + dz * fz;
+  const localLat = dx * rx + dz * rz;
+  const direction = directionFromLocalContact(localLat, localLong, 1.1, Math.max(0.7, spec.track * 0.5));
+  const result = computeImpactDamage({
+    closingSpeed: v,
+    ownMass: spec.mass,
+    otherMass: spec.mass,
+    colliderKind: 'wall',
+    direction,
+  });
+  return { closingSpeed: v, hpLoss: result.hpLoss * spec.damageTaken, direction };
+}

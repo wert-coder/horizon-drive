@@ -5,26 +5,57 @@
  * inside the 15 s grace window, ping/pong, lobby controls (ready/vehicle/
  * paint, host laps 2–5, host start), synchronized 4 s countdown → GO, input /
  * state streaming at 20 Hz with per-player `ackSeq` echoes and 20 Hz snapshot
- * broadcasts on a 30 Hz alarm tick. Server-authoritative progress (sector /
- * lap) uses the shared race rules. Cap/corridor validation, contact damage,
- * wrecks, respawn and results arrive in W22 on top of this state.
+ * broadcasts on a 30 Hz alarm tick.
+ *
+ * W22: server-authoritative race state per racer (HP, wreck/respawn,
+ * invulnerability, finish time, laps/best lap), state validation (per-vehicle
+ * speed cap, corridor bounds, elapsed-time pose budget, monotonic seq),
+ * contact-damage arbitration (client `hit` reports + snapshot overlap scan
+ * sharing a per-pair cooldown), wreck → beat → upstream respawn via shared
+ * `selectRespawnPose` with 60% HP and 1.5 s invulnerability, finish/lap
+ * events, results + rematch, and abandoned-racer bookkeeping.
  */
 
 import {
   CIRCUIT_ASPHALT_ELEVATION,
   CIRCUIT_GRID_SLOTS,
+  CIRCUIT_TRACK_WIDTH,
+  offsetPose,
+  progressAt,
   sectorAt,
+  wrapCircuitS,
   type CircuitGridSlot,
 } from '../src/shared/circuit-path';
 import {
+  RACE_ARBITRATION,
+  RACE_RULES,
   advanceRacerProgress,
+  applyRacerRespawn,
+  carBodyGap,
+  carContactDamage,
   clampLaps,
   createRacerProgress,
+  maxPlausibleSpeedMs,
+  poseStepAllowed,
+  refillPoseBudget,
+  selectRespawnPose,
+  spendPoseBudget,
+  updateWrongWayDt,
+  wallContactDamage,
+  withinRaceCorridor,
+  type CarDamageSpec,
+  type CarBodyPose,
+  type PoseBudget,
   type RacerProgress,
 } from '../src/shared/race-rules';
 import { specOf } from '../src/shared/vehicle-specs';
 import {
+  CAR_FLAG_BOOSTING,
   CAR_FLAG_DISCONNECTED,
+  CAR_FLAG_DRIFTING,
+  CAR_FLAG_INVULN,
+  CAR_FLAG_REVERSING,
+  CAR_FLAG_WRECKED,
   DEFAULT_LAPS,
   MAX_MESSAGE_BYTES,
   MAX_PLAYERS,
@@ -42,6 +73,8 @@ import {
   toSnapshotTuple,
   utf8ByteLength,
   type ClientMessage,
+  type HitKind,
+  type RacerResult,
   type RacerStatus,
   type RoomConfig,
   type RoomPhase,
@@ -58,10 +91,17 @@ const RATE_WINDOW_MS = 1000;
 /** Persist in-race transient state about once per second (30 ticks). */
 const PERSIST_EVERY_TICKS = 30;
 
+/** Client-reported control visual bits; server owns disconnected/wrecked/invuln bits. */
+const CLIENT_CONTROL_FLAGS = CAR_FLAG_BOOSTING | CAR_FLAG_DRIFTING | CAR_FLAG_REVERSING;
+
 const CLOSE_REPLACED = 4001;
 const CLOSE_ROOM_FULL = 4003;
 const CLOSE_ROOM_IN_PROGRESS = 4004;
 const CLOSE_RATE_LIMIT = 4008;
+
+type WreckCause = 'car' | 'wall' | 'wreck' | 'resume';
+type RaceEndReason = 'allFinished' | 'allAbandoned' | 'timeout';
+type HitSource = 'report' | 'overlap';
 
 interface PlayerInput {
   seq: number;
@@ -84,6 +124,40 @@ interface PlayerState {
   flags: number;
 }
 
+/** Last respawn payload kept for reliable delivery (`respawnAck`) and reconnect resync. */
+interface RespawnNotice {
+  id: number;
+  s: number;
+  lateral: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  invulnUntil: number;
+  /** Server ms when the respawn was applied. */
+  at: number;
+  /** Server ms when the notice was last sent. */
+  sentAt: number;
+  /** Resend attempts so far. */
+  resends: number;
+  /** Cleared by `respawnAck` or when the resend window expires. */
+  pending: boolean;
+}
+
+/** Racer removed by `leave` or grace expiry during countdown/race; kept for results. */
+interface RemovedRacer {
+  id: number;
+  name: string;
+  vehicle: VehicleId;
+  status: RacerStatus;
+  timeMs: number;
+  bestLapMs: number;
+  /** Net forward distance at removal (ranks DNF racers). */
+  distance: number;
+  lap: number;
+}
+
 interface RoomPlayer {
   id: number;
   token: string;
@@ -95,11 +169,43 @@ interface RoomPlayer {
   connected: boolean;
   disconnectedAt: number;
   slot: number;
-  /** Highest input `seq` processed for this player (echoed per snapshot). */
+  /** Highest input/state `seq` acked for this player (echoed per snapshot). */
   ackSeq: number;
+  /** Highest input `seq` applied (tracked separately so state never swallows input). */
+  inputSeq: number;
   input: PlayerInput | null;
   state: PlayerState | null;
   progress: RacerProgress | null;
+  /** Per-player race status (lobby → countdown → racing → finished/abandoned). */
+  status: RacerStatus;
+  /** Authoritative HP, clamped 0..specOf(vehicle).maxHp. */
+  hp: number;
+  wrecked: boolean;
+  /** Arc length / lateral offset recorded at the wreck pose. */
+  wreckS: number;
+  wreckLateral: number;
+  wreckedAt: number;
+  /** Server ms when the pending wreck respawn fires (0 = none). */
+  respawnAt: number;
+  /** Server ms until which the car is ghosted (no damage, no contact damage dealt). */
+  invulnUntil: number;
+  finishedAt: number;
+  finishTimeMs: number;
+  bestLapMs: number;
+  respawnCount: number;
+  lastRespawn: RespawnNotice | null;
+  /** False until the first client state sample is accepted (grid pose is seq 0). */
+  stateAccepted: boolean;
+  /** Token bucket bounding pose distance per elapsed server time. */
+  poseBudget: PoseBudget;
+  lastWallHitAt: number;
+  hitWindowAt: number;
+  hitWindowCount: number;
+  /** Bumped on each accepted state or server respawn; drives lazy progress updates. */
+  stateVersion: number;
+  progressVersion: number;
+  rejectedStates: number;
+  rejectedHits: number;
 }
 
 interface StoredRoom {
@@ -112,6 +218,16 @@ interface StoredRoom {
   countdownEndsAt: number;
   /** Server epoch ms of GO / race clock zero (phase === 'race'). */
   raceStartedAt: number;
+  /** Server epoch ms when the first racer finished (0 = nobody finished yet). */
+  firstFinishAt: number;
+  /** Server epoch ms of the previous race tick (wrong-way dt). */
+  lastTickAt: number;
+  /** Final standings, populated when phase === 'results'. */
+  results: RacerResult[];
+  /** Racers who left / expired during countdown/race, folded into results. */
+  removed: RemovedRacer[];
+  /** Last car-car damage time per unordered pair key ("lowId:highId"). */
+  hitCooldowns: Record<string, number>;
   players: RoomPlayer[];
 }
 
@@ -122,6 +238,15 @@ interface SocketAttachment {
   rateCount?: number;
 }
 
+/** Reused scratch footprints for the snapshot overlap scan (no per-tick allocs). */
+const scratchBodies: CarBodyPose[] = Array.from({ length: MAX_PLAYERS }, () => ({
+  x: 0,
+  z: 0,
+  yaw: 0,
+  bodyOffset: 0,
+  bodyRadius: 0,
+}));
+
 function freshRoom(code: string): StoredRoom {
   return {
     code,
@@ -131,6 +256,11 @@ function freshRoom(code: string): StoredRoom {
     nextPlayerId: 1,
     countdownEndsAt: 0,
     raceStartedAt: 0,
+    firstFinishAt: 0,
+    lastTickAt: 0,
+    results: [],
+    removed: [],
+    hitCooldowns: {},
     players: [],
   };
 }
@@ -164,15 +294,218 @@ function isRoomPhase(value: unknown): value is RoomPhase {
   return value === 'lobby' || value === 'countdown' || value === 'race' || value === 'results';
 }
 
-/** Fill fields added after W20 when rehydrating an older stored room. */
+function isRacerStatus(value: unknown): value is RacerStatus {
+  return (
+    value === 'lobby' ||
+    value === 'countdown' ||
+    value === 'racing' ||
+    value === 'finished' ||
+    value === 'abandoned'
+  );
+}
+
+function statusForPhase(phase: RoomPhase): RacerStatus {
+  switch (phase) {
+    case 'lobby':
+      return 'lobby';
+    case 'countdown':
+      return 'countdown';
+    case 'race':
+      return 'racing';
+    default:
+      return 'finished';
+  }
+}
+
+function isRespawnNotice(value: unknown): value is RespawnNotice {
+  if (!isRecord(value)) return false;
+  const numeric = ['id', 's', 'lateral', 'x', 'y', 'z', 'yaw', 'hp', 'invulnUntil', 'at', 'sentAt', 'resends'];
+  for (const key of numeric) {
+    if (typeof value[key] !== 'number' || !Number.isFinite(value[key])) return false;
+  }
+  return typeof value.pending === 'boolean';
+}
+
+function isRemovedRacer(value: unknown): value is RemovedRacer {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'number' &&
+    typeof value.name === 'string' &&
+    isVehicleId(value.vehicle) &&
+    isRacerStatus(value.status) &&
+    typeof value.timeMs === 'number' &&
+    typeof value.bestLapMs === 'number' &&
+    typeof value.distance === 'number' &&
+    typeof value.lap === 'number'
+  );
+}
+
+function isRacerResult(value: unknown): value is RacerResult {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'number' &&
+    typeof value.name === 'string' &&
+    isVehicleId(value.vehicle) &&
+    typeof value.position === 'number' &&
+    typeof value.timeMs === 'number' &&
+    typeof value.bestLapMs === 'number' &&
+    isRacerStatus(value.status)
+  );
+}
+
+function maxHpFor(vehicle: VehicleId): number {
+  return specOf(vehicle).maxHp;
+}
+
+function damageSpecFor(vehicle: VehicleId): CarDamageSpec {
+  const s = specOf(vehicle);
+  return { mass: s.mass, maxHp: s.maxHp, damageTaken: s.damageTaken, track: s.track };
+}
+
+function bodyPoseOf(state: PlayerState, spec: { bodyOffset: number; bodyRadius: number }): CarBodyPose {
+  return { x: state.x, z: state.z, yaw: state.yaw, bodyOffset: spec.bodyOffset, bodyRadius: spec.bodyRadius };
+}
+
+function pairKey(a: number, b: number): string {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+function roundTo(value: number, digits: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/** Reset every per-race field before a countdown/rematch (keeps seat identity). */
+function resetRacePlayer(p: RoomPlayer): void {
+  p.ready = false;
+  p.ackSeq = 0;
+  p.inputSeq = 0;
+  p.input = null;
+  p.state = null;
+  p.progress = null;
+  p.hp = maxHpFor(p.vehicle);
+  p.wrecked = false;
+  p.wreckS = 0;
+  p.wreckLateral = 0;
+  p.wreckedAt = 0;
+  p.respawnAt = 0;
+  p.invulnUntil = 0;
+  p.finishedAt = 0;
+  p.finishTimeMs = 0;
+  p.bestLapMs = 0;
+  p.respawnCount = 0;
+  p.lastRespawn = null;
+  p.stateAccepted = false;
+  p.poseBudget.meters = 0;
+  p.poseBudget.atMs = 0;
+  p.lastWallHitAt = 0;
+  p.hitWindowAt = 0;
+  p.hitWindowCount = 0;
+  p.stateVersion = 0;
+  p.progressVersion = 0;
+  p.rejectedStates = 0;
+  p.rejectedHits = 0;
+}
+
+function createRoomPlayer(
+  id: number,
+  token: string,
+  name: string,
+  vehicle: VehicleId,
+  paint: number,
+  host: boolean,
+  slot: number,
+): RoomPlayer {
+  const player: RoomPlayer = {
+    id,
+    token,
+    name,
+    vehicle,
+    paint,
+    ready: false,
+    host,
+    connected: true,
+    disconnectedAt: 0,
+    slot,
+    ackSeq: 0,
+    inputSeq: 0,
+    input: null,
+    state: null,
+    progress: null,
+    status: 'lobby',
+    hp: maxHpFor(vehicle),
+    wrecked: false,
+    wreckS: 0,
+    wreckLateral: 0,
+    wreckedAt: 0,
+    respawnAt: 0,
+    invulnUntil: 0,
+    finishedAt: 0,
+    finishTimeMs: 0,
+    bestLapMs: 0,
+    respawnCount: 0,
+    lastRespawn: null,
+    stateAccepted: false,
+    poseBudget: { meters: 0, atMs: 0 },
+    lastWallHitAt: 0,
+    hitWindowAt: 0,
+    hitWindowCount: 0,
+    stateVersion: 0,
+    progressVersion: 0,
+    rejectedStates: 0,
+    rejectedHits: 0,
+  };
+  return player;
+}
+
+/** Fill fields added after W20/W21 when rehydrating an older stored room. */
 function normalizeStoredRoom(room: StoredRoom): void {
   if (!Number.isFinite(room.countdownEndsAt)) room.countdownEndsAt = 0;
   if (!Number.isFinite(room.raceStartedAt)) room.raceStartedAt = 0;
+  if (!Number.isFinite(room.firstFinishAt)) room.firstFinishAt = 0;
+  if (!Number.isFinite(room.lastTickAt)) room.lastTickAt = 0;
+  if (!Array.isArray(room.results)) room.results = [];
+  room.results = room.results.filter((r) => isRacerResult(r));
+  if (!Array.isArray(room.removed)) room.removed = [];
+  room.removed = room.removed.filter((r) => isRemovedRacer(r));
+  if (!isRecord(room.hitCooldowns)) room.hitCooldowns = {};
   for (const p of room.players) {
     if (!Number.isFinite(p.ackSeq)) p.ackSeq = 0;
+    if (!Number.isFinite(p.inputSeq)) p.inputSeq = 0;
     if (p.input === undefined) p.input = null;
     if (p.state === undefined) p.state = null;
     if (p.progress === undefined) p.progress = null;
+    const maxHp = maxHpFor(p.vehicle);
+    if (typeof p.hp !== 'number' || !Number.isFinite(p.hp)) p.hp = maxHp;
+    p.hp = clampNumber(p.hp, 0, maxHp);
+    if (!isRacerStatus(p.status)) p.status = statusForPhase(room.phase);
+    if (typeof p.wrecked !== 'boolean') p.wrecked = false;
+    for (const key of [
+      'wreckS',
+      'wreckLateral',
+      'wreckedAt',
+      'respawnAt',
+      'invulnUntil',
+      'finishedAt',
+      'finishTimeMs',
+      'bestLapMs',
+      'respawnCount',
+      'lastWallHitAt',
+      'hitWindowAt',
+      'hitWindowCount',
+      'stateVersion',
+      'progressVersion',
+      'rejectedStates',
+      'rejectedHits',
+    ] as const) {
+      if (typeof p[key] !== 'number' || !Number.isFinite(p[key])) p[key] = 0;
+    }
+    p.lastRespawn = isRespawnNotice(p.lastRespawn) ? p.lastRespawn : null;
+    if (!isRecord(p.poseBudget) || typeof p.poseBudget.meters !== 'number' || typeof p.poseBudget.atMs !== 'number') {
+      p.poseBudget = { meters: 0, atMs: 0 };
+    }
+    if (typeof p.stateAccepted !== 'boolean') p.stateAccepted = p.state !== null && p.state.seq > 0;
   }
 }
 
@@ -335,6 +668,18 @@ export class RaceRoom implements DurableObject {
       case 'state':
         this.handleState(player, msg);
         break;
+      case 'hit':
+        if (this.handleHit(player, msg)) await this.persist();
+        break;
+      case 'wreck':
+        if (this.handleWreckHint(player, msg)) await this.persist();
+        break;
+      case 'respawnAck':
+        this.handleRespawnAck(player);
+        break;
+      case 'finish':
+        // Server-authoritative finish: the client hint never ends a race early.
+        break;
       case 'returnLobby':
         await this.handleReturnLobby(ws, player);
         break;
@@ -342,7 +687,6 @@ export class RaceRoom implements DurableObject {
         await this.handleLeave(ws, player);
         break;
       default:
-        // hit/wreck/respawnAck/finish are validated and applied by W22.
         break;
     }
   }
@@ -354,6 +698,14 @@ export class RaceRoom implements DurableObject {
     if (!player || !player.connected) return;
     player.connected = false;
     player.disconnectedAt = Date.now();
+    player.input = null;
+    // Stop the ghosted car at its last authoritative pose while disconnected.
+    if (player.state) {
+      player.state.vx = 0;
+      player.state.vz = 0;
+      player.state.steer = 0;
+      player.state.flags = 0;
+    }
     if (player.host) this.migrateHost();
     await this.persist();
     this.broadcastLobby();
@@ -368,29 +720,46 @@ export class RaceRoom implements DurableObject {
   async alarm(): Promise<void> {
     await this.ready;
     const now = Date.now();
-    const before = this.room.players.length;
-    this.room.players = this.room.players.filter(
-      (p) => p.connected || now - p.disconnectedAt < RECONNECT_GRACE_MS,
-    );
-    const pruned = this.room.players.length !== before;
+    const expired = this.pruneDisconnected(now);
+    const pruned = expired.length > 0;
     if (pruned) {
-      this.migrateHost();
+      for (const p of expired) {
+        this.sendToAll({ t: 'event', type: 'playerLeft', id: p.id, name: p.name, reason: 'expired' });
+      }
       await this.persist();
     }
     if (this.room.players.length === 0) {
       await this.clearRoom();
       return;
     }
-    if (pruned) this.broadcastLobby();
+    if (pruned) {
+      if (this.room.phase === 'race' && this.tryEndRace(now)) await this.persist();
+      this.broadcastLobby();
+    }
 
     // Countdown → race transition: synchronized GO at the scheduled startAt.
     if (this.room.phase === 'countdown' && now >= this.room.countdownEndsAt) {
-      await this.beginRace();
+      await this.beginRace(now);
     }
 
     if (this.room.players.some((p) => p.connected)) {
       this.room.tick += 1;
-      if (this.room.phase === 'race') this.advanceProgress(now);
+      if (this.room.phase === 'race') {
+        const dtSeconds =
+          this.room.lastTickAt > 0 ? clampNumber((now - this.room.lastTickAt) / 1000, 0, 0.25) : 1 / TICK_HZ;
+        this.room.lastTickAt = now;
+        const progressChanged = this.advanceProgress(now, dtSeconds);
+        const respawnChanged = this.processWrecks(now);
+        const contactChanged = this.scanOverlaps(now);
+        const raceEnded = this.tryEndRace(now);
+        if (raceEnded) {
+          await this.persist();
+          this.broadcastLobby();
+        } else if (progressChanged || respawnChanged || contactChanged) {
+          await this.persist();
+        }
+      }
+      this.resendPendingRespawns(now);
       // 30 Hz ticks, 20 Hz snapshots: skip every third tick.
       if (this.room.tick % 3 !== 1) this.broadcastSnapshot();
       if (this.room.phase === 'race' && this.room.tick % PERSIST_EVERY_TICKS === 0) {
@@ -408,7 +777,11 @@ export class RaceRoom implements DurableObject {
     }
   }
 
-  private async handleHello(ws: WebSocket, attachment: SocketAttachment, msg: Extract<ClientMessage, { t: 'hello' }>): Promise<void> {
+  private async handleHello(
+    ws: WebSocket,
+    attachment: SocketAttachment,
+    msg: Extract<ClientMessage, { t: 'hello' }>,
+  ): Promise<void> {
     if (msg.v !== PROTOCOL_VERSION) {
       this.sendError(ws, 'bad_version', `Protocol version ${PROTOCOL_VERSION} required`);
       this.closeSocket(ws, 1008, 'bad protocol version');
@@ -417,17 +790,22 @@ export class RaceRoom implements DurableObject {
 
     // Drop seats whose reconnect window elapsed before the alarm could prune.
     const now = Date.now();
-    const beforePrune = this.room.players.length;
-    this.room.players = this.room.players.filter(
-      (p) => p.connected || now - p.disconnectedAt < RECONNECT_GRACE_MS,
-    );
-    if (this.room.players.length !== beforePrune) {
-      if (this.room.players.length === 0) await this.clearRoom();
-      else this.migrateHost();
+    const expired = this.pruneDisconnected(now);
+    if (expired.length > 0) {
+      for (const p of expired) {
+        this.sendToAll({ t: 'event', type: 'playerLeft', id: p.id, name: p.name, reason: 'expired' });
+      }
+      if (this.room.players.length === 0) {
+        await this.clearRoom();
+      } else if (this.room.phase === 'race' && this.tryEndRace(now)) {
+        await this.persist();
+        this.broadcastLobby();
+      }
     }
 
     const token = typeof msg.token === 'string' && msg.token.length > 0 ? msg.token : null;
     let player = token ? this.room.players.find((p) => p.token === token) : undefined;
+    let isNew = false;
 
     if (player) {
       // Resume the existing seat inside the grace window.
@@ -442,6 +820,12 @@ export class RaceRoom implements DurableObject {
       player.connected = true;
       player.disconnectedAt = 0;
       if (!this.room.players.some((p) => p.host)) player.host = true;
+      // A reconnecting client may start a fresh sequence space (page reload
+      // resets input/state seq to 0), so reopen the seq window for this socket.
+      player.ackSeq = 0;
+      player.inputSeq = 0;
+      player.stateAccepted = false;
+      if (player.state) player.state.seq = 0;
     } else {
       if (this.room.players.length >= MAX_PLAYERS) {
         this.sendError(ws, 'room_full', 'Room is full');
@@ -457,34 +841,75 @@ export class RaceRoom implements DurableObject {
       const slot = this.allocateSlot();
       const vehicle = msg.vehicle;
       const paint = isValidPaint(msg.paint) ? msg.paint : defaultPaintFor(vehicle);
-      player = {
+      player = createRoomPlayer(
         id,
-        token: randomToken(),
-        name: sanitizeName(msg.name),
+        randomToken(),
+        sanitizeName(msg.name),
         vehicle,
         paint,
-        ready: false,
-        host: !this.room.players.some((p) => p.host),
-        connected: true,
-        disconnectedAt: 0,
+        !this.room.players.some((p) => p.host),
         slot,
-        ackSeq: 0,
-        input: null,
-        state: null,
-        progress: null,
-      };
+      );
       this.room.players.push(player);
       this.room.nextPlayerId = Math.max(this.room.nextPlayerId, id + 1);
+      isNew = true;
     }
 
-    writeAttachment(ws, { playerId: player.id, token: player.token, rateStart: attachment.rateStart, rateCount: attachment.rateCount });
+    writeAttachment(ws, {
+      playerId: player.id,
+      token: player.token,
+      rateStart: attachment.rateStart,
+      rateCount: attachment.rateCount,
+    });
     await this.persist();
     this.send(ws, this.welcomeMessage(player));
-    // Resync a resumed seat that reconnects mid-countdown or mid-race.
+    if (isNew) {
+      this.sendToAll({
+        t: 'event',
+        type: 'playerJoined',
+        id: player.id,
+        name: player.name,
+        vehicle: player.vehicle,
+        paint: player.paint,
+      });
+    }
+    // Resync a resumed seat that reconnects mid-countdown, mid-race or in results.
     if (this.room.phase === 'countdown') {
       this.send(ws, { t: 'countdown', startAt: this.room.countdownEndsAt });
     } else if (this.room.phase === 'race') {
       this.send(ws, { t: 'go', startAt: this.room.raceStartedAt });
+      if (!isNew) {
+        if (player.wrecked) {
+          this.send(ws, this.wreckEventFor(player, 'resume'));
+        } else {
+          const respawn = player.lastRespawn;
+          if (respawn && (respawn.pending || player.invulnUntil > now)) {
+            this.send(ws, this.respawnMessage(respawn));
+            respawn.sentAt = now;
+            if (respawn.pending) respawn.resends++;
+          } else if (player.state) {
+            // Position resync for a reloaded client: authoritative current pose
+            // and HP in the `respawn` shape (not a new wreck/respawn; respawn
+            // count and boost are untouched).
+            const pState = player.state;
+            const pr = progressAt(pState.x, pState.z);
+            this.send(ws, {
+              t: 'respawn',
+              id: player.id,
+              s: pr.s,
+              lateral: clampNumber(pr.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH),
+              x: pState.x,
+              y: pState.y,
+              z: pState.z,
+              yaw: pState.yaw,
+              hp: clampNumber(player.hp, 0, maxHpFor(player.vehicle)),
+              invulnUntil: player.invulnUntil > now ? player.invulnUntil : 0,
+            });
+          }
+        }
+      }
+    } else if (this.room.phase === 'results') {
+      this.send(ws, { t: 'results', standings: this.room.results });
     }
     this.broadcastLobby();
     this.broadcastSnapshot();
@@ -497,6 +922,7 @@ export class RaceRoom implements DurableObject {
     player.ready = msg.ready;
     if (isVehicleId(msg.vehicle)) player.vehicle = msg.vehicle;
     if (isValidPaint(msg.paint)) player.paint = msg.paint;
+    player.hp = maxHpFor(player.vehicle);
     // Host owns the lap count (2..5); broadcast the updated room config.
     if (player.host && typeof msg.laps === 'number') this.room.laps = clampLaps(msg.laps);
     await this.persist();
@@ -517,12 +943,14 @@ export class RaceRoom implements DurableObject {
     this.room.phase = 'countdown';
     this.room.countdownEndsAt = now + RACE_COUNTDOWN_MS;
     this.room.raceStartedAt = 0;
+    this.room.firstFinishAt = 0;
+    this.room.lastTickAt = 0;
+    this.room.results = [];
+    this.room.removed = [];
+    this.room.hitCooldowns = {};
     for (const p of this.room.players) {
-      p.ready = false;
-      p.ackSeq = 0;
-      p.input = null;
-      p.state = null;
-      p.progress = null;
+      resetRacePlayer(p);
+      p.status = 'countdown';
     }
     await this.persist();
     this.broadcastLobby();
@@ -534,11 +962,17 @@ export class RaceRoom implements DurableObject {
   private handleInput(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'input' }>): void {
     if (this.room.phase !== 'countdown' && this.room.phase !== 'race') return;
     const seq = Math.trunc(msg.seq);
-    if (!Number.isFinite(seq) || seq <= player.ackSeq) return;
-    player.ackSeq = seq;
+    if (!Number.isFinite(seq) || seq <= player.inputSeq) return;
+    player.inputSeq = seq;
+    if (seq > player.ackSeq) player.ackSeq = seq;
     // During the countdown inputs are acked but never applied: cars stay on
     // the grid until the server flips the phase to `race` at GO.
     if (this.room.phase !== 'race') return;
+    // Wrecked / finished / abandoned cars ignore controls (still acked above).
+    if (player.status !== 'racing' || player.wrecked) {
+      player.input = null;
+      return;
+    }
     player.input = {
       seq,
       steer: clampNumber(msg.steer, -1, 1),
@@ -550,24 +984,758 @@ export class RaceRoom implements DurableObject {
   }
 
   private handleState(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'state' }>): void {
-    if (this.room.phase !== 'race') return;
+    const phase = this.room.phase;
+    if (phase !== 'countdown' && phase !== 'race') return;
     const seq = Math.trunc(msg.seq);
     if (!Number.isFinite(seq) || seq < 0) return;
-    if (player.state && seq < player.state.seq) return;
+
+    if (phase === 'countdown') {
+      // Ack advancing seq so the client never stalls; the grid pose stays authoritative.
+      if (seq > player.ackSeq) player.ackSeq = seq;
+      return;
+    }
+
+    // Race: wrecked / finished / abandoned cars hold their frozen pose.
+    if (player.status !== 'racing' || player.wrecked) {
+      if (seq > player.ackSeq) player.ackSeq = seq;
+      return;
+    }
+
+    // Stale or duplicate state samples are rejected silently.
+    if (player.stateAccepted && player.state && seq <= player.state.seq) return;
+
+    const now = Date.now();
     const spec = specOf(player.vehicle);
-    const maxSpeed = (spec.boostSpeedKph / 3.6) * 1.25 + 5;
-    const state: PlayerState = {
+    const maxSpeed = maxPlausibleSpeedMs(spec.boostSpeedKph);
+    const x = clampNumber(msg.x, -700, 700);
+    const y = clampNumber(msg.y, -5, 40);
+    const z = clampNumber(msg.z, -700, 700);
+    const prev = player.state;
+
+    // Pose budget: refill for elapsed server time (capped per-message burst).
+    refillPoseBudget(player.poseBudget, now, maxSpeed);
+
+    // Corridor bounds: reject out-of-corridor poses, keep last valid pose/progress,
+    // still ack the advancing seq so the client does not stall.
+    if (!withinRaceCorridor(x, z)) {
+      player.rejectedStates++;
+      if (seq > player.ackSeq) player.ackSeq = seq;
+      return;
+    }
+
+    // Pose-delta plausibility against the last accepted pose.
+    if (prev) {
+      const step = Math.hypot(x - prev.x, z - prev.z);
+      if (!poseStepAllowed(player.poseBudget, step)) {
+        player.rejectedStates++;
+        if (seq > player.ackSeq) player.ackSeq = seq;
+        return;
+      }
+      spendPoseBudget(player.poseBudget, step);
+    }
+
+    // Per-vehicle speed cap clamps the submitted velocity vector magnitude.
+    let vx = msg.vx;
+    let vz = msg.vz;
+    const speed = Math.hypot(vx, vz);
+    if (speed > maxSpeed) {
+      const scale = maxSpeed / speed;
+      vx *= scale;
+      vz *= scale;
+    }
+
+    player.state = {
       seq,
-      x: clampNumber(msg.x, -700, 700),
-      y: clampNumber(msg.y, -5, 40),
-      z: clampNumber(msg.z, -700, 700),
+      x,
+      y,
+      z,
       yaw: Number.isFinite(msg.yaw) ? Math.atan2(Math.sin(msg.yaw), Math.cos(msg.yaw)) : 0,
-      vx: clampNumber(msg.vx, -maxSpeed, maxSpeed),
-      vz: clampNumber(msg.vz, -maxSpeed, maxSpeed),
+      vx,
+      vz,
       steer: clampNumber(msg.steer, -1, 1),
-      flags: clampNumber(Math.trunc(msg.flags), 0, 63) & ~CAR_FLAG_DISCONNECTED,
+      // Server owns the disconnected/wrecked/invuln flag bits.
+      flags: clampNumber(Math.trunc(msg.flags), 0, 63) & CLIENT_CONTROL_FLAGS,
     };
-    player.state = state;
+    player.stateAccepted = true;
+    player.stateVersion++;
+    if (seq > player.ackSeq) player.ackSeq = seq;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Contact damage arbitration                                          */
+  /* ------------------------------------------------------------------ */
+
+  private handleHit(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'hit' }>): boolean {
+    const now = Date.now();
+    if (this.room.phase !== 'race') return false;
+    if (player.status !== 'racing' || player.wrecked || !player.state) return false;
+    if (player.invulnUntil > now) {
+      player.rejectedHits++;
+      return false;
+    }
+    const closingRaw = msg.closingSpeed;
+    if (!Number.isFinite(closingRaw)) return false;
+    if (msg.kind === 'wall') return this.handleWallHit(player, closingRaw, msg.pointX, msg.pointZ, now);
+    if (msg.kind !== 'car') return false;
+
+    const targetId = Math.trunc(msg.target);
+    if (targetId === player.id) {
+      player.rejectedHits++;
+      return false;
+    }
+    const target = this.room.players.find((p) => p.id === targetId);
+    if (!target || !target.connected || target.status !== 'racing' || target.wrecked || !target.state || target.invulnUntil > now) {
+      player.rejectedHits++;
+      return false;
+    }
+    if (closingRaw < RACE_ARBITRATION.hitMinClosingSpeed || closingRaw > RACE_ARBITRATION.hitMaxClosingSpeed) {
+      player.rejectedHits++;
+      return false;
+    }
+
+    // Shared per-pair cooldown (reported hits + overlap scan).
+    const key = pairKey(player.id, target.id);
+    if (now - (this.room.hitCooldowns[key] ?? 0) < RACE_ARBITRATION.carHitCooldownMs) {
+      player.rejectedHits++;
+      return false;
+    }
+    // Per-attacker report rate limit.
+    if (now - player.hitWindowAt >= RACE_ARBITRATION.attackerHitWindowMs) {
+      player.hitWindowAt = now;
+      player.hitWindowCount = 0;
+    }
+    if (player.hitWindowCount >= RACE_ARBITRATION.attackerHitMaxPerWindow) {
+      player.rejectedHits++;
+      return false;
+    }
+    // Proximity: two-circle body gap within contact tolerance.
+    const gap = carBodyGap(
+      bodyPoseOf(player.state, specOf(player.vehicle)),
+      bodyPoseOf(target.state, specOf(target.vehicle)),
+    );
+    if (gap > RACE_ARBITRATION.hitContactToleranceMeters) {
+      player.rejectedHits++;
+      return false;
+    }
+    player.hitWindowCount++;
+    return this.applyCarContact(player, target, closingRaw, 'report', now);
+  }
+
+  private handleWallHit(player: RoomPlayer, closingRaw: number, pointX: number, pointZ: number, now: number): boolean {
+    if (
+      closingRaw < RACE_ARBITRATION.wallMinClosingSpeed ||
+      closingRaw > RACE_ARBITRATION.wallMaxClosingSpeed
+    ) {
+      player.rejectedHits++;
+      return false;
+    }
+    if (now - player.lastWallHitAt < RACE_ARBITRATION.wallHitCooldownMs) {
+      player.rejectedHits++;
+      return false;
+    }
+    const state = player.state;
+    if (!state) return false;
+    if (!withinRaceCorridor(state.x, state.z)) {
+      player.rejectedHits++;
+      return false;
+    }
+    if (Math.hypot(pointX - state.x, pointZ - state.z) > RACE_ARBITRATION.wallPointMaxMeters) {
+      player.rejectedHits++;
+      return false;
+    }
+    const spec = specOf(player.vehicle);
+    const dmg = wallContactDamage(
+      damageSpecFor(player.vehicle),
+      { x: state.x, z: state.z, yaw: state.yaw },
+      pointX,
+      pointZ,
+      closingRaw,
+    );
+    player.lastWallHitAt = now;
+    // Below the shared minimum closing speed the contact is cosmetic (0 HP).
+    if (!(dmg.hpLoss > 0) || !(spec.maxHp > 0)) return false;
+    return this.damagePlayer(player, dmg.hpLoss, now, 'wall', null, dmg.closingSpeed, pointX, pointZ);
+  }
+
+  /** Apply symmetric car-car damage from authoritative poses (shared by hits + overlap scan). */
+  private applyCarContact(
+    attacker: RoomPlayer,
+    target: RoomPlayer,
+    closingSpeed: number,
+    source: HitSource,
+    now: number,
+  ): boolean {
+    const aState = attacker.state;
+    const bState = target.state;
+    if (!aState || !bState) return false;
+    this.room.hitCooldowns[pairKey(attacker.id, target.id)] = now;
+    this.pruneHitCooldowns(now);
+
+    const dmg = carContactDamage(
+      damageSpecFor(attacker.vehicle),
+      { x: aState.x, z: aState.z, yaw: aState.yaw },
+      damageSpecFor(target.vehicle),
+      { x: bState.x, z: bState.z, yaw: bState.yaw },
+      closingSpeed,
+    );
+    const aHpAfter = roundTo(Math.max(0, attacker.hp - dmg.attackerHpLoss), 3);
+    const bHpAfter = roundTo(Math.max(0, target.hp - dmg.targetHpLoss), 3);
+    const aAmount = roundTo(Math.max(0, attacker.hp - aHpAfter), 3);
+    const bAmount = roundTo(Math.max(0, target.hp - bHpAfter), 3);
+
+    // Server-derived normal (attacker → target) and midpoint contact point.
+    const dx = bState.x - aState.x;
+    const dz = bState.z - aState.z;
+    const dist = Math.hypot(dx, dz);
+    const nx = dist > 0.05 ? dx / dist : 0;
+    const nz = dist > 0.05 ? dz / dist : 0;
+    const pointX = roundTo((aState.x + bState.x) * 0.5, 2);
+    const pointZ = roundTo((aState.z + bState.z) * 0.5, 2);
+
+    this.sendToAll({
+      t: 'event',
+      type: 'hit',
+      attacker: attacker.id,
+      target: target.id,
+      kind: 'car',
+      source,
+      closingSpeed: roundTo(dmg.closingSpeed, 2),
+      // `amount`/`hp`/`targetHp` describe the target; attacker fields are explicit.
+      amount: bAmount,
+      hp: bHpAfter,
+      targetHp: bHpAfter,
+      attackerDamage: aAmount,
+      attackerHp: aHpAfter,
+      nx: roundTo(nx, 3),
+      nz: roundTo(nz, 3),
+      pointX,
+      pointZ,
+    });
+
+    let changed = false;
+    if (aAmount > 0) {
+      changed =
+        this.damagePlayer(attacker, dmg.attackerHpLoss, now, 'car', target.id, dmg.closingSpeed, pointX, pointZ) ||
+        changed;
+    }
+    if (bAmount > 0) {
+      changed =
+        this.damagePlayer(target, dmg.targetHpLoss, now, 'car', attacker.id, dmg.closingSpeed, pointX, pointZ) ||
+        changed;
+    }
+    return changed;
+  }
+
+  private damagePlayer(
+    target: RoomPlayer,
+    rawLoss: number,
+    now: number,
+    kind: HitKind,
+    byId: number | null,
+    closingSpeed: number,
+    x: number,
+    z: number,
+  ): boolean {
+    if (target.status !== 'racing' || target.wrecked) return false;
+    if (!Number.isFinite(rawLoss) || rawLoss <= 0) return false;
+    const maxHp = maxHpFor(target.vehicle);
+    const before = clampNumber(target.hp, 0, maxHp);
+    const after = roundTo(Math.max(0, before - rawLoss), 3);
+    const amount = roundTo(before - after, 3);
+    if (!(amount > 0)) return false;
+    target.hp = after;
+    this.sendToAll({
+      t: 'event',
+      type: 'damage',
+      id: target.id,
+      amount,
+      hp: after,
+      maxHp,
+      kind,
+      by: byId,
+      closingSpeed: roundTo(closingSpeed, 2),
+      x: roundTo(x, 2),
+      z: roundTo(z, 2),
+    });
+    if (after <= 0) this.wreckPlayer(target, now, kind === 'car' ? 'car' : 'wall');
+    return true;
+  }
+
+  private pruneHitCooldowns(now: number): void {
+    const map = this.room.hitCooldowns;
+    const keys = Object.keys(map);
+    if (keys.length <= 48) return;
+    for (const key of keys) {
+      if (now - map[key] > RACE_ARBITRATION.carHitCooldownMs * 4) delete map[key];
+    }
+  }
+
+  /**
+   * Snapshot overlap fallback: racing, non-ghost cars whose two-circle bodies
+   * interpenetrate by > overlapPenetrationMeters and approach at >= 3 m/s take
+   * symmetric contact damage (same per-pair cooldown as reported hits).
+   */
+  private scanOverlaps(now: number): boolean {
+    if (this.room.players.length < 2) return false;
+    const racers: RoomPlayer[] = [];
+    let count = 0;
+    for (const p of this.room.players) {
+      if (p.status !== 'racing' || !p.connected || p.wrecked || !p.state || p.invulnUntil > now) continue;
+      if (count >= MAX_PLAYERS) break;
+      const body = scratchBodies[count];
+      const spec = specOf(p.vehicle);
+      body.x = p.state.x;
+      body.z = p.state.z;
+      body.yaw = p.state.yaw;
+      body.bodyOffset = spec.bodyOffset;
+      body.bodyRadius = spec.bodyRadius;
+      racers.push(p);
+      count++;
+    }
+    if (count < 2) return false;
+    let changed = false;
+    for (let i = 0; i < count; i++) {
+      const a = racers[i];
+      const aState = a.state;
+      if (!aState || a.wrecked) continue;
+      for (let j = i + 1; j < count; j++) {
+        const b = racers[j];
+        const bState = b.state;
+        if (!bState || b.wrecked) continue;
+        const key = pairKey(a.id, b.id);
+        if (now - (this.room.hitCooldowns[key] ?? 0) < RACE_ARBITRATION.carHitCooldownMs) continue;
+        if (carBodyGap(scratchBodies[i], scratchBodies[j]) > -RACE_ARBITRATION.overlapPenetrationMeters) continue;
+        const dx = bState.x - aState.x;
+        const dz = bState.z - aState.z;
+        const dist = Math.hypot(dx, dz);
+        let closing: number;
+        if (dist > 0.25) {
+          const ux = dx / dist;
+          const uz = dz / dist;
+          closing = (aState.vx - bState.vx) * ux + (aState.vz - bState.vz) * uz;
+        } else {
+          closing = Math.hypot(aState.vx - bState.vx, aState.vz - bState.vz);
+        }
+        if (!(closing >= RACE_ARBITRATION.overlapMinClosingSpeed)) continue;
+        if (closing > RACE_ARBITRATION.hitMaxClosingSpeed) closing = RACE_ARBITRATION.hitMaxClosingSpeed;
+        if (this.applyCarContact(a, b, closing, 'overlap', now)) changed = true;
+        if (a.wrecked) break;
+      }
+    }
+    return changed;
+  }
+
+  private handleWreckHint(player: RoomPlayer, msg: Extract<ClientMessage, { t: 'wreck' }>): boolean {
+    const now = Date.now();
+    if (this.room.phase !== 'race') return false;
+    if (player.status !== 'racing' || player.wrecked) return false;
+    // Authoritative HP already reads 0 (damage normally starts the wreck beat
+    // synchronously); a hint can never wreck a car that still has HP left.
+    if (player.hp > 0) {
+      player.rejectedHits++;
+      return false;
+    }
+    if (!player.state) {
+      const fallback = offsetPose(
+        wrapCircuitS(msg.s),
+        clampNumber(msg.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH),
+      );
+      player.state = {
+        seq: 0,
+        x: fallback.x,
+        y: CIRCUIT_ASPHALT_ELEVATION,
+        z: fallback.z,
+        yaw: fallback.yaw,
+        vx: 0,
+        vz: 0,
+        steer: 0,
+        flags: 0,
+      };
+    }
+    this.wreckPlayer(player, now, 'wreck');
+    return true;
+  }
+
+  private wreckEventFor(p: RoomPlayer, cause: WreckCause): ServerMessage {
+    return {
+      t: 'event',
+      type: 'wreck',
+      id: p.id,
+      name: p.name,
+      s: roundTo(p.wreckS, 2),
+      lateral: roundTo(p.wreckLateral, 2),
+      at: p.respawnAt,
+      hp: 0,
+      cause,
+    };
+  }
+
+  private wreckPlayer(target: RoomPlayer, now: number, cause: WreckCause): void {
+    if (target.wrecked || target.status !== 'racing') return;
+    const state = target.state;
+    const pr = progressAt(state ? state.x : 0, state ? state.z : 0);
+    target.hp = 0;
+    target.wrecked = true;
+    target.wreckS = pr.s;
+    target.wreckLateral = clampNumber(pr.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH);
+    target.wreckedAt = now;
+    target.respawnAt = now + Math.round(RACE_RULES.wreckBeatSeconds * 1000);
+    target.invulnUntil = 0;
+    target.input = null;
+    // Freeze the wrecked car in place for the beat.
+    if (state) {
+      state.vx = 0;
+      state.vz = 0;
+      state.steer = 0;
+      state.flags = 0;
+    }
+    this.sendToAll(this.wreckEventFor(target, cause));
+  }
+
+  private processWrecks(now: number): boolean {
+    let changed = false;
+    for (const p of this.room.players) {
+      if (p.status !== 'racing' || !p.wrecked || p.respawnAt <= 0 || now < p.respawnAt) continue;
+      this.respawnPlayer(p, now);
+      changed = true;
+    }
+    return changed;
+  }
+
+  private respawnMessage(r: RespawnNotice): Extract<ServerMessage, { t: 'respawn' }> {
+    return {
+      t: 'respawn',
+      id: r.id,
+      s: r.s,
+      lateral: r.lateral,
+      x: r.x,
+      y: r.y,
+      z: r.z,
+      yaw: r.yaw,
+      hp: r.hp,
+      invulnUntil: r.invulnUntil,
+    };
+  }
+
+  /** Wreck beat elapsed: teleport ~14 m upstream (sector-clamped, free lane), 60% HP, 1.5 s ghost. */
+  private respawnPlayer(p: RoomPlayer, now: number): void {
+    const spec = specOf(p.vehicle);
+    const others: { s: number; lateral: number }[] = [];
+    for (const q of this.room.players) {
+      if (q.id === p.id || !q.state) continue;
+      if (q.status !== 'racing' && q.status !== 'finished') continue;
+      const qp = progressAt(q.state.x, q.state.z);
+      others.push({ s: qp.s, lateral: clampNumber(qp.lateral, -CIRCUIT_TRACK_WIDTH * 0.5, CIRCUIT_TRACK_WIDTH * 0.5) });
+    }
+    const pose = selectRespawnPose(p.wreckS, others);
+    const hp = clampNumber(Math.max(1, Math.round(spec.maxHp * RACE_RULES.respawnHpFraction)), 1, spec.maxHp);
+    const invulnUntil = now + Math.round(RACE_RULES.respawnInvulnSeconds * 1000);
+    const prevSeq = p.state ? p.state.seq : 0;
+    p.state = {
+      seq: prevSeq,
+      x: pose.x,
+      y: CIRCUIT_ASPHALT_ELEVATION,
+      z: pose.z,
+      yaw: pose.yaw,
+      vx: 0,
+      vz: 0,
+      steer: 0,
+      flags: 0,
+    };
+    p.hp = hp;
+    p.wrecked = false;
+    p.respawnAt = 0;
+    p.wreckS = pose.s;
+    p.wreckLateral = pose.lateral;
+    p.invulnUntil = invulnUntil;
+    p.respawnCount++;
+    p.input = null;
+    p.stateAccepted = true;
+    p.poseBudget.meters = 0;
+    p.poseBudget.atMs = now;
+    p.stateVersion++;
+    const raceNow = Math.max(0, (now - this.room.raceStartedAt) / 1000);
+    if (p.progress) applyRacerRespawn(p.progress, pose.s, raceNow);
+    p.progressVersion = p.stateVersion;
+
+    const notice: RespawnNotice = {
+      id: p.id,
+      s: pose.s,
+      lateral: pose.lateral,
+      x: pose.x,
+      y: CIRCUIT_ASPHALT_ELEVATION,
+      z: pose.z,
+      yaw: pose.yaw,
+      hp,
+      invulnUntil,
+      at: now,
+      sentAt: now,
+      resends: 0,
+      pending: true,
+    };
+    p.lastRespawn = notice;
+    this.sendToAll(this.respawnMessage(notice));
+    this.sendToAll({
+      t: 'event',
+      type: 'respawn',
+      id: notice.id,
+      s: roundTo(notice.s, 2),
+      lateral: roundTo(notice.lateral, 2),
+      x: roundTo(notice.x, 2),
+      y: notice.y,
+      z: roundTo(notice.z, 2),
+      yaw: roundTo(notice.yaw, 4),
+      hp: notice.hp,
+      invulnUntil: notice.invulnUntil,
+      at: notice.at,
+    });
+  }
+
+  private handleRespawnAck(player: RoomPlayer): void {
+    const r = player.lastRespawn;
+    if (r) r.pending = false;
+  }
+
+  private resendPendingRespawns(now: number): void {
+    for (const p of this.room.players) {
+      const r = p.lastRespawn;
+      if (!r || !r.pending || !p.connected) continue;
+      if (
+        now - r.at > RACE_ARBITRATION.respawnResendWindowMs ||
+        r.resends >= RACE_ARBITRATION.respawnMaxResends
+      ) {
+        r.pending = false;
+        continue;
+      }
+      if (now - r.sentAt < RACE_ARBITRATION.respawnResendMs) continue;
+      if (this.sendToPlayer(p.id, this.respawnMessage(r))) {
+        r.sentAt = now;
+        r.resends++;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Progress, finish, abandonment, results                              */
+  /* ------------------------------------------------------------------ */
+
+  private advanceProgress(now: number, dtSeconds: number): boolean {
+    const raceNow = Math.max(0, (now - this.room.raceStartedAt) / 1000);
+    let finishChanged = false;
+    for (const p of this.room.players) {
+      if (p.status !== 'racing' || p.wrecked || !p.progress || !p.state) continue;
+      const prog = p.progress;
+      if (p.progressVersion !== p.stateVersion) {
+        p.progressVersion = p.stateVersion;
+        advanceRacerProgress(prog, p.state.x, p.state.z, raceNow);
+        const events = prog.events;
+        for (let i = 0; i < events.length; i++) {
+          if (events[i] !== 'lap') continue;
+          const lapNumber = Math.max(1, Math.min(prog.totalLaps, prog.lapTimes.length));
+          this.sendToAll({
+            t: 'event',
+            type: 'lap',
+            id: p.id,
+            lap: lapNumber,
+            lapTimeMs: Math.round(prog.lastEventLapTime * 1000),
+            bestLapMs: prog.bestLap !== null ? Math.round(prog.bestLap * 1000) : 0,
+            raceTimeMs: Math.round(raceNow * 1000),
+          });
+        }
+        if (prog.finished && p.status === 'racing') {
+          this.finishPlayer(p, now, prog);
+          finishChanged = true;
+          continue;
+        }
+      }
+      if (prog.finished) continue;
+      const wasWrong = prog.wrongWay;
+      updateWrongWayDt(prog, Math.sin(p.state.yaw), Math.cos(p.state.yaw), dtSeconds);
+      if (prog.wrongWay !== wasWrong) {
+        this.sendToAll({ t: 'event', type: 'wrongWay', id: p.id, wrongWay: prog.wrongWay, s: roundTo(prog.s, 1) });
+      }
+    }
+    return finishChanged;
+  }
+
+  private finishPlayer(p: RoomPlayer, now: number, prog: RacerProgress): void {
+    let position = 1;
+    for (const q of this.room.players) if (q !== p && q.status === 'finished') position++;
+    for (const r of this.room.removed) if (r.status === 'finished') position++;
+    const timeMs = Math.max(0, Math.round(prog.finishTime * 1000));
+    const bestLapMs = prog.bestLap !== null ? Math.round(prog.bestLap * 1000) : 0;
+    p.status = 'finished';
+    p.finishedAt = now;
+    p.finishTimeMs = timeMs;
+    p.bestLapMs = bestLapMs;
+    p.input = null;
+    // Hold the finish-line pose; zero velocities so remotes interpolate to a stop.
+    if (p.state) {
+      p.state.vx = 0;
+      p.state.vz = 0;
+      p.state.steer = 0;
+      p.state.flags = 0;
+    }
+    if (this.room.firstFinishAt === 0) this.room.firstFinishAt = now;
+    this.sendToAll({
+      t: 'event',
+      type: 'finish',
+      id: p.id,
+      name: p.name,
+      vehicle: p.vehicle,
+      position,
+      timeMs,
+      bestLapMs,
+      lap: prog.totalLaps,
+    });
+    this.broadcastLobby();
+  }
+
+  /**
+   * Remove seats whose reconnect grace elapsed. Seats dropped during
+   * countdown/race are recorded as abandoned (or finished if they had already
+   * crossed the line) so results still list them.
+   */
+  private pruneDisconnected(now: number): RoomPlayer[] {
+    const expired: RoomPlayer[] = [];
+    if (this.room.players.length === 0) return expired;
+    const kept: RoomPlayer[] = [];
+    for (const p of this.room.players) {
+      if (p.connected || now - p.disconnectedAt < RECONNECT_GRACE_MS) kept.push(p);
+      else expired.push(p);
+    }
+    if (expired.length === 0) return expired;
+    this.room.players = kept;
+    for (const p of expired) this.recordRemoved(p);
+    this.migrateHost();
+    return expired;
+  }
+
+  private recordRemoved(p: RoomPlayer): void {
+    if (this.room.phase !== 'countdown' && this.room.phase !== 'race') return;
+    const prog = p.progress;
+    const progBest = prog && prog.bestLap !== null ? Math.round(prog.bestLap * 1000) : 0;
+    if (p.status === 'finished') {
+      this.room.removed.push({
+        id: p.id,
+        name: p.name,
+        vehicle: p.vehicle,
+        status: 'finished',
+        timeMs: p.finishTimeMs,
+        bestLapMs: p.bestLapMs || progBest,
+        distance: prog ? prog.distance : 0,
+        lap: prog ? prog.lap : 1,
+      });
+    } else {
+      this.room.removed.push({
+        id: p.id,
+        name: p.name,
+        vehicle: p.vehicle,
+        status: 'abandoned',
+        timeMs: 0,
+        bestLapMs: p.bestLapMs || progBest,
+        distance: prog ? prog.distance : 0,
+        lap: prog ? prog.lap : 1,
+      });
+    }
+  }
+
+  private tryEndRace(now: number): boolean {
+    if (this.room.phase !== 'race') return false;
+    let racing = 0;
+    for (const p of this.room.players) if (p.status === 'racing') racing++;
+    let reason: RaceEndReason | null = null;
+    if (racing === 0) {
+      const anyFinished =
+        this.room.players.some((p) => p.status === 'finished') ||
+        this.room.removed.some((r) => r.status === 'finished');
+      reason = anyFinished ? 'allFinished' : 'allAbandoned';
+    } else if (
+      this.room.firstFinishAt > 0 &&
+      now - this.room.firstFinishAt >= Math.round(RACE_RULES.finishTimeoutSeconds * 1000)
+    ) {
+      reason = 'timeout';
+      for (const p of this.room.players) {
+        if (p.status !== 'racing') continue;
+        p.status = 'abandoned';
+        p.input = null;
+        if (p.progress && p.progress.bestLap !== null) p.bestLapMs = Math.round(p.progress.bestLap * 1000);
+      }
+    }
+    if (reason === null) return false;
+    const standings = this.buildResults();
+    this.room.phase = 'results';
+    this.room.results = standings;
+    this.sendToAll({ t: 'event', type: 'raceEnd', reason, standings });
+    this.sendToAll({ t: 'results', standings });
+    return true;
+  }
+
+  /** Finished by timeMs asc, then DNF/abandoned by net distance desc. */
+  private buildResults(): RacerResult[] {
+    const entries: { result: RacerResult; finished: boolean; distance: number }[] = [];
+    for (const p of this.room.players) {
+      const prog = p.progress;
+      const dnfBest = p.bestLapMs || (prog && prog.bestLap !== null ? Math.round(prog.bestLap * 1000) : 0);
+      if (p.status === 'finished') {
+        entries.push({
+          finished: true,
+          distance: 0,
+          result: {
+            id: p.id,
+            name: p.name,
+            vehicle: p.vehicle,
+            position: 0,
+            timeMs: p.finishTimeMs,
+            bestLapMs: p.bestLapMs,
+            status: 'finished',
+          },
+        });
+      } else if (p.status === 'abandoned') {
+        entries.push({
+          finished: false,
+          distance: prog ? prog.distance : 0,
+          result: {
+            id: p.id,
+            name: p.name,
+            vehicle: p.vehicle,
+            position: 0,
+            timeMs: 0,
+            bestLapMs: dnfBest,
+            status: 'abandoned',
+          },
+        });
+      }
+    }
+    for (const r of this.room.removed) {
+      entries.push({
+        finished: r.status === 'finished',
+        distance: r.status === 'finished' ? 0 : r.distance,
+        result: {
+          id: r.id,
+          name: r.name,
+          vehicle: r.vehicle,
+          position: 0,
+          timeMs: r.timeMs,
+          bestLapMs: r.bestLapMs,
+          status: r.status === 'finished' ? 'finished' : 'abandoned',
+        },
+      });
+    }
+    entries.sort((a, b) => {
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      if (a.finished) {
+        if (a.result.timeMs !== b.result.timeMs) return a.result.timeMs - b.result.timeMs;
+        return a.result.id - b.result.id;
+      }
+      if (a.distance !== b.distance) return b.distance - a.distance;
+      const la = a.result.bestLapMs > 0 ? a.result.bestLapMs : Infinity;
+      const lb = b.result.bestLapMs > 0 ? b.result.bestLapMs : Infinity;
+      if (la !== lb) return la - lb;
+      return a.result.id - b.result.id;
+    });
+    for (let i = 0; i < entries.length; i++) entries[i].result.position = i + 1;
+    return entries.map((e) => e.result);
   }
 
   private async handleReturnLobby(ws: WebSocket, player: RoomPlayer): Promise<void> {
@@ -587,18 +1755,23 @@ export class RaceRoom implements DurableObject {
     this.room.phase = 'lobby';
     this.room.countdownEndsAt = 0;
     this.room.raceStartedAt = 0;
+    this.room.firstFinishAt = 0;
+    this.room.lastTickAt = 0;
+    this.room.results = [];
+    this.room.removed = [];
+    this.room.hitCooldowns = {};
     for (const p of this.room.players) {
-      p.ready = false;
-      p.ackSeq = 0;
-      p.input = null;
-      p.state = null;
-      p.progress = null;
+      resetRacePlayer(p);
+      p.status = 'lobby';
     }
   }
 
-  private async beginRace(): Promise<void> {
+  private async beginRace(now: number): Promise<void> {
     this.room.phase = 'race';
     this.room.raceStartedAt = this.room.countdownEndsAt;
+    this.room.firstFinishAt = 0;
+    this.room.lastTickAt = now;
+    this.room.results = [];
     for (const p of this.room.players) {
       const grid = this.gridSlot(p);
       if (!p.state) {
@@ -615,33 +1788,51 @@ export class RaceRoom implements DurableObject {
         };
       }
       p.progress = createRacerProgress(grid.s, this.room.laps, String(p.id), p.name);
+      p.status = 'racing';
+      p.hp = maxHpFor(p.vehicle);
+      p.wrecked = false;
+      p.wreckS = 0;
+      p.wreckLateral = 0;
+      p.wreckedAt = 0;
+      p.respawnAt = 0;
+      p.invulnUntil = 0;
+      p.finishedAt = 0;
+      p.finishTimeMs = 0;
+      p.bestLapMs = 0;
+      p.respawnCount = 0;
+      p.lastRespawn = null;
+      p.input = null;
+      p.stateAccepted = false;
+      p.poseBudget.meters = 0;
+      p.poseBudget.atMs = this.room.raceStartedAt;
+      p.lastWallHitAt = 0;
+      p.hitWindowAt = 0;
+      p.hitWindowCount = 0;
+      p.stateVersion = 0;
+      p.progressVersion = 0;
     }
     await this.persist();
     this.broadcastLobby();
     this.sendToAll({ t: 'go', startAt: this.room.raceStartedAt });
   }
 
-  private advanceProgress(now: number): void {
-    const raceNow = Math.max(0, (now - this.room.raceStartedAt) / 1000);
-    for (const p of this.room.players) {
-      if (!p.progress || !p.state) continue;
-      if (p.progress.finished) continue;
-      advanceRacerProgress(p.progress, p.state.x, p.state.z, raceNow);
-    }
-  }
-
   private async handleLeave(ws: WebSocket, player: RoomPlayer): Promise<void> {
+    const now = Date.now();
+    this.recordRemoved(player);
     this.room.players = this.room.players.filter((p) => p.id !== player.id);
     if (player.host) this.migrateHost();
     writeAttachment(ws, {});
+    this.sendToAll({ t: 'event', type: 'playerLeft', id: player.id, name: player.name, reason: 'left' });
     await this.persist();
     this.closeSocket(ws, 1000, 'left');
     if (this.room.players.length === 0) {
       await this.clearRoom();
-    } else {
-      this.broadcastLobby();
-      await this.scheduleAlarm();
+      return;
     }
+    if (this.tryEndRace(now)) await this.persist();
+    this.broadcastLobby();
+    this.broadcastSnapshot();
+    await this.scheduleAlarm();
   }
 
   private playerForAttachment(attachment: SocketAttachment): RoomPlayer | undefined {
@@ -704,21 +1895,7 @@ export class RaceRoom implements DurableObject {
     return { laps: this.room.laps };
   }
 
-  private statusOfPhase(): RacerStatus {
-    switch (this.room.phase) {
-      case 'lobby':
-        return 'lobby';
-      case 'countdown':
-        return 'countdown';
-      case 'race':
-        return 'racing';
-      default:
-        return 'finished';
-    }
-  }
-
   private roster(): RosterPlayer[] {
-    const status = this.statusOfPhase();
     return this.room.players
       .slice()
       .sort((a, b) => a.slot - b.slot)
@@ -730,7 +1907,7 @@ export class RaceRoom implements DurableObject {
         ready: p.ready,
         host: p.host,
         connected: p.connected,
-        status,
+        status: p.status,
       }));
   }
 
@@ -757,11 +1934,17 @@ export class RaceRoom implements DurableObject {
   private snapshotCars(): SnapshotCarTuple[] {
     const cars: SnapshotCarTuple[] = [];
     const players = this.room.players.slice().sort((a, b) => a.slot - b.slot);
-    const racing = this.room.phase === 'race';
+    const now = Date.now();
+    const showRaceCars = this.room.phase === 'race' || this.room.phase === 'results';
     for (const p of players) {
       const grid = this.gridSlot(p);
-      const state = racing ? p.state : null;
-      const prog = racing ? p.progress : null;
+      const spec = specOf(p.vehicle);
+      const state = showRaceCars ? p.state : null;
+      const prog = showRaceCars ? p.progress : null;
+      let flags = p.connected ? 0 : CAR_FLAG_DISCONNECTED;
+      if (state) flags |= state.flags;
+      if (showRaceCars && p.wrecked) flags |= CAR_FLAG_WRECKED;
+      if (showRaceCars && p.invulnUntil > now) flags |= CAR_FLAG_INVULN;
       const car: SnapshotCar = {
         id: p.id,
         seq: state ? state.seq : 0,
@@ -772,8 +1955,8 @@ export class RaceRoom implements DurableObject {
         vx: state ? state.vx : 0,
         vz: state ? state.vz : 0,
         steer: state ? state.steer : 0,
-        flags: (p.connected ? 0 : CAR_FLAG_DISCONNECTED) | (state ? state.flags : 0),
-        hp: specOf(p.vehicle).maxHp,
+        flags,
+        hp: showRaceCars ? clampNumber(p.hp, 0, spec.maxHp) : spec.maxHp,
         lap: prog ? clampNumber(prog.lap, 1, Math.max(1, prog.totalLaps)) : 1,
         sector: prog ? prog.sector : sectorAt(grid.s),
         progress: prog ? prog.distance : 0,
@@ -810,6 +1993,18 @@ export class RaceRoom implements DurableObject {
       if (!this.playerForAttachment(att)) continue;
       this.send(ws, message);
     }
+  }
+
+  private sendToPlayer(playerId: number, message: ServerMessage): boolean {
+    let sent = false;
+    for (const ws of this.state.getWebSockets()) {
+      const att = readAttachment(ws);
+      const player = this.playerForAttachment(att);
+      if (!player || player.id !== playerId) continue;
+      this.send(ws, message);
+      sent = true;
+    }
+    return sent;
   }
 
   private send(ws: WebSocket, message: ServerMessage): void {
@@ -859,5 +2054,6 @@ export class RaceRoom implements DurableObject {
     await this.state.storage.deleteAlarm();
     const code = this.room.code;
     this.room = freshRoom(code);
+    this.nextTickAt = 0;
   }
 }

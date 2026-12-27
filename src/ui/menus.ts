@@ -15,7 +15,7 @@ import {
   type VehicleId,
   type VehicleSpec,
 } from '../shared/vehicle-specs';
-import { normalizeRoomCode, sanitizeName } from '../shared/protocol';
+import { normalizeRoomCode, sanitizeName, type RacerResult } from '../shared/protocol';
 
 /**
  * Horizon Drive — title, pause and settings menus.
@@ -31,6 +31,10 @@ import { normalizeRoomCode, sanitizeName } from '../shared/protocol';
  *    mp-quick, mp-create, mp-join, mp-copy, mp-laps, mp-ready, mp-start,
  *    mp-rematch, mp-leave, mp-vehicle, mp-paint, leave-cancel,
  *    leave-confirm
+ *  - `[data-view="results"]`: W22 multiplayer results overlay, driven by
+ *    `showMultiplayerResults` / `hideMultiplayerResults`; reuses
+ *    `mp-rematch` (host, scoped to the results view) and `mp-leave`, with
+ *    `[data-results="summary|list|empty|note|rematch|rematch-sub"]` hooks.
  *  - `[data-setting]`: quality (native <select> mirror), volume,
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, cameraMode
  *    (`button[data-camera="chase|far|hood|driver"]`), driverShake, muted
@@ -43,7 +47,8 @@ type MenuView =
   | 'settings'
   | 'garage'
   | 'multiplayer'
-  | 'gameover';
+  | 'gameover'
+  | 'results';
 type RootView = 'title' | 'pause';
 
 const VIEWS: MenuView[] = [
@@ -54,7 +59,27 @@ const VIEWS: MenuView[] = [
   'garage',
   'multiplayer',
   'gameover',
+  'results',
 ];
+
+/** Display-only row normalized from a server `RacerResult`. */
+interface StoredResultRow {
+  id: string;
+  name: string;
+  vehicleId: VehicleId;
+  position: number;
+  timeMs: number;
+  bestLapMs: number;
+  status: 'finished' | 'abandoned';
+}
+
+/** Optional identity overrides for the multiplayer results view. */
+export interface MultiplayerResultsOptions {
+  /** Local player id (string or numeric); defaults to the lobby view's localId. */
+  localId?: string | number | null;
+  /** Host flag (enables the REMATCH button); defaults to the lobby host check. */
+  host?: boolean;
+}
 
 const RUN_MODE_LABELS: Readonly<Record<PlayMode, string>> = {
   free: 'FREE ROAM',
@@ -99,6 +124,17 @@ function formatRunTime(seconds: number): string {
   const mm = String(m).padStart(2, '0');
   const ss = String(s).padStart(2, '0');
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/** Race result time from milliseconds: m:ss.mmm (minutes may exceed 59). */
+function formatResultMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '\u2014';
+  const totalMs = Math.round(ms);
+  const millis = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60);
+  return `${m}:${String(s).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
 }
 
 /** Mirrors the defaults in `src/save/save.ts`. */
@@ -782,6 +818,54 @@ const MENU_HTML = `
         </div>
       </div>
     </section>
+
+    <section class="hd-view hd-results" data-view="results" aria-label="Race results">
+      <div class="hd-scrim hd-results-scrim" aria-hidden="true"></div>
+      <div class="hd-results-wrap">
+        <div class="hd-results-card" role="document">
+          <header class="hd-results-head">
+            <div class="hd-results-title">
+              <div class="hd-kicker"><span class="hd-kicker-line"></span>HORIZON RING &middot; MULTIPLAYER</div>
+              <h2>RACE RESULTS</h2>
+            </div>
+            <div class="hd-results-summary" data-results="summary">FINAL CLASSIFICATION</div>
+          </header>
+          <div class="hd-results-scroll">
+            <div class="hd-results-table">
+              <div class="hd-results-headrow" aria-hidden="true">
+                <span>POS</span>
+                <span>DRIVER</span>
+                <span>TIME</span>
+                <span>BEST LAP</span>
+                <span>STATUS</span>
+              </div>
+              <ol class="hd-results-list" data-results="list" aria-label="Final standings"></ol>
+              <p class="hd-results-empty" data-results="empty">WAITING FOR FINAL RESULTS</p>
+            </div>
+          </div>
+          <div class="hd-results-note" data-results="note" role="status" aria-live="polite"></div>
+          <div class="hd-results-actions">
+            <button type="button" class="hd-btn hd-btn-primary hd-results-btn" data-action="mp-rematch" data-results="rematch">
+              <span class="hd-btn-body">
+                <span class="hd-btn-label">REMATCH</span>
+                <span class="hd-btn-sub" data-results="rematch-sub">HOST &middot; BACK TO LOBBY</span>
+              </span>
+              <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+            </button>
+            <button type="button" class="hd-btn hd-btn-ghost hd-results-btn" data-action="mp-leave">
+              <span class="hd-btn-body">
+                <span class="hd-btn-label">LEAVE ROOM</span>
+                <span class="hd-btn-sub">DISCONNECT &middot; BACK TO TITLE</span>
+              </span>
+              <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+            </button>
+          </div>
+          <footer class="hd-results-foot">
+            <span class="hd-mp-foot-code">V0.8 &middot; HORIZON RING CIRCUIT</span>
+          </footer>
+        </div>
+      </div>
+    </section>
   </div>
 `;
 
@@ -892,6 +976,22 @@ export class Menus {
   private readonly mpCopyBtn: HTMLButtonElement;
   private readonly mpLeaveBtn: HTMLButtonElement;
 
+  // Multiplayer results view (v0.8 W22)
+  private readonly resultsListEl: HTMLElement;
+  private readonly resultsEmptyEl: HTMLElement;
+  private readonly resultsNoteEl: HTMLElement;
+  private readonly resultsSummaryEl: HTMLElement;
+  private readonly resultsRematchBtn: HTMLButtonElement;
+  private readonly resultsRematchSubEl: HTMLElement;
+  private resultsRows: StoredResultRow[] = [];
+  private resultsLocalId: string | null = null;
+  private resultsHost = false;
+  private resultsRematchPending = false;
+  private resultsPendingTimer = 0;
+  private resultsNotice = '';
+  /** Set when the leave confirm was opened from results so cancel returns there. */
+  private leaveReturnResults = false;
+
   private garageVehicle: VehicleId = 'gt';
   private garagePaint = specOf('gt').defaultPaint;
 
@@ -932,6 +1032,7 @@ export class Menus {
       garage: this.must<HTMLElement>('[data-view="garage"]'),
       multiplayer: this.must<HTMLElement>('[data-view="multiplayer"]'),
       gameover: this.must<HTMLElement>('[data-view="gameover"]'),
+      results: this.must<HTMLElement>('[data-view="results"]'),
     };
     // The active view itself receives focus when a menu opens: it is the
     // dialog surface, so Enter/Space on the title screen cannot accidentally
@@ -1016,7 +1117,10 @@ export class Menus {
     this.mpReadySubEl = this.must<HTMLElement>('[data-mp="ready-sub"]');
     this.mpStartBtn = this.must<HTMLButtonElement>('[data-action="mp-start"]');
     this.mpStartSubEl = this.must<HTMLElement>('[data-mp="start-sub"]');
-    this.mpRematchBtn = this.must<HTMLButtonElement>('[data-action="mp-rematch"]');
+    this.mpRematchBtn = this.must<HTMLButtonElement>(
+      '[data-action="mp-rematch"]',
+      this.views.multiplayer,
+    );
     this.mpLapButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-action="mp-laps"]'),
     );
@@ -1026,7 +1130,23 @@ export class Menus {
       ),
     );
     this.mpCopyBtn = this.must<HTMLButtonElement>('[data-action="mp-copy"]');
-    this.mpLeaveBtn = this.must<HTMLButtonElement>('[data-action="mp-leave"]');
+    this.mpLeaveBtn = this.must<HTMLButtonElement>(
+      '[data-action="mp-leave"]',
+      this.views.multiplayer,
+    );
+
+    this.resultsListEl = this.must<HTMLElement>('[data-results="list"]', this.views.results);
+    this.resultsEmptyEl = this.must<HTMLElement>('[data-results="empty"]', this.views.results);
+    this.resultsNoteEl = this.must<HTMLElement>('[data-results="note"]', this.views.results);
+    this.resultsSummaryEl = this.must<HTMLElement>('[data-results="summary"]', this.views.results);
+    this.resultsRematchBtn = this.must<HTMLButtonElement>(
+      '[data-action="mp-rematch"]',
+      this.views.results,
+    );
+    this.resultsRematchSubEl = this.must<HTMLElement>(
+      '[data-results="rematch-sub"]',
+      this.views.results,
+    );
 
     this.buildGarage();
     this.buildMultiplayer();
@@ -1036,8 +1156,11 @@ export class Menus {
     this.setClosed();
   }
 
-  private must<T extends Element = HTMLElement>(selector: string): T {
-    const el = this.overlay.querySelector<T>(selector);
+  private must<T extends Element = HTMLElement>(
+    selector: string,
+    root: ParentNode = this.overlay,
+  ): T {
+    const el = root.querySelector<T>(selector);
     if (!el) throw new Error(`Menus: missing ${selector}`);
     return el;
   }
@@ -1109,6 +1232,10 @@ export class Menus {
           }
           break;
         case 'mp-rematch':
+          if (this.current === 'results' && this.views.results.contains(button)) {
+            this.requestResultsRematch();
+            break;
+          }
           this.cb.onRaceRematch?.();
           break;
         case 'mp-leave':
@@ -1370,6 +1497,7 @@ export class Menus {
   showTitle(hasSave: boolean): void {
     this.syncSettings();
     this.renderAll();
+    this.clearResultsTransient();
     this.continueBtn.hidden = !hasSave;
     this.continueBtn.disabled = !hasSave;
     this.continueBtn.classList.toggle('hd-btn-primary', hasSave);
@@ -1444,10 +1572,19 @@ export class Menus {
   showLeaveConfirm(): void {
     this.syncSettings();
     this.renderAll();
+    this.leaveReturnResults =
+      this.open && this.current === 'results' && this.resultsRows.length > 0;
     this.showView('leave');
   }
 
   hide(): void {
+    if (this.leaveReturnResults && this.open && this.current === 'leave') {
+      // Cancelled the leave confirm that was opened over the results view.
+      this.leaveReturnResults = false;
+      this.showView('results');
+      return;
+    }
+    this.leaveReturnResults = false;
     if (this.current === 'garage' && this.open) {
       this.cb.onGarageViewChange?.(false, this.previousView);
     }
@@ -1828,6 +1965,11 @@ export class Menus {
     this.mpLobbyView = null;
     this.mpLocalReady = false;
     this.mpConnState = 'offline';
+    this.clearResultsTransient();
+    if (this.open && this.current === 'results') {
+      this.resultsNotice = this.mpErrorText;
+      this.renderResultsMeta();
+    }
     if (focusView && (!this.open || this.current !== 'multiplayer')) {
       if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
       this.renderMultiplayer();
@@ -1840,6 +1982,14 @@ export class Menus {
   /** Transient in-lobby notice (e.g. only the host can start); keeps session. */
   setMultiplayerNotice(message: string): void {
     this.mpErrorText = message || '';
+    if (this.open && this.current === 'results') {
+      this.resultsNotice = message || '';
+      if (this.resultsRematchPending) {
+        this.clearResultsPending();
+        this.resultsRematchPending = false;
+      }
+      this.renderResultsMeta();
+    }
     if (this.current === 'multiplayer' || this.open) this.renderMultiplayer();
   }
 
@@ -1878,8 +2028,18 @@ export class Menus {
       this.mpConnected = false;
       this.mpLobbyView = null;
       this.mpLocalReady = false;
+      if (this.resultsRematchPending) {
+        this.clearResultsPending();
+        this.resultsRematchPending = false;
+        if (this.open && this.current === 'results') this.renderResultsMeta();
+      }
       this.renderMultiplayer();
       return;
+    }
+    // A fresh lobby / countdown / race supersedes any finished-race results.
+    if (view.phase !== 'finished') {
+      this.clearResultsTransient();
+      if (this.open && this.current === 'results') this.hide();
     }
     const first = !this.mpConnected || this.mpLobbyView === null;
     this.mpConnected = true;
@@ -1899,6 +2059,196 @@ export class Menus {
     if (!this.isMpHost() && view.laps !== this.mpLaps) this.mpLaps = view.laps;
     if (this.mpErrorText) this.mpErrorText = '';
     this.renderMultiplayer();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Multiplayer results (v0.8 W22)                                      */
+  /* ------------------------------------------------------------------ */
+
+  /** True while the race results view is on screen (non-driving overlay). */
+  isResultsOpen(): boolean {
+    return this.open && this.current === 'results';
+  }
+
+  /**
+   * Show the final multiplayer classification. `results` rows come from the
+   * server (`RacerResult[]`); every name is rendered with textContent only.
+   * Hosts get REMATCH (`onRaceRematch` → `returnLobby`); guests see a waiting
+   * state; LEAVE always calls `onRaceLeave`.
+   */
+  showMultiplayerResults(
+    results: readonly RacerResult[],
+    opts: MultiplayerResultsOptions = {},
+  ): void {
+    const view = this.mpLobbyView;
+    const localRaw = opts.localId !== undefined ? opts.localId : view?.localId;
+    this.resultsLocalId =
+      localRaw !== null && localRaw !== undefined && String(localRaw) !== ''
+        ? String(localRaw)
+        : null;
+    this.resultsHost = opts.host !== undefined ? opts.host === true : this.isMpHost();
+    this.clearResultsTransient();
+    const rows: StoredResultRow[] = [];
+    const list: readonly unknown[] = Array.isArray(results) ? results : [];
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i] as Partial<RacerResult> | null | undefined;
+      if (!raw || typeof raw !== 'object') continue;
+      const idNum = typeof raw.id === 'number' && Number.isFinite(raw.id) ? raw.id : NaN;
+      const posRaw =
+        typeof raw.position === 'number' && Number.isFinite(raw.position)
+          ? raw.position
+          : i + 1;
+      const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 24) : '';
+      const timeMs =
+        typeof raw.timeMs === 'number' && Number.isFinite(raw.timeMs) && raw.timeMs > 0
+          ? raw.timeMs
+          : 0;
+      const bestLapMs =
+        typeof raw.bestLapMs === 'number' &&
+        Number.isFinite(raw.bestLapMs) &&
+        raw.bestLapMs > 0
+          ? raw.bestLapMs
+          : 0;
+      rows.push({
+        id: Number.isFinite(idNum) ? String(Math.trunc(idNum)) : '',
+        name: rawName || 'RACER',
+        vehicleId: clampVehicleId(raw.vehicle, 'gt'),
+        position: Math.max(1, Math.round(posRaw)),
+        timeMs,
+        bestLapMs,
+        status: raw.status === 'finished' ? 'finished' : 'abandoned',
+      });
+    }
+    rows.sort((a, b) => a.position - b.position);
+    this.resultsRows = rows;
+    this.renderResults();
+    this.showView('results');
+  }
+
+  /** Clear and dismiss the results view (also called when a lobby/race starts). */
+  hideMultiplayerResults(): void {
+    this.clearResultsTransient();
+    this.resultsRows = [];
+    this.resultsLocalId = null;
+    this.resultsHost = false;
+    if (this.open && this.current === 'results') {
+      // Keep the last rendered card painted during the overlay fade-out.
+      this.hide();
+      return;
+    }
+    this.renderResults();
+  }
+
+  private renderResults(): void {
+    const list = this.resultsListEl;
+    list.textContent = '';
+    const rows = this.resultsRows;
+    const n = rows.length;
+    for (let i = 0; i < n; i++) {
+      const r = rows[i];
+      const local = this.resultsLocalId !== null && r.id === this.resultsLocalId;
+      const finished = r.status === 'finished';
+
+      const li = document.createElement('li');
+      li.className = 'hd-results-row';
+      li.dataset.position = String(r.position);
+      li.dataset.status = r.status;
+      if (local) {
+        li.classList.add('hd-local');
+        li.dataset.local = 'true';
+      }
+
+      const pos = document.createElement('span');
+      pos.className = 'hd-results-pos';
+      pos.textContent = String(r.position);
+
+      const driver = document.createElement('span');
+      driver.className = 'hd-results-driver';
+      const driverTop = document.createElement('span');
+      driverTop.className = 'hd-results-driver-top';
+      const name = document.createElement('span');
+      name.className = 'hd-results-name';
+      name.textContent = r.name;
+      driverTop.appendChild(name);
+      if (local) {
+        const you = document.createElement('span');
+        you.className = 'hd-results-you';
+        you.textContent = 'YOU';
+        driverTop.appendChild(you);
+      }
+      const vehicle = document.createElement('span');
+      vehicle.className = 'hd-results-vehicle';
+      vehicle.textContent = specOf(r.vehicleId).name.toUpperCase();
+      driver.append(driverTop, vehicle);
+
+      const time = document.createElement('span');
+      time.className = 'hd-results-time';
+      time.textContent = finished && r.timeMs > 0 ? formatResultMs(r.timeMs) : '\u2014';
+
+      const best = document.createElement('span');
+      best.className = 'hd-results-best';
+      best.textContent = r.bestLapMs > 0 ? formatResultMs(r.bestLapMs) : '\u2014';
+
+      const status = document.createElement('span');
+      status.className = `hd-results-badge ${finished ? 'hd-fin' : 'hd-dnf'}`;
+      status.textContent = finished ? 'FINISHED' : 'DNF';
+      if (!finished) status.title = 'DID NOT FINISH';
+
+      li.append(pos, driver, time, best, status);
+      list.appendChild(li);
+    }
+    this.resultsEmptyEl.hidden = n > 0;
+    this.resultsSummaryEl.textContent =
+      n > 0 ? `${n} DRIVER${n === 1 ? '' : 'S'} \u00b7 FINAL` : 'FINAL CLASSIFICATION';
+    this.renderResultsMeta();
+  }
+
+  private renderResultsMeta(): void {
+    const host = this.resultsHost;
+    const pending = host && this.resultsRematchPending;
+    let note = '';
+    if (pending) note = 'RETURNING TO LOBBY\u2026';
+    else if (this.resultsNotice) note = this.resultsNotice;
+    else if (!host) note = 'WAITING FOR HOST \u00b7 REMATCH OPENS IN LOBBY';
+    else if (this.resultsRows.length > 0) note = 'YOU HOST \u00b7 RETURN TO LOBBY FOR A REMATCH';
+    else note = 'WAITING FOR FINAL RESULTS';
+    if (this.resultsNoteEl.textContent !== note) this.resultsNoteEl.textContent = note;
+    this.resultsRematchBtn.hidden = !host;
+    this.resultsRematchBtn.disabled = !host || pending;
+    this.resultsRematchBtn.classList.toggle('hd-busy', pending);
+    this.resultsRematchBtn.setAttribute('aria-busy', pending ? 'true' : 'false');
+    const sub = pending ? 'RETURNING TO LOBBY\u2026' : 'HOST \u00B7 BACK TO LOBBY';
+    if (this.resultsRematchSubEl.textContent !== sub) this.resultsRematchSubEl.textContent = sub;
+  }
+
+  private requestResultsRematch(): void {
+    if (!this.resultsHost || this.resultsRematchPending) return;
+    this.resultsRematchPending = true;
+    this.resultsNotice = '';
+    this.clearResultsPending();
+    // If the server never answers (or the request is rejected), let the host retry.
+    this.resultsPendingTimer = window.setTimeout(() => {
+      this.resultsPendingTimer = 0;
+      if (!this.resultsRematchPending) return;
+      this.resultsRematchPending = false;
+      this.renderResultsMeta();
+    }, 4000);
+    this.renderResultsMeta();
+    this.cb.onRaceRematch?.();
+  }
+
+  private clearResultsPending(): void {
+    if (this.resultsPendingTimer) {
+      window.clearTimeout(this.resultsPendingTimer);
+      this.resultsPendingTimer = 0;
+    }
+  }
+
+  private clearResultsTransient(): void {
+    this.clearResultsPending();
+    this.resultsRematchPending = false;
+    this.resultsNotice = '';
+    this.leaveReturnResults = false;
   }
 
   private renderMpSetupState(): void {
@@ -2087,6 +2437,7 @@ export class Menus {
       clearTimeout(this.closeTimer);
       this.closeTimer = 0;
     }
+    if (view !== 'leave' && view !== 'results') this.leaveReturnResults = false;
     this.current = view;
     for (const key of VIEWS) {
       const element = this.views[key];
@@ -2108,6 +2459,7 @@ export class Menus {
       garage: 'Garage',
       multiplayer: 'Multiplayer race',
       gameover: 'Game over',
+      results: 'Race results',
     };
     this.overlay.setAttribute('aria-label', labels[view]);
     this.open = true;

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runBrowserQa } from './qa-race-browser.mjs';
+import { runW22RawQa } from './qa-race-w22-raw.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argUrl = process.argv[2];
@@ -671,6 +672,12 @@ async function run() {
     `metrics: snapshot8=${snapshotBytes} bytes, welcome=${Buffer.byteLength(JSON.stringify(aWelcome))} bytes, ` +
       `tickRate=${tickRate.toFixed(1)}/s, snapshotRate=${snapshotRate.toFixed(1)}/s, avgTickGap=${avgGap.toFixed(2)}`,
   );
+
+  // ------------------------------------------------------------- W22 raw checks
+  // W22: contact-damage arbitration, wreck/respawn/invulnerability, state
+  // validation, wrong-way events, reconnect resync, return-to-lobby. Runs in
+  // its own rooms before the shared raw clients are released below.
+  await runW22RawQa({ wsBase, root, createClient: client, check, fmt, sleep });
 
   // ------------------------------------------------------------- browser clients
   // Free every raw seat and clear quick rooms so browser clients start from a

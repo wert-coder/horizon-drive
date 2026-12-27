@@ -41,7 +41,13 @@ import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import type { EndlessNpcStageResult } from './game/endless';
 import { CircuitWorld, type CircuitState } from './game/circuit';
 import { RaceSession, type RaceState } from './game/race-session';
-import { RaceClient, type MultiplayerPhase, type RaceLocalSample } from './net/race-client';
+import {
+  RaceClient,
+  type MultiplayerPhase,
+  type RaceClientEvent,
+  type RaceLocalSample,
+} from './net/race-client';
+import { RACE_RULES } from './shared/race-rules';
 import type { RoomConnectionStatus } from './net/room-client';
 import { ShowroomPreview, type ShowroomState } from './vehicle/showroom';
 import { SpeedWind } from './fx/speed-wind';
@@ -247,6 +253,16 @@ car.onImpact = (event) => {
   });
   if (impactLog.length > IMPACT_LOG_LIMIT) impactLog.shift();
   const pos = car.telemetry.position;
+  if (mpInWorld) {
+    // W22 multiplayer: authoritative HP/damage arrives as server `damage`
+    // events (-> hud.flashMultiplayerDamage), so local impacts only report
+    // wall contacts and keep the physical crash audio/shake.
+    if (event.kind === 'wall') {
+      mp.reportWallHit(event.closingSpeed, event.nx, event.nz, event.x, event.z);
+    }
+    audio.crash(event.intensity, String(event.kind), event.hpLoss);
+    return;
+  }
   const forward = car.telemetry.forward;
   const rightX = forward.z;
   const rightZ = -forward.x;
@@ -317,7 +333,71 @@ const mp = new RaceClient(scene, {
     }
   },
   onSnap: (x, _y, z, yaw) => snapMultiplayerLocal(x, z, yaw),
+  onEvent: (ev) => onMultiplayerEvent(ev),
+  onRespawn: (info) => {
+    if (!info.isLocal) return;
+    // W22: onSnap already zeroed velocity + snapped the camera; apply the
+    // authoritative HP / invuln grace and restore boost after a real wreck.
+    car.applyServerHp(info.hp);
+    car.setServerInvuln(info.invulnSeconds);
+    if (info.restoreBoost) car.setBoost(RACE_RULES.respawnBoostFraction);
+    hud.clearMultiplayerToast();
+  },
+  onResults: (standings) => {
+    menus.showMultiplayerResults(standings, { localId: mp.currentPlayerId });
+  },
 });
+
+/** W22: local/remote server race events -> HUD toasts, damage flash, car HP. */
+function onMultiplayerEvent(ev: RaceClientEvent): void {
+  const localId = mp.currentPlayerId;
+  const isLocal = 'id' in ev && localId !== null && ev.id === localId;
+  switch (ev.type) {
+    case 'damage':
+      if (isLocal) {
+        car.applyServerHp(ev.hp);
+        hud.flashMultiplayerDamage(ev.amount);
+      }
+      break;
+    case 'wreck':
+      if (isLocal) {
+        car.applyServerHp(0, ev.cause);
+        hud.notifyMultiplayerEvent({ type: 'wreck', isLocal: true });
+      }
+      break;
+    case 'lap':
+      if (isLocal) {
+        hud.notifyMultiplayerEvent({
+          type: 'lap',
+          isLocal: true,
+          lap: ev.lap,
+          totalLaps: menus.getMpLaps(),
+        });
+      }
+      break;
+    case 'finish':
+      if (isLocal) {
+        hud.notifyMultiplayerEvent({ type: 'finish', isLocal: true, position: ev.position });
+      }
+      break;
+    case 'wrongWay':
+      if (isLocal && ev.wrongWay) {
+        hud.notifyMultiplayerEvent({ type: 'wrongWay', isLocal: true });
+      }
+      break;
+    case 'playerJoined':
+      hud.notifyMultiplayerEvent({ type: 'playerJoined', name: ev.name });
+      break;
+    case 'playerLeft':
+      hud.notifyMultiplayerEvent({ type: 'playerLeft', name: ev.name });
+      break;
+    case 'hit':
+      // Informational: HP/flash feedback comes from the following `damage` events.
+      break;
+    default:
+      break; // respawn / raceEnd handled via HUD data + onRespawn/onResults
+  }
+}
 
 /** Reused per-frame sample handed to the race client (allocation-free). */
 const mpSample: RaceLocalSample = {
@@ -559,12 +639,15 @@ function connectMultiplayer(request: RaceConnectRequest): void {
   if (mpInWorld) {
     mpInWorld = false;
     mp.setWorldActive(false);
+    car.setServerDamageAuthority(false);
+    menus.hideMultiplayerResults();
   }
   sprint.stop();
   exitEndless();
   if (circuit.active) exitCircuit();
   // Leaving a previous pending connection is handled inside connect().
   const ok = mp.connect(request);
+  menus.hideMultiplayerResults();
   if (!ok) {
     menus.setMultiplayerConnection('idle');
     menus.setMultiplayerError('INVALID ROOM CODE \u00b7 CHECK THE 5 CHARACTERS');
@@ -612,10 +695,12 @@ function onMultiplayerPhase(phase: MultiplayerPhase): void {
   }
   if (phase === 'lobby') {
     if (mpInWorld) exitMultiplayerWorld();
+    menus.hideMultiplayerResults();
     menus.openMultiplayerView();
     return;
   }
   // idle: session ended (deliberate leave is handled by leaveMultiplayer).
+  menus.hideMultiplayerResults();
   if (mpInWorld) exitMultiplayerWorld();
 }
 
@@ -643,6 +728,7 @@ function enterMultiplayerWorld(): void {
   const paint = spec.paints.includes(mp.selfPaintColor) ? mp.selfPaintColor : spec.defaultPaint;
   car.setVehicle(vehicleId, paint);
   syncVehicleRefs();
+  car.setServerDamageAuthority(true);
   const pose = mp.getLocalGridPose();
   car.restoreForNewRun(new THREE.Vector3(pose.x, 0, pose.z), pose.yaw);
   mpInWorld = true;
@@ -665,6 +751,8 @@ function exitMultiplayerWorld(): void {
   mpLeavePrompt = false;
   mpInWorld = false;
   mp.setWorldActive(false);
+  car.setServerDamageAuthority(false);
+  menus.hideMultiplayerResults();
   if (circuit.active) exitCircuit();
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
@@ -683,6 +771,8 @@ function leaveMultiplayer(): void {
   mpLeavePrompt = false;
   mpInWorld = false;
   mp.setWorldActive(false);
+  car.setServerDamageAuthority(false);
+  menus.hideMultiplayerResults();
   mp.leave();
   quitToTitle(false);
 }
@@ -693,6 +783,8 @@ function stopMultiplayerForSinglePlayer(): void {
   mpLeavePrompt = false;
   mpInWorld = false;
   mp.setWorldActive(false);
+  car.setServerDamageAuthority(false);
+  menus.hideMultiplayerResults();
   mp.leave();
 }
 
@@ -949,6 +1041,8 @@ function quitToTitle(saveProgress = true): void {
     mpLeavePrompt = false;
     mpInWorld = false;
     mp.setWorldActive(false);
+    car.setServerDamageAuthority(false);
+    menus.hideMultiplayerResults();
     mp.leave();
   }
   if (saveProgress && (mode === 'playing' || mode === 'paused')) saveGame(true);
@@ -1147,6 +1241,12 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
     circuit.active &&
     (mpInWorld ? mp.controlsLocked() : race.controlsLocked());
   const applied = locked ? neutralControls : controls;
+  if (mpInWorld) {
+    // W22: authoritative server HP + respawn invulnerability drive the local
+    // durability runtime/dashboard (allocation-free; no-op when unchanged).
+    car.applyServerHp(mp.getLocalHp());
+    car.setServerInvuln(mp.getLocalInvulnSeconds());
+  }
   car.update(dt, applied);
   chase.update(dt);
   if (mpActive) {
@@ -1171,8 +1271,10 @@ engine.onFrame((dt) => {
     cockpitView,
   );
 
-  touch.setActive(mode === 'playing' && !mpLeavePrompt);
-  audio.setHorn(mode === 'playing' && !mpLeavePrompt && input.controls.horn);
+  // W22: while results are open (or active) the world stays non-driving.
+  const resultsOpen = mpInWorld && (mp.isResultsActive || menus.isResultsOpen());
+  touch.setActive(mode === 'playing' && !mpLeavePrompt && !resultsOpen);
+  audio.setHorn(mode === 'playing' && !mpLeavePrompt && !resultsOpen && input.controls.horn);
 
   if (mode === 'playing' || mode === 'gameover') {
     /* World and fleet move first, then the player resolves against the
@@ -1184,7 +1286,7 @@ engine.onFrame((dt) => {
     const playing = mode === 'playing';
     // Leave-race confirmation keeps the race clock/world running but hands
     // the car neutral controls (Esc is a menu action, never a pause).
-    const controls = playing && !mpLeavePrompt ? input.controls : neutralControls;
+    const controls = playing && !mpLeavePrompt && !resultsOpen ? input.controls : neutralControls;
     stepWorldAndCar(dt, controls, playing);
     // Circuit time of day is fixed for the race; sky still follows the car.
     sky.update(circuit.active ? 0 : dt, car.telemetry.position);
@@ -1792,6 +1894,8 @@ window.__HD__ = {
       playerName: mp.selfDisplayName,
       vehicleId: mp.selfVehicleId,
       paint: mp.selfPaintColor,
+      resultsOpen: menus.isResultsOpen(),
+      resultsActive: mp.isResultsActive,
     },
     garagePreview: showroom.getState(),
     wind: wind.getState(),
