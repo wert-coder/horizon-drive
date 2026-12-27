@@ -36,8 +36,8 @@ src/
     props.ts            trees/rocks/buildings/poles/rails + geometry-matched colliders, visible boundary ring
     sky.ts              sky/cloud shader, sun/moon, stars, fog, day cycle
   vehicle/
-    car.ts              player vehicle physics + solid swept solver + visuals + effects
-    car-model.ts        keyed GLB loader, material tuning, paint/lights, cockpit nodes
+    car.ts              player vehicle physics (two-axle slip-angle tyres, load transfer, friction ellipses, ESC) + solid swept solver + 120 Hz visual heave + effects
+    car-model.ts        keyed GLB loader, role-based PBR material tuning (fixed feature flags), paint/lights, cockpit nodes
     traffic.ts          AI traffic on static splines: shared lane state, clearance, recovery, open-route lifecycle
     lane-ai.ts          shared lane-AI glue for static + endless: pooled blockers, cruise offsets
   camera/chase.ts       chase/far/hood/driver rig, per-spec framing, solid-prop boom clearance
@@ -59,7 +59,7 @@ worker/                Cloudflare Worker + Durable Object classes (W20+, bundled
 scripts/qa-race.mjs     W20/W21/W22 raw WebSocket QA + browser-client QA (qa-race-browser.mjs) + raw W22 WS QA (qa-race-w22-raw.mjs)
 scripts/qa-race-browser.mjs W21 Chromium 3–4 client lobby/countdown/sync/HUD/leave flow + mobile layout checks + W22 damage/wreck/respawn flow
 scripts/qa-race-w22-raw.mjs W22 raw WS arbitration, respawn, results, reconnect and rematch checks
-tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py: 4-car fleet → public/models/*.glb
+tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py + fleet_kit.py + fleet_interior.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
 
@@ -783,6 +783,63 @@ in `src/core/types.ts` are additive and optional.
   41→41); live circuit drive 51.5 fps / p95 33.3 ms at 58.3 km/h, 93 calls,
   151,617 tris, 45 programs, 32 textures. Full serial QA matrix green with 0
   console issues (`qa:circuit` 34/34, `qa:garage` 20/20, rest unchanged).
+
+## Fleet realism pass (feat/fleet-realism)
+
+Merged to `main` from `feat/fleet-realism` (based on `e81652c`); combined
+handoff `docs/handoffs/fleet-realism.md` + four lane handoffs. No new runtime
+dependencies, network assets or QA threshold changes; public APIs
+(`CarModelInfo`, `CameraState`, `WindState`, `__HD__`, snapshots) unchanged.
+
+- **Vehicle assets** (`tools/blender/fleet_kit.py`, `fleet_interior.py` new;
+  `fleet_lib.py`/`fleet_cars.py`/`build_fleet.py`/`car_lib.py`): four cars
+  rebuilt as lofted subsurf bodies with boolean arches, per-car wheels,
+  framed canopy, distinct detail sets and a full driver-eye cockpit
+  (`Interior` → `Interior_Cabin`, `Steer_Wheel` → `SteerWheel_Mesh`,
+  `DriverEye`); package 6.27 MB → 4.67 MB (`gt`/`car` 1,005,548 B, `hatch`
+  797,528 B, `muscle` 860,452 B, `trail` 997,004 B); GLB axes/origin and
+  wheel/spec dimensions unchanged.
+- **Camera** (`src/camera/chase.ts`): chase/far look-ahead is
+  speed-independent (`CHASE_LOOK 6.8`, `FAR_LOOK 9.5`), boom/height growth
+  and FOV kicks still carry speed; hood mount back offset `0.10`, ride trim
+  `0.25` on extra lift, steering look flipped to look into the corner;
+  driver fallback anchor accounts for sprung ride sag (`9.81/75`). Normal
+  `getDriverEyeWorld()` path numerically unchanged.
+- **Materials + IBL** (`src/vehicle/car-model.ts`, `src/core/engine.ts`):
+  one-time per-template role tuning for the 24–25 GLB materials — Physical
+  clearcoat paint with per-colour response (dark/pearl/silver/vivid), tinted
+  0.66-opacity clearcoat glass with `forceSinglePass`, leather seat via
+  clearcoat, brushed metals, emissive lamps, interior screen/glow accents.
+  All program-affecting flags (`clearcoat`, `sheen`, `transparent`,
+  `toneMapped`, `side`, `forceSinglePass`) are fixed at tuning; runtime
+  setters only write uniforms/clone mutable materials. Studio PMREM adds
+  an overhead softbox and flank strip; temporary studio geometry is
+  disposed after `fromScene()`.
+- **Program budget invariant:** three's program cache keys on
+  `clearcoat > 0`, `sheen > 0`, `doubleSided`, `transparent` two-pass
+  (BackSide+FrontSide unless `forceSinglePass`), and `toneMapped`.
+  Tuning that added paint sheen, two-pass glass and un-tonemapped interior
+  materials pushed live Time Trial to 52 programs (> 48 budget). Current
+  invariant: paint `sheen` stays 0, glass is single-pass double-sided,
+  interior accents stay tone-mapped → **47 programs** in `qa:circuit`
+  (43 showroom, 46 fresh live TT). New material roles must not introduce a
+  flag combination absent from the shared car set without re-checking
+  `qa:circuit`.
+- **Physics** (`src/vehicle/car.ts`, `src/shared/vehicle-specs.ts`): same
+  120 Hz fixed step and deterministic collision; per-axle slip angle →
+  saturating tyre curve → relaxed lateral force bounded by an axle friction
+  ellipse (longitudinal use from drive/brake split), longitudinal load
+  transfer, 68/32 brake bias with ABS cap, one-friction-ellipse-per-axle,
+  progressive handbrake rear-lock blend with yaw assist, speed/rear-slip
+  ESC relieved under handbrake, 120 Hz visual squat/dive/roll/downforce
+  heave; specs retuned (handbrake ramps, small accel/yaw changes).
+  Diagnostics fields additive.
+- **Measured budgets:** showroom 60 fps / p95 16.7 ms, 75 calls, 101,768
+  tris, 43 programs, 30 textures, 123 geometries (swap/open/close stable);
+  live Horizon Ring TT 60 fps / p95 16.8 ms at 58.7 km/h, 99 calls, 141,345
+  tris, 47 programs, 32 textures. `qa:handling` 100–0 km/h 1.81 s,
+  handbrake drift maxSlip 0.45. Full 17-suite serial matrix green, 0 console
+  issues.
 
 ## Conventions
 

@@ -274,10 +274,10 @@ Full plan: `docs/plans/multiplayer-v2.md`; release train + checklist:
 `8c94f03`; `main` + production synced, live QA green). Cloudflare Durable
 Object eligibility is confirmed (SQLite-backed migration probe deployed and
 removed). W20 is merged to `main` (`a5147d9`; no production deploy —
-backend/flagged only). Follow-up cockpit windscreen view fix is done on
-`fix/driver-view` (`88a7b50`, awaiting approval to land/deploy). W21 is
-merged to `main` (`248c34e`). W22 is done on `feat/v0.8-w22` (branched from
-`bdf3034`, awaiting approval; production stays v0.7.0). Next: W23.
+backend/flagged only). Follow-up cockpit windscreen view fix is in `main`
+(`88a7b50`). W21 (`248c34e`), W22 (`03f7787`), the Speed FX rework
+(`3692870`) and the fleet realism pass are merged to `main` (not deployed;
+production stays v0.7.0). Next: W23.
 
 Release train (2026-12-26):
 - **v0.6.0** = W12–W18 (single-player foundation) + W18b–W18d polish +
@@ -553,3 +553,34 @@ Release train (2026-12-26):
       change (title + pause, no active-run mutation), showroom framing,
       shared materials/env, model pre-warm/cache, renderer frame-time budgets,
       `qa:garage` 20 checks (0 console issues)
+
+## Fleet realism pass (`feat/fleet-realism`)
+
+Reference: `docs/handoffs/fleet-realism.md` (combined) + four lane handoffs
+(`fleet-realism-{blender,camera,materials,physics}.md`). Branch from `main`
+at `e81652c`, merged to `main`; not deployed — production stays v0.7.0.
+
+- [x] FR-01 Blender fleet + cockpit rebuild (`tools/blender/fleet_kit.py`,
+      `fleet_interior.py` new; `fleet_lib.py`/`fleet_cars.py`/`build_fleet.py`/
+      `car_lib.py`; 5 GLBs rebuilt, package 6.27 MB → 4.67 MB; GLB contract,
+      node names, wheel/spec dimensions unchanged)
+- [x] FR-02 Camera framing/behaviour in `src/camera/chase.ts`: fixed
+      speed-independent chase/far look-ahead, hood mount 8 cm back + ride
+      trim 25% + steering look into corner, driver fallback anchor
+- [x] FR-03 Materials + studio IBL (`src/vehicle/car-model.ts`,
+      `src/core/engine.ts`): role-based PBR tuning, paint colour response,
+      fixed feature flags, studio softbox + flank strip, studio geometry
+      disposal; integration fix trims program count 52 → 47 live TT
+      (paint sheen 0, glass `forceSinglePass`, tone-mapped interior)
+- [x] FR-04 Driving physics (`src/vehicle/car.ts`, `vehicle-specs.ts`):
+      two-axle slip-angle tyre curve, load transfer, friction ellipses,
+      68/32 brake bias, handbrake lock blend + ESC, 120 Hz visual
+      squat/dive/roll, spec retune; `qa:handling` 9/9
+- [x] FR-05 Verification: `check` + `check:worker` + build pass; full
+      17-suite serial QA matrix green (0 console issues); `qa:circuit` 34/34
+      at 47 programs / 99 calls / 141,345 tris; `qa:garage` 20/20 at
+      43 programs; `qa:pov` 106/106
+- [x] FR-06 Merge `feat/fleet-realism` to `main` (shared doc conflicts
+      resolved); build + full 17-suite serial matrix green post-merge.
+      Deploy + live QA remain part of the v0.8.0 release (production stays
+      v0.7.0)

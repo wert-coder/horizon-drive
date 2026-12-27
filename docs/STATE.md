@@ -6,9 +6,13 @@ windscreen view fix done** on `fix/driver-view` at `88a7b50`
 (`docs/handoffs/cockpit-view-fix.md`); **W21 (live multiplayer lobby +
 race sync) merged to `main`** (`248c34e`, branch `feat/v0.8-w21`,
 `docs/handoffs/W21.md`); **W22 (race rules, contact damage, upstream
-respawn, results/rematch) done** on `feat/v0.8-w22` (`docs/handoffs/W22.md`,
-branched from `bdf3034`, awaiting merge approval) — not deployed
-(production remains v0.7.0). W19
+respawn, results/rematch) merged to `main`** (`03f7787`, branch
+`feat/v0.8-w22`, `docs/handoffs/W22.md`); **Speed FX rework merged to
+`main`** (`3692870`, branch `feat/speed-fx`, `docs/handoffs/speed-fx.md`);
+**fleet realism pass merged to `main`** (branch `feat/fleet-realism`,
+`docs/handoffs/fleet-realism.md` + four lane handoffs: rebuilt fleet +
+cockpits, camera framing, PBR materials/studio IBL, driving physics) — not
+deployed (production remains v0.7.0). W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
@@ -36,7 +40,7 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22 and speed FX merged to `main`, not deployed).
+`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22, speed FX and fleet realism merged to `main`, not deployed).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -367,9 +371,9 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   budget), wall damage report-driven, browser `reportCarHit` not wired
   (live car-car damage relies on server overlap scan), invuln is a flag +
   HUD chip not a ghost material. Not deployed; production stays v0.7.0.
-- **v0.8.0** = W20–W23 multiplayer: W20 + W21 merged to `main` (not
-  deployed); W22 done on `feat/v0.8-w22` awaiting merge approval; W23 next
-  → v0.8.0.
+- **v0.8.0** = W20–W23 multiplayer: W20 + W21 + W22 merged to `main`
+  (not deployed); Speed FX rework and fleet realism pass merged to `main`
+  (not deployed); W23 next → v0.8.0.
 
 ## How to resume in a fresh session
 
@@ -750,7 +754,11 @@ integration, QA and commits.
    shield, hood/driver near fade, fresh per-target `DepthTexture` fixing a
    composer feedback-loop GL warning), rewritten 64-ribbon soft wind
    streaks, duplicate `engine.render()` removed; 0 console issues and full
-   17-suite serial matrix green. Then W23 → v0.8.0.
+   17-suite serial matrix green. **Fleet realism pass** is merged to `main`
+   from `feat/fleet-realism` (`docs/handoffs/fleet-realism.md` + four lane
+   handoffs): rebuilt fleet + cockpits, camera framing, PBR materials +
+   studio IBL (47 live-TT programs), two-axle driving physics; full
+   17-suite matrix green. Then W23 → v0.8.0.
 1. Verify gamepad on physical hardware (T32).
 2. Do a real-speaker listening pass on the procedural audio (incl. horn).
 3. Smooth junction texture seams; place unused speed/welcome sign rects.
@@ -766,7 +774,7 @@ integration, QA and commits.
 - Live production is still v0.7.0, which includes W18c cockpit geometry but
   not the `fix/driver-view` windscreen fix (GT/Muscle header/visor/mirror
   still intrude in the driver camera live until the fix branch is deployed).
-- Multiplayer W22 (`feat/v0.8-w22` branch only) adds authoritative
+- Multiplayer W22 (merged to `main`, not deployed) adds authoritative
   validation (cap/corridor/pose budget/sector/lap/finish/wrong-way),
   contact damage arbitration (reported hits + overlap scan), wreck → 1.6 s
   beat → upstream respawn (60% HP, 1.5 s invuln), results/rematch, HUD
@@ -774,8 +782,8 @@ integration, QA and commits.
   budget); wall damage is report-driven; the browser client wires
   `reportWallHit` but not `reportCarHit`, so live browser car-car damage
   relies on the server's 30 Hz overlap scan; invulnerability is a flag +
-  HUD chip (no ghost material). Not merged/deployed; production remains
-  v0.7.0. `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
+  HUD chip (no ghost material). Not deployed; production remains v0.7.0.
+  `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune
