@@ -339,6 +339,14 @@ Release train (2026-12-26):
       + snap, snapshot interpolation + remote exterior cars, in-race HUD
       and no-pause Esc leave confirm, mobile layouts, `qa:race` (raw WS +
       browser desktop/mobile), `docs/handoffs/W21.md`
+- [x] Speed FX rework (user request 2026-12-27, branch `feat/speed-fx` from
+      `bdf3034`, `docs/handoffs/speed-fx.md`, awaiting merge approval):
+      depth-aware `SpeedBlurPass` (depth reprojection, 12-tap gather, shutter
+      stretch, OBB car shield, first-person near fade, vignette; replaced
+      radial blur), fresh per-target composer `DepthTexture` (fixes GL
+      feedback-loop warning), rewritten 64-ribbon soft wind streaks, car-pose
+      wiring, removed duplicate `engine.render()`; `check`/`build`, captures
+      (0 console issues at 150–176 km/h), full 17-suite local matrix green
 - [ ] W22 (v0.8.0) Race rules, contact damage arbitration, upstream respawn,
       results/rematch/reconnect/host migration
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
