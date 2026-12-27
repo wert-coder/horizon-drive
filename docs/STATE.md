@@ -4,7 +4,11 @@
 Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
 windscreen view fix done** on `fix/driver-view` at `88a7b50`
 (`docs/handoffs/cockpit-view-fix.md`), awaiting approval to land/deploy —
-W21 next (`feat/v0.8-w21` created from `a5147d9`, no code yet). W19
+W21 next (`feat/v0.8-w21` created from `a5147d9`, no code yet).
+**Fleet realism pass done** on `feat/fleet-realism` (from `e81652c`);
+`docs/handoffs/fleet-realism.md` + four lane handoffs; build 49 modules,
+live TT 47 programs (≤48), full 17-suite serial matrix green (0 console
+issues), awaiting approval to land/deploy. W19
 (Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
 rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
 wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;

@@ -530,3 +530,33 @@ Release train (2026-12-26):
       change (title + pause, no active-run mutation), showroom framing,
       shared materials/env, model pre-warm/cache, renderer frame-time budgets,
       `qa:garage` 20 checks (0 console issues)
+
+## Fleet realism pass (`feat/fleet-realism`)
+
+Reference: `docs/handoffs/fleet-realism.md` (combined) + four lane handoffs
+(`fleet-realism-{blender,camera,materials,physics}.md`). Branch from `main`
+at `e81652c`, awaiting explicit approval to merge/deploy; production stays
+v0.7.0.
+
+- [x] FR-01 Blender fleet + cockpit rebuild (`tools/blender/fleet_kit.py`,
+      `fleet_interior.py` new; `fleet_lib.py`/`fleet_cars.py`/`build_fleet.py`/
+      `car_lib.py`; 5 GLBs rebuilt, package 6.27 MB → 4.67 MB; GLB contract,
+      node names, wheel/spec dimensions unchanged)
+- [x] FR-02 Camera framing/behaviour in `src/camera/chase.ts`: fixed
+      speed-independent chase/far look-ahead, hood mount 8 cm back + ride
+      trim 25% + steering look into corner, driver fallback anchor
+- [x] FR-03 Materials + studio IBL (`src/vehicle/car-model.ts`,
+      `src/core/engine.ts`): role-based PBR tuning, paint colour response,
+      fixed feature flags, studio softbox + flank strip, studio geometry
+      disposal; integration fix trims program count 52 → 47 live TT
+      (paint sheen 0, glass `forceSinglePass`, tone-mapped interior)
+- [x] FR-04 Driving physics (`src/vehicle/car.ts`, `vehicle-specs.ts`):
+      two-axle slip-angle tyre curve, load transfer, friction ellipses,
+      68/32 brake bias, handbrake lock blend + ESC, 120 Hz visual
+      squat/dive/roll, spec retune; `qa:handling` 9/9
+- [x] FR-05 Verification: `check` + `check:worker` + build pass; full
+      17-suite serial QA matrix green (0 console issues); `qa:circuit` 34/34
+      at 47 programs / 99 calls / 141,345 tris; `qa:garage` 20/20 at
+      43 programs; `qa:pov` 106/106
+- [ ] FR-06 Merge `feat/fleet-realism` to `main` + deploy (awaiting explicit
+      approval; resolve shared doc conflicts with W21/W22 at landing)

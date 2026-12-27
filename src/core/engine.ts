@@ -328,8 +328,10 @@ export class Engine {
   }
 
   /**
-   * Procedural studio-sky IBL: gradient dome plus warm sun, cool sky fill
-   * and a low rim panel. Without this, metallic paint and chrome read black.
+   * Procedural studio-sky IBL: gradient dome plus warm sun, cool sky fill,
+   * a low rim panel, an overhead softbox and a flank strip light. Without
+   * this, metallic paint and chrome read black; the extra panels give the
+   * clearcoat/glass something to reflect at every camera angle.
    */
   private buildEnvironment(): THREE.Texture {
     const env = new THREE.Scene();
@@ -373,13 +375,24 @@ export class Engine {
     // Warm low rim behind the car.
     const rim = panel(0xffffff, 30, 9, [6, 9, -46]);
     rim.color.setRGB(2.4, 1.75, 1.15);
+    // Overhead softbox: broad cool top light for roof/hood clearcoat depth.
+    const top = panel(0xffffff, 26, 18, [2, 48, -6]);
+    top.color.setRGB(0.95, 1.05, 1.22);
+    // Tall strip light on the flank: crisp shoulder/rim highlight on metal.
+    const strip = panel(0xffffff, 5, 26, [36, 14, -10]);
+    strip.color.setRGB(2.5, 2.65, 3.0);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const target = pmrem.fromScene(env, 0.035);
     pmrem.dispose();
-    dome.geometry.dispose();
+    // The temp studio scene is never drawn again: release its GPU buffers now
+    // so they do not linger in renderer.info.memory.
+    env.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) mesh.geometry.dispose();
+    });
     (dome.material as THREE.Material).dispose();
-    for (const m of [sun, fill, rim]) m.dispose();
+    for (const m of [sun, fill, rim, top, strip]) m.dispose();
     return target.texture;
   }
 

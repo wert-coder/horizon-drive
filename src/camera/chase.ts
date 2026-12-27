@@ -26,7 +26,6 @@ const CHASE_BACK_SPEED = 0.15;
 const CHASE_HEIGHT = 2.5;
 const CHASE_HEIGHT_SPEED = 0.1;
 const CHASE_LOOK = 6.8;
-const CHASE_LOOK_SPEED = 0.5;
 const CHASE_FOV_KICK = 11.0;
 const CHASE_OMEGA = 12;
 const CHASE_CLEAR = 0.95;
@@ -37,7 +36,6 @@ const FAR_BACK_SPEED = 0.4;
 const FAR_HEIGHT = 4.7;
 const FAR_HEIGHT_SPEED = 0.4;
 const FAR_LOOK = 9.5;
-const FAR_LOOK_SPEED = 0.5;
 const FAR_FOV_KICK = 9.0;
 const FAR_OMEGA = 9;
 const FAR_CLEAR = 1.15;
@@ -45,8 +43,17 @@ const FAR_CLEAR = 1.15;
 /* Mode 2 — hood. */
 const HOOD_FORWARD = 1.0;
 const HOOD_UP = 0.72;
+/** Rear offset from the spec hood anchor (qa:pov expects hood[2] + 0.18 ±0.12). */
+const HOOD_BACK_OFFSET = 0.10;
+/** GT ride height is the hood-camera baseline; taller vehicles trim part of
+ * the extra lift so the camera sits closer to their hood without dropping
+ * enough to push bull bars and grilles up into the view. */
+const HOOD_RIDE_REF = 0.62;
+const HOOD_RIDE_TRIM = 0.25;
 const HOOD_LOOK_REACH = 24;
 const HOOD_LOOK_UP = 0.55;
+/** Look-into-corner lateral shift at full lock (m): + steer is left. */
+const HOOD_LOOK_STEER = 3.6;
 const HOOD_FOV_KICK = 10;
 const HOOD_CLEAR = 0.35;
 
@@ -82,6 +89,9 @@ const DRIVER_VIB_ROLL = 0.0008;
 /** Impact kick inside the cockpit (already reduced; scaled by shake setting). */
 const DRIVER_SHAKE_AMP = 0.115;
 const DRIVER_ROLL_KICK = 0.022;
+/** Car origin sits `rideHeight - STATIC_SAG` above the ground at rest
+ * (matches Car STATIC_SAG = GRAVITY / 75); used only by the fallback eye. */
+const DRIVER_RIDE_SAG = 9.81 / 75;
 
 /* Follow / look springs. */
 const LOOK_OMEGA = 15;
@@ -390,8 +400,9 @@ export class ChaseCamera {
     this.farScale = spec.farDistance / 9.6;
     this.heightScale = spec.chaseHeight / 2.25;
     const hood = spec.hoodOffset;
-    this.hoodForward = clamp(hood[2], 0.4, 2.2) + 0.18;
-    this.hoodUp = clamp(hood[1] - 0.52, 0.4, 1.5);
+    this.hoodForward = clamp(hood[2], 0.4, 2.2) + HOOD_BACK_OFFSET;
+    const rideTrim = Math.max(0, spec.rideHeight - HOOD_RIDE_REF) * HOOD_RIDE_TRIM;
+    this.hoodUp = clamp(hood[1] - 0.52 - rideTrim, 0.4, 1.5);
     this.hoodX = clamp(hood[0], -0.6, 0.6);
     this.cockpitFov = clamp(finite(spec.cockpitFov, 68), 50, 90);
     this.driverNear = clamp(finite(spec.nearPlane, 0.05), 0.03, 0.08);
@@ -612,24 +623,34 @@ export class ChaseCamera {
   private rigDriver(step: number, speedKph: number): void {
     const car = this.car;
     const t = car.telemetry;
+    const yaw = Math.atan2(finite(t.forward.x), finite(t.forward.z));
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    /* Car left axis in world XZ (forward = (sin yaw, cos yaw)). */
+    const rx = fz;
+    const rz = -fx;
     if (!car.getDriverEyeWorld(this.eyeWorld)) {
+      /* Last-resort anchor from the spec eye point: driverEye is authored in
+       * the model's ground-origin frame, while t.position sits at the sprung
+       * ride pose, so shift by the eye offset and the ride sag. */
+      const spec = car.getVehicleSpec();
+      const eye = spec.driverEye;
+      const ex = finite(eye[0]);
+      const ez = finite(eye[2]);
+      const sag = finite(spec.rideHeight, 0.62) - DRIVER_RIDE_SAG;
       this.eyeWorld.set(
-        finite(t.position.x),
-        finite(t.position.y) + finite(car.getVehicleSpec().driverEye[1], 1.15),
-        finite(t.position.z),
+        finite(t.position.x) + rx * ex + fx * ez,
+        finite(t.position.y) + finite(eye[1], 1.15) - sag,
+        finite(t.position.z) + rz * ex + fz * ez,
       );
     }
     this.camPos.copy(this.eyeWorld);
 
-    const yaw = Math.atan2(finite(t.forward.x), finite(t.forward.z));
     const steer = clamp(finite(car.getSteerAngle(), 0), -0.8, 0.8);
     const vx = finite(t.velocity.x);
     const vz = finite(t.velocity.z);
-    /* Car left axis in world XZ (forward = (sin yaw, cos yaw)). */
-    const rx = Math.cos(yaw);
-    const rz = -Math.sin(yaw);
     const vLat = vx * rx + vz * rz;
-    const vF = vx * Math.sin(yaw) + vz * Math.cos(yaw);
+    const vF = vx * fx + vz * fz;
     const yawRate = clamp(finite(car.getYawRate(), 0), -6, 6);
     const latAccel = clamp(yawRate * vF, -18, 18);
 
@@ -704,16 +725,14 @@ export class ChaseCamera {
     const cy = Math.cos(this.camYaw);
     this.desired.set(px - sy * back, py + height, pz - cy * back);
 
-    /* Look ahead along heading + travel; lean toward steering. */
+    /* Look ahead along heading by a fixed reach; lean toward steering. */
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
-    const vF = vx * fx + vz * fz;
     const vSide = vx * rx + vz * rz;
-    const reach = (far ? FAR_LOOK : CHASE_LOOK) + sp * (far ? FAR_LOOK_SPEED : CHASE_LOOK_SPEED);
     /* Keep the car locked to the same screen position at every speed:
-     * look-ahead must not grow with velocity, or the car sinks toward the
-     * bottom edge and reads as if it is being dragged backwards. */
-    const ahead = (reach + clamp(vF, 0, 75) * 0.02) * frame;
+     * look-ahead must not grow with speed or velocity, or the car sinks
+     * toward the bottom edge and reads as if it is being dragged backwards. */
+    const ahead = (far ? FAR_LOOK : CHASE_LOOK) * frame;
     // vSide and rx/rz are the car's LEFT axis; positive steer is left. Look
     // into the corner so the camera leads the turn instead of cancelling it.
     const shift = clamp(
@@ -751,7 +770,9 @@ export class ChaseCamera {
     const ny = Math.abs(n.y) > 0.05 ? n.y : 1;
     const slope = clamp(-(n.x * fx + n.z * fz) / ny, -0.4, 0.4);
     const reach = HOOD_LOOK_REACH;
-    const shift = clamp(-steer * (3.0 + 0.6) + (vx * rx + vz * rz) * 0.06, -4, 4);
+    /* + steer is left (same convention as chase/driver): look into the corner
+     * rather than opposite it, plus a smaller lateral-slip hint. */
+    const shift = clamp(steer * HOOD_LOOK_STEER + (vx * rx + vz * rz) * 0.06, -4, 4);
     this.lookTarget.set(
       px + fx * reach + rx * shift,
       py + HOOD_LOOK_UP + slope * reach,

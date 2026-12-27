@@ -781,3 +781,23 @@ mirror intrusion on GT and Muscle in driver view.
 | Typecheck / build | `npm run check` pass; `npm run check:worker` pass; `npm run build` pass — 49 modules, JS 1,160.25 kB / 335.34 kB gzip, CSS 89.83 kB / 17.23 kB gzip, bundle `assets/index-5ZiiIYWs.js` + `assets/index-mhEZ1Ohd.css`. |
 | Full local matrix (serial, Vite preview, idle machine) | All 17 suites PASS, 0 console issues: `qa:race` 31/31 (6 s), `qa:roads` 97/97 (9 s), `qa:solid` 79/79 (8 s), `qa:damage` 43/43 (48 s), `qa:lanes` 27/27 (63 s), `qa:pov` 106/106 (84 s), `qa:circuit` 34/34 (21 s), `qa:garage` 20/20 (36 s), `qa:mobile` 20/20 (8 s), `qa:crash` 11/11 (3 s), `qa:aaa` 22/22 (13 s), `qa:handling` 9/9 (45 s), `qa:endless` 19/19 (22 s), `qa:preview` 21/21 (0 s), `qa:smoke` PASS (21 s), `qa:visual` PASS (49 s), `qa:sprint` PASS (16 s). |
 | Not yet | Merge to `main`, production deploy and live QA pending explicit approval. W21 not started. |
+
+### Fleet realism pass (`feat/fleet-realism`)
+
+Branch `feat/fleet-realism` from `main` at `e81652c` (v0.7.0 + W20 +
+cockpit windscreen fix). Reference: `docs/handoffs/fleet-realism.md` +
+four lane handoffs. **Not merged to `main`, not deployed** — production
+stays v0.7.0.
+
+| Area | Result |
+|---|---|
+| Typecheck / build | `npm run check` pass; `npm run check:worker` pass; `npm run build` pass — 49 modules, CSS 89.83 kB / 17.23 kB gzip, JS 1,177.51 kB / 340.52 kB gzip (`dist/assets/index-BxtZb-S_.js` + `dist/assets/index-mhEZ1Ohd.css`) |
+| First full matrix | 16/17 pass; `qa:circuit` 33/34 — live TT `programs: 52` > budget 48 (calls 100, tris 142,089, textures 32 all within budget) |
+| Program-count fix | `src/vehicle/car-model.ts`: paint `sheen` kept at 0 (`setPaint`/`setDamage` no longer write sheen — drops game + showroom sheen variants); glass `forceSinglePass = true` (one double-sided transparent pass instead of BackSide+FrontSide — drops 2 variants × 2 passes); `interiorScreen`/`interiorGlow` stay tone-mapped (drops one un-tonemapped direct/showroom variant). No threshold or QA script changed |
+| Post-fix full matrix (serial, Vite preview `127.0.0.1:4173`, idle machine) | All 17 suites PASS, 0 console issues: `qa:garage` 20/20 (36 s), `qa:pov` 106/106 (84 s), `qa:visual` PASS (49 s), `qa:aaa` 22/22 (14 s), `qa:handling` 9/9 (45 s), `qa:crash` 11/11 (2 s), `qa:roads` 97/97 (9 s), `qa:solid` 79/79 (9 s), `qa:damage` 43/43 (48 s), `qa:lanes` 27/27 (62 s), `qa:circuit` 34/34 (21 s), `qa:mobile` 20/20 (9 s), `qa:endless` 19/19 (21 s), `qa:preview` 21/21 (0 s), `qa:smoke` PASS (21 s), `qa:sprint` PASS (15 s), `qa:race` 31/31 (4 s) |
+| Live TT perf (`qa:circuit`) | PASS — 60 fps / p95 16.8 ms at 58.7 km/h, 99 calls, 141,345 tris, **47 programs (≤48)**, 32 textures (baseline 45 / 93 / 151,617 / 32; fresh title 43 / live 46 vs baseline 41 / 44) |
+| Showroom perf (`qa:garage`) | PASS — 60 fps / p95 16.7 ms, 75 calls, 101,768 tris, 43 programs, 30 textures, 123 geometries; open/close cycles restore game view, geometries 123→123, textures 30→30, programs 43→43; swaps stay on one 43-program set |
+| `qa:handling` | 9/9 — 100–0 km/h 1.81 s (slip 0), handbrake drift catches (maxSlip 0.45, caughtSlip 0, caughtHeading 36.9°, asphalt, damage 0) |
+| `qa:aaa` | 22/22 — `gt.glb` 1,005,548 B (≤1.5 MB), footprint + cockpit nodes present |
+| `qa:pov` | 106/106 — hood/driver/chase/far framing, cockpit GLB, fallback, phone views |
+| Not done / limits | Muscle high-speed probe harness-geometry failure documented non-blocking (no threshold changed); no contact-shadow blob; paint sheen / un-tonemapped interior accents dropped for the program budget; merge + deploy + live QA pending approval |

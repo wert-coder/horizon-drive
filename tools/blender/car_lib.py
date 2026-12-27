@@ -1073,11 +1073,12 @@ def render_shot(path, cam_loc=None, lens=None, res=(1000, 563), samples=48):
 # export
 # ----------------------------------------------------------------------------
 
-def join_by_material(body_empty):
+def join_by_material(body_empty, keep=None):
     """Collapse the ~120 body parts into one mesh per material."""
-    keep = {'Paint', 'Glass', 'Trim', 'Carbon', 'Chrome', 'Tire', 'Rim',
-            'RimDark', 'Headlight', 'Taillight', 'ReverseLight', 'BoostGlow',
-            'Caliper', 'BrakeDisc', 'Amber', 'Interior', 'Plate'}
+    if keep is None:
+        keep = {'Paint', 'Glass', 'Trim', 'Carbon', 'Chrome', 'Tire', 'Rim',
+                'RimDark', 'Headlight', 'Taillight', 'ReverseLight', 'BoostGlow',
+                'Caliper', 'BrakeDisc', 'Amber', 'Interior', 'Plate'}
     groups = {}
     for ob in list(body_empty.children):
         if ob.type != 'MESH':

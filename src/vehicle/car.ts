@@ -86,6 +86,83 @@ const SURFACE_GRIP: Record<SurfaceType, number> = {
   sand: 0.65,
 };
 
+/* ------------------------------------------------------------------ */
+/* Road-tyre handling model                                            */
+/* ------------------------------------------------------------------ */
+/* Chassis / load transfer. Axle loads are fractions of total weight. */
+const CG_HEIGHT_RATIO = 0.85;
+const MAX_LOAD_TRANSFER = 0.28;
+const LOAD_TRANSFER_RATE = 14;
+/* Static front weight fraction inferred from steering lock (tighter lock =
+ * more front-biased car). */
+const STATIC_WEIGHT_REF = 0.56;
+const STATIC_WEIGHT_STEER_GAIN = 0.4;
+const STATIC_WEIGHT_MIN = 0.5;
+const STATIC_WEIGHT_MAX = 0.62;
+/* Chassis balance inferred from power-to-traction ratio: cars with more
+ * engine than grip get a lighter rear (POWER_OVERSTEER). */
+const BALANCE_REF = 1.38;
+const BALANCE_GAIN = 0.6;
+const BALANCE_CLAMP = 0.07;
+const GRIP_BALANCE_GAIN = 0.5;
+const PEAK_BALANCE_F = 0.12;
+const PEAK_BALANCE_R = 0.09;
+/* Per-axle tyre curve: rises to 1 at `peak` slip angle, then settles onto a
+ * plateau (and falls off smoothly past it) so the car breaks away gently. */
+const TIRE_PEAK_SLIP_F = 0.082;
+const TIRE_PEAK_SLIP_R = 0.066;
+const TIRE_PLATEAU = 0.8;
+const TIRE_FALLOFF = 0.22;
+/* Yaw inertia scales with wheelbase^2 and inversely with yawResponse. */
+const YAW_INERTIA_FACTOR = 0.19;
+const YAW_INERTIA_REF_RESPONSE = 24;
+/* Drivetrain / brakes. Front drive share rises as traction capacity exceeds
+ * engine output (more front-biased hatch and trail; RWD muscle). */
+const DRIVE_FRONT_BASE = 1.0;
+const DRIVE_FRONT_GAIN = 0.14;
+const DRIVE_FRONT_MAX = 0.42;
+const BRAKE_BIAS_FRONT = 0.68;
+const BRAKE_ABS = 0.96;
+/* Handbrake: locks the rear axle, kills rear drive and adds drag + yaw assist
+ * while leaving the front axle to steer through a friction ellipse. */
+const HANDBRAKE_FORCE_LIMIT = 0.85;
+const HANDBRAKE_FORCE_BLEND = 1.2;
+const HANDBRAKE_RELEASE_MULT = 2.4;
+const HANDBRAKE_DRIVE_CUT = 1.0;
+const HANDBRAKE_YAW_ASSIST = 0.18;
+/* Stability control: damps yaw when the rear axle slips past normal cornering
+ * (or at high speed); fully relieved while the handbrake is engaged so drifts
+ * can develop. */
+const ESC_SLIP_START = 0.09;
+const ESC_SLIP_RANGE = 0.14;
+const ESC_SPEED_START = 18;
+const ESC_SPEED_RANGE = 28;
+const ESC_SPEED_AUTH = 1.0;
+const ESC_YAW_RATE = 18;
+const ESC_HANDBRAKE_RELIEF = 1.0;
+/* Steering at speed + low-speed tyre behaviour. */
+const STEER_SPEED_LOCK = 0.5;
+const LOW_SPEED_REF = 2.0;
+const TIRE_MIN_SPEED = 1.2;
+const YAW_DAMP_LOW_SPEED = 6;
+/* Telemetry smoothing. */
+const SLIP_NORM = 0.62;
+const SLIP_SMOOTH_RATE = 14;
+const ACCEL_SMOOTH_RATE = 12;
+/* Body suspension (spring-damper) driven by smoothed accel + downforce. */
+const SUSP_PITCH_W = 9.5;
+const SUSP_PITCH_Z = 0.65;
+const SUSP_PITCH_GAIN = 0.0038;
+const SUSP_PITCH_MIN = -0.042;
+const SUSP_PITCH_MAX = 0.062;
+const SUSP_ROLL_W = 10.5;
+const SUSP_ROLL_Z = 0.6;
+const SUSP_ROLL_GAIN = 0.0034;
+const SUSP_ROLL_MAX = 0.085;
+const SUSP_HEAVE_W = 13;
+const SUSP_HEAVE_Z = 0.55;
+const SUSP_HEAVE_GAIN = 0.06;
+
 /* Crash response: fully inelastic normal kill + impact-proportional loss.
  * HP loss now comes from shared/damage-rules.ts; these constants shape the
  * physical momentum response and post-impact hold only. */
@@ -174,6 +251,22 @@ const wrapAngle = (a: number): number => {
   if (a < -Math.PI) return a + Math.PI * 2;
   return a;
 };
+
+/** Normalised per-axle tyre force factor: peak at `peak` slip angle, then a
+ *  gentle plateau with Gaussian falloff past the limit. Odd in `alpha`. */
+function tireCurve(alpha: number, peak: number): number {
+  const x = alpha / peak;
+  const a = Math.abs(x);
+  if (a > 8) return x > 0 ? TIRE_PLATEAU : -TIRE_PLATEAU;
+  let f: number;
+  if (a <= 1) {
+    f = Math.sin((a * Math.PI) / 2);
+  } else {
+    const e = a - 1;
+    f = TIRE_PLATEAU + (1 - TIRE_PLATEAU) * Math.exp(-TIRE_FALLOFF * e * e);
+  }
+  return x >= 0 ? f : -f;
+}
 
 /** Build an 8-corner tapered box (wider bottom, narrower top). */
 function taperedBox(
@@ -382,6 +475,31 @@ export class Car {
   private night = 0;
   private accelLong = 0;
   private accelLat = 0;
+  /* Road-tyre model state (all zeroed on reset/vehicle change). */
+  private loadTransfer = 0;
+  private handbrakeBlend = 0;
+  private latFyF = 0;
+  private latFyR = 0;
+  private alphaF = 0;
+  private alphaR = 0;
+  private axleCapF = 1;
+  private axleCapR = 1;
+  private axleUseF = 0;
+  private axleUseR = 0;
+  private axleEllF = 1;
+  private axleEllR = 1;
+  private frontWeight = STATIC_WEIGHT_REF;
+  private downforceNow = 0;
+  private yawAccel = 0;
+  private escAuthority = 0;
+  private suspPitch = 0;
+  private suspPitchVel = 0;
+  private suspRoll = 0;
+  private suspRollVel = 0;
+  private suspHeave = 0;
+  private suspHeaveVel = 0;
+  private accelLongSm = 0;
+  private accelLatSm = 0;
   private lastBrakeLevel = -1;
   private lastReverse = false;
   private lastBoostGlow = false;
@@ -1082,6 +1200,34 @@ export class Car {
     this.gear = 1;
     this.shiftTimer = 0;
     this.rpm = 0.12;
+    this.speed = 0;
+    this.slip = 0;
+    this.drifting = false;
+    this.yawRate = 0;
+    this.loadTransfer = 0;
+    this.handbrakeBlend = 0;
+    this.latFyF = 0;
+    this.latFyR = 0;
+    this.alphaF = 0;
+    this.alphaR = 0;
+    this.axleCapF = 1;
+    this.axleCapR = 1;
+    this.axleUseF = 0;
+    this.axleUseR = 0;
+    this.axleEllF = 1;
+    this.axleEllR = 1;
+    this.frontWeight = STATIC_WEIGHT_REF;
+    this.downforceNow = 0;
+    this.yawAccel = 0;
+    this.escAuthority = 0;
+    this.suspPitch = 0;
+    this.suspPitchVel = 0;
+    this.suspRoll = 0;
+    this.suspRollVel = 0;
+    this.suspHeave = 0;
+    this.suspHeaveVel = 0;
+    this.accelLongSm = 0;
+    this.accelLatSm = 0;
     this.paintColor =
       paint !== undefined && Number.isFinite(paint) && paint >= 0 && paint <= 0xffffff
         ? Math.round(paint)
@@ -1317,9 +1463,48 @@ export class Car {
     return this.crashHold;
   }
 
-  /** QA/debug: exact physics pose (render telemetry is interpolated). */
-  getPhysicsState(): { x: number; y: number; z: number; yaw: number } {
-    return { x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw };
+  /** QA/debug: exact physics pose (render telemetry is interpolated) plus
+   *  road-tyre model diagnostics (additive fields). */
+  getPhysicsState(): {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    yawRate: number;
+    slipF: number;
+    slipR: number;
+    frontSlipForce: number;
+    rearSlipForce: number;
+    frontWeight: number;
+    loadTransfer: number;
+    downforce: number;
+    handbrakeBlend: number;
+    frontGripUse: number;
+    rearGripUse: number;
+    suspensionPitch: number;
+    suspensionRoll: number;
+    suspensionHeave: number;
+  } {
+    return {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      yaw: this.yaw,
+      yawRate: this.yawRate,
+      slipF: this.alphaF,
+      slipR: this.alphaR,
+      frontSlipForce: this.latFyF,
+      rearSlipForce: this.latFyR,
+      frontWeight: this.frontWeight,
+      loadTransfer: this.loadTransfer,
+      downforce: this.downforceNow,
+      handbrakeBlend: this.handbrakeBlend,
+      frontGripUse: this.axleUseF,
+      rearGripUse: this.axleUseR,
+      suspensionPitch: this.suspPitch,
+      suspensionRoll: this.suspRoll,
+      suspensionHeave: this.suspHeave,
+    };
   }
 
   /**
@@ -1537,6 +1722,30 @@ export class Car {
     this.airborne = false;
     this.accelLong = 0;
     this.accelLat = 0;
+    this.loadTransfer = 0;
+    this.handbrakeBlend = 0;
+    this.latFyF = 0;
+    this.latFyR = 0;
+    this.alphaF = 0;
+    this.alphaR = 0;
+    this.axleCapF = 1;
+    this.axleCapR = 1;
+    this.axleUseF = 0;
+    this.axleUseR = 0;
+    this.axleEllF = 1;
+    this.axleEllR = 1;
+    this.frontWeight = STATIC_WEIGHT_REF;
+    this.downforceNow = 0;
+    this.yawAccel = 0;
+    this.escAuthority = 0;
+    this.suspPitch = 0;
+    this.suspPitchVel = 0;
+    this.suspRoll = 0;
+    this.suspRollVel = 0;
+    this.suspHeave = 0;
+    this.suspHeaveVel = 0;
+    this.accelLongSm = 0;
+    this.accelLatSm = 0;
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
     this.bodyPitch = 0;
     this.bodyRoll = 0;
@@ -1705,13 +1914,9 @@ export class Car {
     const speedAbs = Math.hypot(this.vel.x, this.vel.z);
 
     const handbrake = controls.handbrake && grounded && speedAbs > 1.2;
-    const baseLatLimit =
-      (spec.latAccelMax +
-        spec.downforceAccel * clamp(speedAbs / spec.downforceRefSpeed, 0, 1)) *
-      grip;
-    /* Keep a usable wheel angle at speed; the grip-derived yaw limit below
-     * still decides how fast the car can actually rotate. */
-    const speedLock = 1 - 0.5 * clamp(speedAbs / 60, 0, 1);
+    /* Keep a usable wheel angle at speed; tyre grip limits yaw through the
+     * axle slip angles below. */
+    const speedLock = 1 - STEER_SPEED_LOCK * clamp(speedAbs / 60, 0, 1);
     const damageSteer = 1 - 0.2 * (1 - damagePower);
     const maxSteer = spec.maxSteer * damageSteer * speedLock;
     const steerInput = clamp(controls.steer, -1, 1) * maxSteer;
@@ -1769,7 +1974,46 @@ export class Car {
       this.boost = Math.min(1, this.boost + spec.boostRegen * h);
     }
 
-    /* ---------------- Longitudinal forces ---------------- */
+    /* ---------------- Handbrake lock blend ---------------- */
+    const hbTarget = handbrake ? 1 : 0;
+    if (hbTarget > this.handbrakeBlend) {
+      this.handbrakeBlend +=
+        (1 - this.handbrakeBlend) * Math.min(1, spec.handbrakeResponse * h);
+    } else {
+      this.handbrakeBlend +=
+        (0 - this.handbrakeBlend) *
+        Math.min(1, spec.handbrakeResponse * HANDBRAKE_RELEASE_MULT * h);
+      if (this.handbrakeBlend < 0.002) this.handbrakeBlend = 0;
+    }
+    const hb = grounded ? this.handbrakeBlend : 0;
+
+    /* ---------------- Axle loads / grip budgets ---------------- */
+    const powerFactor = spec.engineAccel / Math.max(spec.tractionCap, 1);
+    const balance = clamp(
+      (powerFactor - BALANCE_REF) * BALANCE_GAIN,
+      -BALANCE_CLAMP,
+      BALANCE_CLAMP,
+    );
+    const wF0 = clamp(
+      STATIC_WEIGHT_REF + (spec.maxSteer - 0.6) * STATIC_WEIGHT_STEER_GAIN,
+      STATIC_WEIGHT_MIN,
+      STATIC_WEIGHT_MAX,
+    );
+    const cgToFront = (1 - wF0) * spec.wheelbase;
+    const cgToRear = wF0 * spec.wheelbase;
+    const wF = clamp(wF0 - this.loadTransfer, 0.2, 0.82);
+    const wR = 1 - wF;
+    const speedTerm = clamp((speedAbs / spec.downforceRefSpeed) ** 2, 0, 1);
+    const downforce = spec.downforceAccel * speedTerm;
+    const latCapTotal = (spec.latAccelMax + downforce) * grip;
+    const capFTotal = latCapTotal * wF * (1 + GRIP_BALANCE_GAIN * balance);
+    const capRTotal = latCapTotal * wR * (1 - GRIP_BALANCE_GAIN * balance);
+    this.frontWeight = wF;
+    this.axleCapF = capFTotal;
+    this.axleCapR = capRTotal;
+    this.downforceNow = downforce;
+
+    /* ---------------- Longitudinal axle forces ---------------- */
     const driveRatio =
       this.gear >= 1
         ? gears[Math.min(this.gear - 1, gears.length - 1)]
@@ -1779,46 +2023,88 @@ export class Car {
     const torque =
       spec.torqueBase + spec.torquePeak * Math.sin(Math.PI * clamp(this.rpm, 0, 1));
 
+    let driveFront = 0;
+    let driveRear = 0;
+    if (throttle > 0) {
+      if (vF < -0.5) {
+        driveRear = spec.brakeAccel * fxStage.brake * 0.75 * throttle;
+      } else {
+        const shiftCut = this.shiftTimer > 0 ? 0.15 : 1;
+        let raw =
+          spec.engineAccel *
+          throttle *
+          shiftCut *
+          torque *
+          (driveRatio / gears[0]) *
+          (0.72 + 0.28 * grip) *
+          damagePower;
+        const traction =
+          spec.tractionCap * grip +
+          Math.min(1.2, speedAbs * 0.02) +
+          (wantBoost ? spec.boostTraction : 0);
+        if (raw > traction) raw = traction;
+        if (wantBoost) raw += spec.boostAccel * throttle;
+        const frontShare = clamp(
+          (spec.tractionCap - spec.engineAccel * 0.6 - DRIVE_FRONT_BASE) * DRIVE_FRONT_GAIN,
+          0,
+          DRIVE_FRONT_MAX,
+        );
+        driveFront = raw * frontShare;
+        driveRear = raw - driveFront;
+      }
+      if (this.wrecked) {
+        driveFront = 0;
+        driveRear = 0;
+      }
+    }
+    /* Handbrake locks the rear axle: no drive torque reaches the rear tyres. */
+    driveRear *= 1 - hb * HANDBRAKE_DRIVE_CUT;
+
+    let brakeF = 0;
+    let brakeR = 0;
+    if (brake > 0 && !this.wrecked) {
+      if (vF > 0.6) {
+        const demand = spec.brakeAccel * fxStage.brake * brake * (0.7 + 0.3 * grip);
+        brakeF = Math.min(demand * BRAKE_BIAS_FRONT, capFTotal * BRAKE_ABS);
+        brakeR = Math.min(demand * (1 - BRAKE_BIAS_FRONT), capRTotal * BRAKE_ABS);
+      } else if (vF > -MAX_REVERSE_SPEED) {
+        const rev = spec.reverseAccel * brake * (0.7 + 0.3 * grip);
+        driveRear = -Math.min(rev, capRTotal * 0.95);
+      }
+    }
+    /* Handbrake longitudinal drag on the locked rear axle. */
+    let hbForce = 0;
+    if (hb > 0.001 && Math.abs(vF) > 0.05) {
+      const hbMag =
+        Math.min(spec.handbrakeDecel, capRTotal * HANDBRAKE_FORCE_LIMIT) *
+        Math.min(1, hb * HANDBRAKE_FORCE_BLEND);
+      hbForce = Math.sign(vF) * hbMag;
+    }
+
+    /* Per-axle longitudinal forces (positive = forward accel on car). The
+     * remaining lateral grip is set by the friction ellipse per axle. */
+    const fxF0 = driveFront - brakeF;
+    const fxR0 = driveRear - brakeR - hbForce;
+    const useF = clamp(Math.abs(fxF0) / Math.max(capFTotal, 1e-3), 0, 0.985);
+    const useR = clamp(Math.abs(fxR0) / Math.max(capRTotal, 1e-3), 0, 0.985);
+    const ellF = Math.sqrt(Math.max(0, 1 - useF * useF));
+    const ellR = Math.sqrt(Math.max(0, 1 - useR * useR));
+    this.axleUseF = useF;
+    this.axleUseR = useR;
+    this.axleEllF = ellF;
+    this.axleEllR = ellR;
+
+    const slopeAccel = GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
     let aLong = 0;
     if (grounded) {
-      if (throttle > 0) {
-        if (vF < -0.5) {
-          aLong += spec.brakeAccel * fxStage.brake * 0.75 * throttle;
-        } else {
-          const shiftCut = this.shiftTimer > 0 ? 0.15 : 1;
-          let drive =
-            spec.engineAccel *
-            throttle *
-            shiftCut *
-            torque *
-            (driveRatio / gears[0]) *
-            (0.72 + 0.28 * grip) *
-            damagePower;
-          const traction =
-            spec.tractionCap * grip +
-            Math.min(1.2, speedAbs * 0.02) +
-            (wantBoost ? spec.boostTraction : 0);
-          if (drive > traction) drive = traction;
-          aLong += drive;
-          if (wantBoost) aLong += spec.boostAccel * throttle;
-        }
-      }
-      if (brake > 0) {
-        if (vF > 0.6) {
-          aLong -= spec.brakeAccel * fxStage.brake * brake * (0.7 + 0.3 * grip);
-        } else if (vF > -MAX_REVERSE_SPEED) {
-          aLong -= spec.reverseAccel * brake * (0.7 + 0.3 * grip);
-        }
-      }
-      aLong += GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
-      if (handbrake) aLong -= Math.sign(vF) * spec.handbrakeDecel;
+      aLong += fxF0 + fxR0;
+      aLong += slopeAccel;
       if (throttle < 0.05 && brake < 0.05 && speedAbs > 0.2) {
         aLong -= Math.sign(vF) * (spec.engineBrake + speedAbs * spec.coastDrag);
       }
       if (throttle < 0.05 && brake < 0.05 && !handbrake && speedAbs < 1.5) {
-        const slopePull = GRAVITY * normal.y * (normal.x * fx + normal.z * fz);
         aLong -= clamp(vF * 5, -5, 5);
-        if (speedAbs < 0.6) aLong -= slopePull;
+        if (speedAbs < 0.6) aLong -= slopeAccel;
       }
       aLong -= (1 - grip) * spec.offroadDrag * clamp(speedAbs / 12, 0, 1);
     }
@@ -1842,45 +2128,108 @@ export class Car {
       vL -= clamp(vL, -WRECK_BRAKE * h, WRECK_BRAKE * h);
       aLong = 0;
     }
-    this.accelLong = aLong;
 
     /* Rebuild world velocity before rotating the chassis. */
     this.vel.x = fx * vF + rx * vL;
     this.vel.z = fz * vF + rz * vL;
 
-    /* ---------------- Yaw dynamics (grip-limited) ---------------- */
-    const liftOff =
-      grounded &&
-      throttle < 0.05 &&
-      brake < 0.05 &&
-      speedAbs > 8 &&
-      Math.abs(controls.steer) > 0.2;
-    const steerFrac = clamp(Math.abs(this.steerAngle) / Math.max(maxSteer, 1e-4), 0, 1);
-    let yawLimit =
-      (baseLatLimit / Math.max(Math.abs(vF), 2.5)) *
-      steerFrac *
-      (handbrake ? spec.handbrakeYawMult : liftOff ? 0.98 : 1);
-    yawLimit = Math.min(yawLimit, spec.maxYawRate);
-
-    let targetYaw = (vF / spec.wheelbase) * Math.tan(this.steerAngle);
-    targetYaw = clamp(targetYaw, -yawLimit, yawLimit);
-    if (this.wrecked) targetYaw = 0;
+    /* ---------------- Lateral tyre forces + yaw ---------------- */
+    let aY = 0;
+    let aLongTire = 0;
     if (grounded) {
-      const response = handbrake ? spec.handbrakeResponse : spec.yawResponse;
-      this.yawRate += (targetYaw - this.yawRate) * Math.min(1, response * h);
-      if (
-        Math.abs(controls.steer) < 0.05 &&
-        Math.abs(this.steerAngle) < maxSteer * 0.05 &&
-        !handbrake
-      ) {
-        this.yawRate *= 1 - 6.0 * h;
+      const sinD = Math.sin(this.steerAngle);
+      const cosD = Math.cos(this.steerAngle);
+      const vLatF = vL + cgToFront * this.yawRate;
+      const vLatR = vL - cgToRear * this.yawRate;
+      const vLatFW = vLatF * cosD - vF * sinD;
+      const vLongFW = vF * cosD + vLatF * sinD;
+      const alphaF = Math.atan2(vLatFW, Math.max(Math.abs(vLongFW), TIRE_MIN_SPEED));
+      const alphaR = Math.atan2(vLatR, Math.max(Math.abs(vF), TIRE_MIN_SPEED));
+      this.alphaF = alphaF;
+      this.alphaR = alphaR;
+      const lowSpd = clamp(speedAbs / LOW_SPEED_REF, 0, 1);
+      const peakF = TIRE_PEAK_SLIP_F - PEAK_BALANCE_F * balance;
+      const peakR = TIRE_PEAK_SLIP_R + PEAK_BALANCE_R * balance;
+      const hbLat = 1 - hb * (1 - spec.handbrakeLatLimit);
+      const liftOff =
+        throttle < 0.05 &&
+        brake < 0.05 &&
+        speedAbs > 8 &&
+        Math.abs(controls.steer) > 0.2;
+      const liftMult = liftOff ? 1.15 : 1;
+      const relaxF = spec.latRate * grip * liftMult;
+      const relaxR =
+        spec.latRate *
+        grip *
+        Math.max(0.05, 1 - hb * (1 - spec.handbrakeLatRate)) *
+        liftMult;
+      const rawFyF = -capFTotal * ellF * tireCurve(alphaF, peakF) * lowSpd;
+      const rawFyR = -capRTotal * ellR * hbLat * tireCurve(alphaR, peakR) * lowSpd;
+      this.latFyF += (rawFyF - this.latFyF) * Math.min(1, relaxF * h);
+      this.latFyR += (rawFyR - this.latFyR) * Math.min(1, relaxR * h);
+      /* Front tyre force lives in the steered wheel frame: rotate it into the
+       * body frame so slip angle produces real cornering drag instead of
+       * free thrust. Rear tyre force is already along body lateral. */
+      aLongTire = -this.latFyF * sinD;
+      aY = this.latFyF * cosD + this.latFyR;
+      // Apply tyre forces to the world velocity.
+      this.vel.x += (fx * aLongTire + rx * aY) * h;
+      this.vel.z += (fz * aLongTire + rz * aY) * h;
+
+      /* Yaw acceleration from the tyre moments about the CG. */
+      const yawInertia =
+        spec.wheelbase *
+        spec.wheelbase *
+        YAW_INERTIA_FACTOR *
+        (YAW_INERTIA_REF_RESPONSE / clamp(spec.yawResponse, 10, 36));
+      let yawAcc = (cgToFront * this.latFyF - cgToRear * this.latFyR) / yawInertia;
+      yawAcc *= 1 + hb * (spec.handbrakeYawMult - 1) * HANDBRAKE_YAW_ASSIST;
+      /* ESC: only damps yaw beyond normal cornering slip, and is fully
+       * relieved under handbrake so a drift can develop. */
+      let escAuth = 0;
+      if (ESC_YAW_RATE > 0) {
+        const slipExcess = clamp(
+          (Math.abs(alphaR) - ESC_SLIP_START) / ESC_SLIP_RANGE,
+          0,
+          1,
+        );
+        const speedAuth =
+          ESC_SPEED_AUTH *
+          clamp((speedAbs - ESC_SPEED_START) / ESC_SPEED_RANGE, 0, 1);
+        const authRaw = Math.max(slipExcess, speedAuth);
+        if (authRaw > 0) {
+          escAuth = authRaw * (1 - ESC_HANDBRAKE_RELIEF * hb);
+          yawAcc -= ESC_YAW_RATE * escAuth * this.yawRate;
+        }
       }
+      this.escAuthority = escAuth;
+      this.yawAccel = yawAcc;
+      if (this.wrecked) {
+        yawAcc = 0;
+        this.latFyF = 0;
+        this.latFyR = 0;
+      }
+      this.yawRate += yawAcc * h;
+      const lowDamp = clamp(1 - speedAbs / LOW_SPEED_REF, 0, 1);
+      if (lowDamp > 0) this.yawRate *= 1 - lowDamp * YAW_DAMP_LOW_SPEED * h;
+      if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
+      this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
+      this.accelLat = aY;
     } else {
-      this.yawRate += controls.steer * 0.55 * h;
-      this.yawRate *= 1 - 0.45 * h;
+      if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
+      else {
+        this.yawRate += controls.steer * 0.55 * h;
+        this.yawRate *= 1 - 0.45 * h;
+      }
+      this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
+      this.latFyF *= 1 - 10 * h;
+      this.latFyR *= 1 - 10 * h;
+      this.accelLat = 0;
+      this.escAuthority = 0;
+      this.yawAccel = 0;
+      this.alphaF = 0;
+      this.alphaR = 0;
     }
-    if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
-    this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
     this.yaw += this.yawRate * h;
     if (this.impactYawRate !== 0) {
       this.yaw += this.impactYawRate * h;
@@ -1890,30 +2239,55 @@ export class Car {
     if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
     else if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
 
-    /* ---------------- Lateral grip in the new frame ---------------- */
+    /* ---------------- Smoothed load transfer + body suspension ---------------- */
+    const aLongTotal = aLong + aLongTire;
+    this.accelLong = aLongTotal;
+    const cgHeight = clamp(spec.rideHeight * CG_HEIGHT_RATIO, 0.42, 0.65);
+    const ltTarget = clamp(
+      (aLongTotal * cgHeight) / (spec.wheelbase * GRAVITY),
+      -MAX_LOAD_TRANSFER,
+      MAX_LOAD_TRANSFER,
+    );
+    this.loadTransfer +=
+      (ltTarget - this.loadTransfer) * Math.min(1, LOAD_TRANSFER_RATE * h);
+    const accelSm = Math.min(1, ACCEL_SMOOTH_RATE * h);
+    this.accelLongSm += (aLongTotal - this.accelLongSm) * accelSm;
+    this.accelLatSm += (aY - this.accelLatSm) * accelSm;
+
+    const pitchEq = clamp(
+      -this.accelLongSm * SUSP_PITCH_GAIN,
+      SUSP_PITCH_MIN,
+      SUSP_PITCH_MAX,
+    );
+    this.suspPitchVel +=
+      (-SUSP_PITCH_W * SUSP_PITCH_W * (this.suspPitch - pitchEq) -
+        2 * SUSP_PITCH_Z * SUSP_PITCH_W * this.suspPitchVel) *
+      h;
+    this.suspPitch += this.suspPitchVel * h;
+    const rollEq = clamp(
+      this.accelLatSm * SUSP_ROLL_GAIN,
+      -SUSP_ROLL_MAX,
+      SUSP_ROLL_MAX,
+    );
+    this.suspRollVel +=
+      (-SUSP_ROLL_W * SUSP_ROLL_W * (this.suspRoll - rollEq) -
+        2 * SUSP_ROLL_Z * SUSP_ROLL_W * this.suspRollVel) *
+      h;
+    this.suspRoll += this.suspRollVel * h;
+    const heaveEq = -clamp(downforce / GRAVITY, 0, 1) * SUSP_HEAVE_GAIN * 1.5;
+    this.suspHeaveVel +=
+      (-SUSP_HEAVE_W * SUSP_HEAVE_W * (this.suspHeave - heaveEq) -
+        2 * SUSP_HEAVE_Z * SUSP_HEAVE_W * this.suspHeaveVel) *
+      h;
+    this.suspHeave += this.suspHeaveVel * h;
+
+    /* New-frame longitudinal / lateral speed for slip telemetry. */
     const fx2 = Math.sin(this.yaw);
     const fz2 = Math.cos(this.yaw);
     const rx2 = Math.cos(this.yaw);
     const rz2 = -Math.sin(this.yaw);
     vF = this.vel.x * fx2 + this.vel.z * fz2;
     vL = this.vel.x * rx2 + this.vel.z * rz2;
-    let latRate = spec.latRate * grip;
-    let latLimit = baseLatLimit;
-    if (handbrake) {
-      latRate *= spec.handbrakeLatRate;
-      latLimit *= spec.handbrakeLatLimit;
-    } else if (liftOff) {
-      latRate *= 1.3;
-    }
-    if (grounded && speedAbs > 0.12) {
-      const dv = clamp(vL * latRate * h, -latLimit * h, latLimit * h);
-      vL -= dv;
-    } else if (!grounded) {
-      vL *= 1 - 0.03 * h;
-    }
-    this.vel.x = fx2 * vF + rx2 * vL;
-    this.vel.z = fz2 * vF + rz2 * vL;
-    this.accelLat = this.yawRate * vF;
 
     /* ---------------- Integrate (swept, adaptive substeps) ---------------- */
     this.integrateCollision(h);
@@ -1955,8 +2329,8 @@ export class Car {
 
     /* ---------------- Slip + drift bookkeeping ---------------- */
     const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
-    const rawSlip = clamp(slipAngle / 0.62, 0, 1);
-    this.slip += (rawSlip - this.slip) * Math.min(1, 14 * h);
+    const rawSlip = clamp(slipAngle / SLIP_NORM, 0, 1);
+    this.slip += (rawSlip - this.slip) * Math.min(1, SLIP_SMOOTH_RATE * h);
     const steering = Math.abs(controls.steer) > 0.1;
     this.drifting =
       grounded &&
@@ -2436,6 +2810,12 @@ export class Car {
     passes: number;
     residual: number;
     velocity: [number, number];
+    yawRate: number;
+    frontSlip: number;
+    rearSlip: number;
+    frontWeight: number;
+    handbrakeBlend: number;
+    downforce: number;
   } {
     return {
       accumulator: this.accumulator,
@@ -2448,6 +2828,12 @@ export class Car {
       passes: this.statPasses,
       residual: this.statResidual,
       velocity: [this.vel.x, this.vel.z],
+      yawRate: this.yawRate,
+      frontSlip: this.alphaF,
+      rearSlip: this.alphaR,
+      frontWeight: this.frontWeight,
+      handbrakeBlend: this.handbrakeBlend,
+      downforce: this.downforceNow,
     };
   }
 
@@ -2522,6 +2908,14 @@ export class Car {
    */
   debugSetMotion(vx: number, vz: number): void {
     this.vel.set(finite(vx, 0), 0, finite(vz, 0));
+    this.latFyF = 0;
+    this.latFyR = 0;
+    this.alphaF = 0;
+    this.alphaR = 0;
+    this.axleUseF = 0;
+    this.axleUseR = 0;
+    this.loadTransfer = 0;
+    this.handbrakeBlend = 0;
     this.prevPos.copy(this.pos);
     this.prevYaw = this.yaw;
     this.renderPos.copy(this.pos);
@@ -2912,13 +3306,12 @@ export class Car {
     } else {
       const brake = clamp(controls.brake, 0, 1);
       const throttle = clamp(controls.throttle, 0, 1);
-      // Subtle dive/squat + outward roll from lateral acceleration.
-      const accelPitch = clamp(-this.accelLong * 0.0034, -0.03, 0.035);
-      const accelRoll = clamp(-this.accelLat * 0.004, -0.055, 0.055);
+      // Suspension pitch/roll (dive, squat, body roll) driven by the fixed-step
+      // spring-damper states, plus a small brake/throttle attitude bias.
       const inputBias =
         brake > 0.05 ? 0.012 * clamp(speed / 30, 0, 1) : throttle > 0.05 ? -0.008 * clamp(speed / 30, 0, 1) : 0;
-      pitchTarget += accelPitch + inputBias;
-      rollTarget += accelRoll;
+      pitchTarget += this.suspPitch + inputBias;
+      rollTarget += this.suspRoll;
     }
     pitchTarget = clamp(pitchTarget, -0.26, 0.26);
     rollTarget = clamp(rollTarget, -0.13, 0.13);
@@ -2945,7 +3338,7 @@ export class Car {
     const restY = avgGround + this.spec.rideHeight - STATIC_SAG;
     const heaveTarget = clamp((this.pos.y - restY) * 0.5, -0.055, 0.055);
     this.bodyHeave += (heaveTarget - this.bodyHeave) * k;
-    this.bodyPivot.position.y = this.bodyHeave;
+    this.bodyPivot.position.y = this.bodyHeave + this.suspHeave;
 
     /* Lights + flames. Wrecked cars blink hazards; damaged lamps flicker. */
     const hazardOn = this.wrecked && Math.sin(this.time * Math.PI * 2 * 0.85) > 0;
