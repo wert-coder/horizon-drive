@@ -556,6 +556,7 @@ export class RaceRoom implements DurableObject {
   private readonly ready: Promise<void>;
   private room: StoredRoom;
   private nextTickAt = 0;
+  private alarmRunningAt: number | null = null;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
@@ -717,8 +718,21 @@ export class RaceRoom implements DurableObject {
     this.closeSocket(ws, 1011, 'socket error');
   }
 
-  async alarm(): Promise<void> {
+  async alarm(alarmInfo?: AlarmInvocationInfo): Promise<void> {
     await this.ready;
+    const scheduledTime =
+      alarmInfo && typeof alarmInfo.scheduledTime === 'number' && Number.isFinite(alarmInfo.scheduledTime)
+        ? alarmInfo.scheduledTime
+        : ((await this.state.storage.getAlarm()) ?? Date.now());
+    this.alarmRunningAt = scheduledTime;
+    try {
+      await this.runAlarm(scheduledTime);
+    } finally {
+      this.alarmRunningAt = null;
+    }
+  }
+
+  private async runAlarm(scheduledTime: number): Promise<void> {
     const now = Date.now();
     const expired = this.pruneDisconnected(now);
     const pruned = expired.length > 0;
@@ -765,13 +779,28 @@ export class RaceRoom implements DurableObject {
       if (this.room.phase === 'race' && this.room.tick % PERSIST_EVERY_TICKS === 0) {
         await this.persist();
       }
+      const pending = await this.pendingAlarmAt();
       // Keep the average cadence at 30 Hz across alarm scheduling overhead;
-      // reset after a long pause instead of bursting catch-up ticks.
-      if (this.nextTickAt === 0 || now - this.nextTickAt >= TICK_INTERVAL_MS * 2) {
-        this.nextTickAt = now;
+      // reset after a long pause instead of bursting catch-up ticks. Every
+      // alarm scheduled from inside alarm() must be strictly later than both
+      // Date.now() and the run in flight: a past target clamps to Date.now(),
+      // and SQLite-backed Durable Objects drop setAlarm() calls that land on
+      // the running alarm's millisecond, leaving a stored alarm that never
+      // fires (workerd issue #7915).
+      const floor = Math.max(Date.now(), scheduledTime);
+      if (this.nextTickAt === 0 || floor - this.nextTickAt >= TICK_INTERVAL_MS * 2) {
+        this.nextTickAt = floor;
       }
-      this.nextTickAt += TICK_INTERVAL_MS;
-      await this.state.storage.setAlarm(this.nextTickAt);
+      let nextTickAt = this.nextTickAt + TICK_INTERVAL_MS;
+      if (nextTickAt <= floor) nextTickAt = floor + TICK_INTERVAL_MS;
+      if (pending !== null && pending <= nextTickAt) {
+        // Another event already armed an earlier alarm while this run was in
+        // flight; never push it back.
+        this.nextTickAt = pending;
+        return;
+      }
+      this.nextTickAt = nextTickAt;
+      await this.state.storage.setAlarm(nextTickAt);
     } else {
       await this.scheduleAlarm();
     }
@@ -2031,22 +2060,45 @@ export class RaceRoom implements DurableObject {
     await this.state.storage.put('room', this.room);
   }
 
+  /** Pending alarm time, ignoring the running alarm's deferred-delete value. */
+  private async pendingAlarmAt(): Promise<number | null> {
+    const alarm = await this.state.storage.getAlarm();
+    if (alarm === null) return null;
+    if (this.alarmRunningAt !== null && alarm === this.alarmRunningAt) return null;
+    return alarm;
+  }
+
   private async scheduleAlarm(): Promise<void> {
     if (this.room.players.length === 0) {
+      this.nextTickAt = 0;
       await this.state.storage.deleteAlarm();
       return;
     }
     const now = Date.now();
-    if (this.room.players.some((p) => p.connected)) {
-      await this.state.storage.setAlarm(now + TICK_INTERVAL_MS);
+    const ticking = this.room.players.some((p) => p.connected);
+    let desired: number;
+    if (ticking) {
+      desired = now + TICK_INTERVAL_MS;
+    } else {
+      let nextExpiry = Infinity;
+      for (const p of this.room.players) {
+        const expiry = p.disconnectedAt + RECONNECT_GRACE_MS;
+        if (expiry < nextExpiry) nextExpiry = expiry;
+      }
+      desired = Math.max(now + 25, nextExpiry);
+    }
+    const pending = await this.pendingAlarmAt();
+    if (pending !== null && pending <= desired) {
+      // Keep an earlier pending alarm instead of pushing the tick loop back,
+      // and keep the in-memory tick clock aligned with the alarm that runs.
+      this.nextTickAt = ticking ? pending : 0;
       return;
     }
-    let nextExpiry = Infinity;
-    for (const p of this.room.players) {
-      const expiry = p.disconnectedAt + RECONNECT_GRACE_MS;
-      if (expiry < nextExpiry) nextExpiry = expiry;
-    }
-    await this.state.storage.setAlarm(Math.max(now + 25, nextExpiry));
+    const floor = Math.max(Date.now(), this.alarmRunningAt ?? 0);
+    let target = desired;
+    if (target <= floor) target = floor + (ticking ? TICK_INTERVAL_MS : 25);
+    await this.state.storage.setAlarm(target);
+    this.nextTickAt = ticking ? target : 0;
   }
 
   private async clearRoom(): Promise<void> {
