@@ -2473,6 +2473,11 @@ export class Menus {
     requestAnimationFrame(() => {
       if (!this.open) return;
       const view = this.views[this.current];
+      // Focus may already have moved into this view (for example an input
+      // focused right as the view opened). Don't steal it back to the view
+      // container and drop the user's keystrokes.
+      const active = document.activeElement;
+      if (active && view.contains(active)) return;
       view.focus({ preventScroll: true });
     });
   }
