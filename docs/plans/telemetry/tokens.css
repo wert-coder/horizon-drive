@@ -1,0 +1,171 @@
+/* Horizon Drive — Telemetry UI direction (2026-12-28)
+   tokens.css: every size, color, radius, motion and z value is defined once here.
+   Desktop reference 1920x1080; phone landscape (max-height 520px) is a separate layout. */
+
+:root {
+  /* ── Scale ─────────────────────────────────────────────────────────────
+     --u = clamp(min(width / 1920, height / 1080), 0.75, 1.5), set by app.js.
+     --hud-scale = user HUD scale 80%..130% (settings), multiplies HUD only. */
+  --u: 1;
+  --hud-scale: 1;
+  --hu: calc(var(--u) * var(--hud-scale));
+
+  /* ── Two system sans faces: Avenir Next for UI, DIN Alternate for data ─ */
+  --font-sans: "Avenir Next", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+    system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-data: "DIN Alternate", "DIN Condensed", "Arial Narrow", "Avenir Next",
+    system-ui, sans-serif;
+
+  /* ── Type scale: 12 / 14 / 16 / 20 / 24 / 32 / 48, speed 72 ─────────── */
+  --t12: max(12px, calc(12px * var(--u)));
+  --t14: max(12px, calc(14px * var(--u)));
+  --t16: max(12px, calc(16px * var(--u)));
+  --t20: max(12px, calc(20px * var(--u)));
+  --t24: max(12px, calc(24px * var(--u)));
+  --t32: max(12px, calc(32px * var(--u)));
+  --t48: max(12px, calc(48px * var(--u)));
+  --t-brand: max(40px, calc(60px * var(--u)));
+  --t-speed: max(40px, calc(72px * var(--hu)));
+
+  /* HUD-only type scale (follows --hu, never below 12px) */
+  --hud-12: max(12px, calc(12px * var(--hu)));
+  --hud-14: max(12px, calc(14px * var(--hu)));
+  --hud-16: max(12px, calc(16px * var(--hu)));
+  --hud-20: max(12px, calc(20px * var(--hu)));
+  --hud-24: max(12px, calc(24px * var(--hu)));
+  --hud-32: max(12px, calc(32px * var(--hu)));
+  --hud-48: max(12px, calc(48px * var(--hu)));
+
+  --fw-regular: 500;
+  --fw-strong: 600;
+  --fw-bold: 700;
+
+  /* ── Tracking ───────────────────────────────────────────────────────── */
+  --tr-label: 0.14em;
+  --tr-wide: 0.18em;
+  --tr-data: 0.03em;
+
+  /* ── Spacing: 8px grid, 4px fine detail ─────────────────────────────── */
+  --sp-1: calc(4px * var(--u));
+  --sp-2: calc(8px * var(--u));
+  --sp-3: calc(12px * var(--u));
+  --sp-4: calc(16px * var(--u));
+  --sp-5: calc(20px * var(--u));
+  --sp-6: calc(24px * var(--u));
+  --sp-8: calc(32px * var(--u));
+  --sp-10: calc(40px * var(--u));
+  --sp-12: calc(48px * var(--u));
+
+  /* ── Layout ─────────────────────────────────────────────────────────── */
+  --margin: calc(32px * var(--u));
+  --menu-w: clamp(360px, calc(420px * var(--u)), 480px);
+  --btn-h: max(48px, calc(48px * var(--u)));
+  --btn-primary-h: max(56px, calc(56px * var(--u)));
+  --minimap: max(160px, calc(220px * var(--hu)));
+  --icon-24: max(20px, calc(24px * var(--u)));
+  --icon-20: max(18px, calc(20px * var(--u)));
+  --icon-16: max(14px, calc(16px * var(--u)));
+
+  /* ── Surfaces: carbon void + soft glass ─────────────────────────────── */
+  --c-void: #0c0d0f;
+  --c-void-2: #111316;
+  /* Panel alpha ≥ 0.92 keeps every text token ≥ 4.5:1 over pure white. */
+  --c-panel: rgba(10, 11, 13, 0.92);
+  --c-panel-strong: rgba(9, 10, 12, 0.96);
+  --c-panel-soft: rgba(10, 11, 13, 0.88);
+  --c-raised: rgba(255, 255, 255, 0.055);
+  --c-raised-hover: rgba(255, 255, 255, 0.1);
+  --c-raised-press: rgba(255, 255, 255, 0.15);
+  --c-inset: rgba(0, 0, 0, 0.3);
+  --c-border: rgba(255, 255, 255, 0.14);
+  --c-border-strong: rgba(255, 255, 255, 0.24);
+  --c-rule: rgba(255, 255, 255, 0.12);
+  --c-rule-soft: rgba(255, 255, 255, 0.08);
+
+  /* ── Text: carbon white with three quiet steps ──────────────────────── */
+  --c-text: #f3f3f0;
+  --c-text-2: #c9ccd0;
+  --c-text-3: #a8adb5;
+  --c-text-inverse: #160805;
+
+  /* ── One accent: original Horizon orange; semantics for everything else ─ */
+  --c-accent: #ff6a3d;
+  --c-accent-bright: #ff835c;
+  --c-accent-press: #e8552a;
+  --c-accent-ink: #160805;
+  --c-accent-soft: rgba(255, 106, 61, 0.16);
+  --c-accent-line: rgba(255, 106, 61, 0.55);
+  --c-accent-grad: linear-gradient(180deg, #ff7c52 0%, #ff6a3d 100%);
+  --c-danger: #ff8a8a;
+  --c-danger-solid: #cf2f37;
+  --c-danger-press: #b2272e;
+  --c-danger-soft: rgba(207, 47, 55, 0.18);
+  --c-danger-line: rgba(255, 138, 138, 0.5);
+  --c-warning: #ffc56b;
+  --c-warning-soft: rgba(255, 197, 107, 0.14);
+  --c-warning-line: rgba(255, 197, 107, 0.45);
+  --c-gain: #55e39a;
+  --c-gain-soft: rgba(85, 227, 154, 0.12);
+  --c-gain-line: rgba(85, 227, 154, 0.4);
+
+  /* ── Radii: 4px corners, quieter 3/2 details ────────────────────────── */
+  --r-panel: 4px;
+  --r-control: 4px;
+  --r-chip: 3px;
+  --r-xs: 2px;
+  --r-round: 999px;
+
+  /* ── Motion: 150 / 200 / 250 ms, one ease ───────────────────────────── */
+  --dur-fast: 150ms;
+  --dur-med: 200ms;
+  --dur-slow: 250ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* ── Focus: white ring + accent variant ─────────────────────────────── */
+  --focus-ring: 0 0 0 2px #0c0d0f, 0 0 0 4px #f3f3f0;
+  --focus-ring-accent: 0 0 0 2px #0c0d0f, 0 0 0 4px #ff835c;
+
+  /* ── Glass / elevation ──────────────────────────────────────────────── */
+  --blur: 10px;
+  --shadow-panel: 0 18px 44px rgba(0, 0, 0, 0.42);
+  --sheen-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+
+  /* ── Z layers ───────────────────────────────────────────────────────── */
+  --z-backdrop: 0;
+  --z-screen: 1;
+  --z-hud: 10;
+  --z-overlay: 20;
+  --z-toast: 30;
+  --z-modal: 40;
+}
+
+/* Phone landscape is a separate layout: 16px margins (+ safe areas),
+   48px touch targets, 8px spacing, 128px minimap, 40px speed. */
+html[data-layout="phone"] {
+  --margin: 16px;
+  --phone-safe-l: max(16px, env(safe-area-inset-left, 0px));
+  --phone-safe-r: max(16px, env(safe-area-inset-right, 0px));
+  --phone-safe-t: max(16px, env(safe-area-inset-top, 0px));
+  --phone-safe-b: max(16px, env(safe-area-inset-bottom, 0px));
+  --btn-h: 48px;
+  --btn-primary-h: 48px;
+  --menu-w: 100%;
+  --minimap: 128px;
+  --t-speed: 40px;
+  --t-brand: 36px;
+}
+
+/* Reduced motion: slides, pulses and transforms become quick fades. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0.01ms;
+    --dur-med: 0.01ms;
+    --dur-slow: 0.01ms;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
