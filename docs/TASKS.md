@@ -362,6 +362,23 @@ Release train (2026-12-26):
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
       race QA, release v0.8.0
 
+### Open pre-release QA issues (v0.8.0)
+
+Surfaced during the post-reconciliation-fix 20-run serial `qa:race` batch:
+3 of 20 runs failed in these unrelated checks; all three passed on isolated
+rerun (102/102). Investigate and classify as test timing vs player-visible
+bug before any production release; no fix applied yet.
+
+- [ ] W23-QA-01 Driver name arrived as `QuickC` instead of `QuickCat` — run
+      16 failed 3 browser checks (third-driver roster, READY broadcast,
+      remote body styles) after the joining client was recorded as `QuickC`;
+      passed on rerun (102/102). Classify as test timing vs player-visible
+      name/input bug before release.
+- [ ] W23-QA-02 Raw WebSocket reconnect `W22-G2` timed out — runs 17–18 failed
+      with `timeout waiting for G2 state accepted (W22-G2) after []` in the
+      raw reconnect check; passed on rerun (102/102). Classify as test timing
+      vs player-visible reconnect bug before release.
+
 ## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
 
 - [x] W12-01 Shared pure modules: `vehicle-specs`, `damage-rules`,
