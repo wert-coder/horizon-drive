@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "check": "tsc --noEmit",
     "check:worker": "tsc -p worker/tsconfig.json --noEmit",
+    "test:worker": "node --test scripts/test-race-room-alarm.mjs",
     "qa": "node scripts/qa-smoke.mjs",
     "qa:sprint": "node scripts/qa-sprint.mjs",
     "qa:aaa": "node scripts/qa-aaa.mjs",
