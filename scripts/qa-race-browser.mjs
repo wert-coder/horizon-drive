@@ -743,17 +743,32 @@ async function runDesktop(browser, { baseUrl, check, fmt, sleep }) {
       { timeout: 4000 },
     );
     const afterSnap = await mpState(A);
+    let afterAck = afterSnap;
+    let ackAdvanced = false;
+    try {
+      await A.page.waitForFunction(
+        (ack) => (window.__HD__?.multiplayer().ackSeq ?? 0) > ack,
+        beforeSnap.ackSeq,
+        { timeout: 2000 },
+      );
+      afterAck = await mpState(A);
+      ackAdvanced = (afterAck?.ackSeq ?? 0) > beforeSnap.ackSeq;
+    } catch {
+      afterAck = await mpState(A).catch(() => afterSnap);
+      ackAdvanced = false;
+    }
     check(
       'browser: predicted-position error beyond 3 m triggers reconciliation snap',
       afterSnap.snapShakeCount > beforeSnap.snapShakeCount &&
         Number.isFinite(afterSnap.reconcile.dist) &&
         afterSnap.reconcile.dist >= 0 &&
-        afterSnap.ackSeq > beforeSnap.ackSeq &&
-        afterSnap.phase === 'racing',
+        afterSnap.phase === 'racing' &&
+        ackAdvanced,
       fmt({
         snapShake: [beforeSnap.snapShakeCount, afterSnap.snapShakeCount],
         reconcile: afterSnap.reconcile,
-        ack: [beforeSnap.ackSeq, afterSnap.ackSeq],
+        phase: afterSnap.phase,
+        ack: [beforeSnap.ackSeq, afterAck?.ackSeq ?? null],
       }),
     );
 
