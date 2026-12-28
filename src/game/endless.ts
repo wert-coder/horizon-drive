@@ -248,10 +248,10 @@ function pushCircleCollider(
  * jumps rebuild identical bridges anywhere. */
 const BRIDGE_PERIOD = 1600;
 const BRIDGE_PHASE = 760;
-const BRIDGE_RAMP = 210;
-const BRIDGE_DECK = 260;
+const BRIDGE_RAMP = 135;
+const BRIDGE_DECK = 180;
 const BRIDGE_SPAN = BRIDGE_RAMP * 2 + BRIDGE_DECK;
-const BRIDGE_HEIGHT = 13;
+const BRIDGE_HEIGHT = 17;
 const BRIDGE_DEPTH = 1.75;
 const BRIDGE_HALF_SPAN = ROAD_HALF + 2.35;
 const BRIDGE_DIP = 4.6;

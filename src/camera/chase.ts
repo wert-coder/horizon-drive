@@ -26,8 +26,8 @@ const CHASE_BACK_SPEED = 0.15;
 const CHASE_HEIGHT = 2.5;
 const CHASE_HEIGHT_SPEED = 0.1;
 const CHASE_LOOK = 6.8;
-const CHASE_FOV_KICK = 11.0;
-const CHASE_OMEGA = 12;
+const CHASE_FOV_KICK = 22.0;
+const CHASE_OMEGA = 12.5;
 const CHASE_CLEAR = 0.95;
 
 /* Mode 1 — far. */
@@ -36,8 +36,8 @@ const FAR_BACK_SPEED = 0.4;
 const FAR_HEIGHT = 4.7;
 const FAR_HEIGHT_SPEED = 0.4;
 const FAR_LOOK = 9.5;
-const FAR_FOV_KICK = 9.0;
-const FAR_OMEGA = 9;
+const FAR_FOV_KICK = 17.5;
+const FAR_OMEGA = 9.5;
 const FAR_CLEAR = 1.15;
 
 /* Mode 2 — hood. */
@@ -54,7 +54,7 @@ const HOOD_LOOK_REACH = 24;
 const HOOD_LOOK_UP = 0.55;
 /** Look-into-corner lateral shift at full lock (m): + steer is left. */
 const HOOD_LOOK_STEER = 3.6;
-const HOOD_FOV_KICK = 10;
+const HOOD_FOV_KICK = 14.0;
 const HOOD_CLEAR = 0.35;
 
 /* Camera boom vs solid props. The boom sphere is tested along the line from
@@ -67,15 +67,15 @@ const CAM_BOOM_MIN = 0.9;
 /* Mode 3 — driver eye (first-person cockpit). */
 /** Resting downward pitch (~2.0 deg): level horizon, clear windscreen. */
 const DRIVER_PITCH_DOWN = 0.035;
-/** Max extra speed FOV kick inside the cockpit (kept small for comfort). */
-const DRIVER_FOV_KICK = 4.0;
+/** Max extra speed FOV kick inside the cockpit for real high-speed tunnel/bridge rush. */
+const DRIVER_FOV_KICK = 11.5;
 /** How much of the FOV slider delta applies to the cockpit lens. */
-const DRIVER_SLIDER_WEIGHT = 0.5;
+const DRIVER_SLIDER_WEIGHT = 0.6;
 /** Look-into-corner yaw per radian of steering angle (+ left). */
-const DRIVER_LOOK_YAW = 0.08;
+const DRIVER_LOOK_YAW = 0.14;
 /** Slip-angle look hint (rad per m/s of lateral velocity). */
-const DRIVER_LOOK_SIDE = 0.012;
-const DRIVER_LOOK_MAX = 0.12;
+const DRIVER_LOOK_SIDE = 0.022;
+const DRIVER_LOOK_MAX = 0.2;
 /** Head lean against lateral g (rad, clamped). */
 const DRIVER_HEAD_GAIN = 0.0012;
 const DRIVER_HEAD_MAX = 0.035;
@@ -99,9 +99,9 @@ const SPRING_ZETA = 1.05;
 const SPRING_SUBSTEP = 1 / 90;
 const YAW_FOLLOW = 16;
 const LEAN_RATE = 6;
-const LEAN_ACCEL = 0.0017;
-const LEAN_HOOD = 0.0022;
-const LEAN_MAX = 0.05;
+const LEAN_ACCEL = 0.0028;
+const LEAN_HOOD = 0.0032;
+const LEAN_MAX = 0.075;
 
 /* Impact shake only. A constant speed rumble reads as camera shake rather
  * than speed; speed feel now comes from FOV zoom + the motion-blur pass. */
@@ -589,8 +589,9 @@ export class ChaseCamera {
     this.impact *= Math.exp(-SHAKE_DECAY * step);
     if (this.impact < 0.001) this.impact = 0;
 
-    /* FOV: speed kick on top of the base FOV, eased (settings-safe). */
-    const target = this.targetFov(speedKph, !!t.boosting);
+    /* FOV: speed kick + boost punch + airborne widening, eased. */
+    const airBonus = t.airborne && this.mode !== 3 ? Math.min(7.5, (t.airTime ?? 0) * 5.0) : 0;
+    const target = this.targetFov(speedKph, !!t.boosting) + airBonus;
     this.fov += (target - this.fov) * (1 - Math.exp(-FOV_RATE * step));
     this.applyCamera(true);
   }
@@ -611,7 +612,7 @@ export class ChaseCamera {
     }
     const kick =
       this.mode === 2 ? HOOD_FOV_KICK : this.mode === 1 ? FAR_FOV_KICK : CHASE_FOV_KICK;
-    const boostKick = boosting && this.mode !== 2 ? 3.0 : 0;
+    const boostKick = boosting && this.mode !== 2 ? 5.5 : 0;
     return clamp(this.baseFov + sp * kick + boostKick, 40, 108);
   }
 

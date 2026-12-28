@@ -22,6 +22,8 @@ import {
 } from '../shared/collision';
 import { environmentState, registerWorldTick, type EnvironmentState } from './sky';
 import type { Roads } from './roads';
+import { isBridgeCoord } from './roads';
+import { SEA_LEVEL } from './terrain';
 
 /**
  * World dressing: layered instanced forests and shrubs, boulder outcrops,
@@ -88,7 +90,7 @@ const SEED_BOUNDARY = 0x9e3779b1;
  * Matching thin capsule colliders run along the inner face so boundary
  * contacts carry real inward normals instead of the old invisible center
  * clamp. PLAYABLE_HALF keeps resets/teleports just inside the visible wall. */
-const BOUNDARY_LIMIT = 1908;
+const BOUNDARY_LIMIT = 3060;
 const BOUNDARY_TUBE = 0.05;
 const BOUNDARY_PLAYABLE_HALF = BOUNDARY_LIMIT - 1.2;
 
@@ -3069,6 +3071,7 @@ export class PropSystem implements ColliderWorld {
       const x = rand(rng, -half, half);
       const z = rand(rng, -half, half);
       const y = this.world.heightAt(x, z);
+      if (y < SEA_LEVEL + 1.2 || isBridgeCoord(x, z)) continue;
 
       // Denser at mid elevations, sparse above y > 70.
       const elevT = (y - minH) / span;
@@ -3150,6 +3153,7 @@ export class PropSystem implements ColliderWorld {
       const x = rand(rng, -half, half);
       const z = rand(rng, -half, half);
       const y = this.world.heightAt(x, z);
+      if (y < SEA_LEVEL + 1.0 || isBridgeCoord(x, z)) continue;
       if (this.world.normalAt(x, z, this.normalScratch).y < SHRUB_MAX_SLOPE_NORMAL_Y) continue;
       if (!this.isClearOfRoads(x, z, 4.5)) continue;
       if (this.overlapsSpot(x, z, 1.5)) continue;
@@ -3191,6 +3195,7 @@ export class PropSystem implements ColliderWorld {
       const x = rand(rng, -half, half);
       const z = rand(rng, -half, half);
       const y = this.world.heightAt(x, z);
+      if (y < SEA_LEVEL + 0.6 || isBridgeCoord(x, z)) continue;
       const ny = this.world.normalAt(x, z, this.normalScratch).y;
       if (ny < ROCK_MAX_SLOPE_NORMAL_Y) continue;
       if (!this.isClearOfRoads(x, z, ROCK_ROAD_CLEARANCE)) continue;
@@ -3333,6 +3338,7 @@ export class PropSystem implements ColliderWorld {
             if (this.world.surfaceAt(x, z) === 'asphalt') continue;
             if (this.world.normalAt(x, z, this.normalScratch).y < 0.68) continue;
             const y = this.world.heightAt(x, z);
+            if (y < SEA_LEVEL + 1.0 || isBridgeCoord(x, z)) continue;
             const scale = shoulderWeeds
               ? rand(rng, 0.45, 0.78)
               : rand(rng, 0.85, 1.6);
@@ -3610,6 +3616,9 @@ export class PropSystem implements ColliderWorld {
           const mz = (az + bz) * 0.5;
           const skip =
             open ||
+            isBridgeCoord(ax, az) ||
+            isBridgeCoord(bx, bz) ||
+            isBridgeCoord(mx, mz) ||
             this.nearOpenRoadEnd(mx, mz, 6) ||
             this.overRoadway(ax, az, 1) ||
             this.overRoadway(bx, bz, 1) ||

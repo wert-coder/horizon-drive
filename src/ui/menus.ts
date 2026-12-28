@@ -165,13 +165,13 @@ const MENU_HTML = `
       <div class="hd-title-content">
         <div class="hd-title-lockup">
           <div class="hd-kicker hd-reveal" style="--d: 0ms">
-            <span class="hd-kicker-line"></span>OPEN WORLD DRIVING
+            <span class="hd-kicker-line"></span>AMALFI COAST &middot; 6.4 KM
           </div>
           <h1 class="hd-title-brand hd-reveal" style="--d: 70ms">
             <span class="hd-title-brand-main">HORIZON</span>
-            <span class="hd-title-brand-alt">DRIVE</span>
+            <span class="hd-title-brand-alt">GP</span>
           </h1>
-          <p class="hd-tagline hd-reveal" style="--d: 130ms">Endless roads. Zero limits.</p>
+          <p class="hd-tagline hd-reveal" style="--d: 130ms">Cliffside switchbacks, tunnels, bridges, and pure speed.</p>
           <div class="hd-title-meta hd-reveal" style="--d: 180ms" aria-hidden="true">
             <span>PROCEDURAL WORLD</span><i></i>
             <span>ENDLESS HIGHWAY</span><i></i>
@@ -607,7 +607,7 @@ const MENU_HTML = `
       <div class="hd-scrim hd-garage-scrim" aria-hidden="true"></div>
       <div class="hd-garage-wrap">
         <div class="hd-garage-stage" aria-hidden="true">
-          <span class="hd-garage-stage-tag">LIVE 3D PREVIEW</span>
+          <span class="hd-garage-stage-tag">DRAG TO ORBIT &middot; SCROLL TO ZOOM</span>
           <span class="hd-garage-stage-frame"></span>
         </div>
         <div class="hd-garage-card">
@@ -2473,6 +2473,11 @@ export class Menus {
     requestAnimationFrame(() => {
       if (!this.open) return;
       const view = this.views[this.current];
+      // Focus may already have moved into this view (for example an input
+      // focused right as the view opened). Don't steal it back to the view
+      // container and drop the user's keystrokes.
+      const active = document.activeElement;
+      if (active && view.contains(active)) return;
       view.focus({ preventScroll: true });
     });
   }

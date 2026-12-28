@@ -1256,6 +1256,7 @@ export class TrafficSystem {
     if (!all || all.length === 0) return;
     let candidates: RoadSpline[] = [];
     for (let i = 0; i < all.length; i++) {
+      if (all[i].id.includes('rally')) continue;
       if (all[i].samples.length >= 2 && all[i].length > 1) candidates.push(all[i]);
     }
     if (candidates.length === 0) return;

@@ -1,12 +1,18 @@
 import './ui.css';
+import './broadcast.css';
 import type {
   HudData,
   RaceHudData,
   RaceStandingHud,
   RoadQuery,
   RoadSpline,
+  StuntRampMarker,
   WorldSampler,
 } from '../core/types';
+import type { GpsRoute } from '../navigation/gps';
+import { SEA_LEVEL } from '../world/terrain';
+import { bakeSatelliteBasemap, drawRoadNetwork } from '../world/satellite-map';
+import type { TunnelSegmentInfo } from '../world/amalfi';
 import { formatRaceTime } from '../shared/race-rules';
 import {
   barrierOffset,
@@ -977,6 +983,27 @@ export class HUD {
   private mapScaleBarPx = 0;
   private mapFocusX = 0;
   private mapFocusZ = 0;
+  private rampMarkers: readonly StuntRampMarker[] = [];
+  private tunnelInfos: ReadonlyArray<TunnelSegmentInfo> = [];
+  private radarReliefCanvas: HTMLCanvasElement | null = null;
+  private radarHeading = 0;
+  private radarViewMeters = 280;
+  private gpsRoute: GpsRoute | null = null;
+  private trafficProvider: ((out: number[]) => void) | null = null;
+  private readonly radarTrafficScratch: number[] = [];
+  private lastSpeedKph = 0;
+  private lastBiomeLabel = 'EMERALD VALLEY';
+  private mapDragMoved = false;
+  private mapPeekOpen = false;
+  private mapPeekEl: HTMLElement | null = null;
+  private mapPeekCanvas: HTMLCanvasElement | null = null;
+  private mapPeekCtx: CanvasRenderingContext2D | null = null;
+  private mapCornerEl: HTMLElement | null = null;
+  private mapSizePx = 184;
+  private mapLeftPx = 18;
+  private mapBottomPx = 18;
+  private onKeyDownPeek: ((e: KeyboardEvent) => void) | null = null;
+  private onKeyUpPeek: ((e: KeyboardEvent) => void) | null = null;
   private endlessMap: EndlessMapSource | null = null;
   private readonly endlessRoad: number[] = [];
   private readonly endlessTraffic: number[] = [];
@@ -1002,7 +1029,7 @@ export class HUD {
     private roads: RoadQuery,
     private world: WorldSampler,
   ) {
-    this.root.classList.add('hd-root');
+    this.root.classList.add('hd-root', 'bgp-mode');
     this.root.setAttribute('aria-hidden', 'true');
     this.root.innerHTML = `
       <div class="hd-vignette" aria-hidden="true"></div>
@@ -1110,11 +1137,16 @@ export class HUD {
         <div class="hd-map">
           <span class="hd-map-mode" aria-hidden="true">ENDLESS</span>
           <canvas class="hd-map-canvas" width="440" height="440"></canvas>
+          <button type="button" class="bgp-map-resize" title="Drag to resize map" aria-label="Resize map">↘</button>
         </div>
         <div class="hd-distance">
-          <span class="hd-distance-label">DISTANCE</span>
+          <span class="hd-distance-label">MAP [M] &middot; HOLD [B]</span>
           <span class="hd-distance-value">0.0 <i>KM</i></span>
         </div>
+      </div>
+      <div class="bgp-map-peek" aria-hidden="true">
+        <canvas width="640" height="640"></canvas>
+        <div class="bgp-map-peek-cap">RELEASE [B] TO CLOSE &middot; [M] FULL MAP &amp; FAST TRAVEL</div>
       </div>
 
       <div class="hd-corner hd-br">
@@ -1222,6 +1254,11 @@ export class HUD {
 
     this.gaugeCtx = this.gaugeCanvas.getContext('2d');
     this.mapCtx = this.mapCanvas.getContext('2d');
+    this.mapCornerEl = this.root.querySelector<HTMLElement>('.hd-corner.hd-bl');
+    this.mapPeekEl = this.root.querySelector<HTMLElement>('.bgp-map-peek');
+    this.mapPeekCanvas = this.root.querySelector<HTMLCanvasElement>('.bgp-map-peek canvas');
+    this.mapPeekCtx = this.mapPeekCanvas?.getContext('2d') ?? null;
+    this.initDraggableResizableMap();
     this.ensureGauge();
     this.ensureMap();
   }
@@ -1398,11 +1435,30 @@ export class HUD {
 
     if (now - this.lastMapDraw >= MAP_INTERVAL_MS) {
       this.lastMapDraw = now;
+      this.lastSpeedKph = speedKph;
+      const b = telemetry.biome ?? 'valley';
+      this.lastBiomeLabel =
+        b === 'alpine'
+          ? 'ALPINE PASS'
+          : b === 'canyon'
+            ? 'RED-ROCK CANYON'
+            : b === 'coast'
+              ? 'GOLDEN BAY'
+              : b === 'town'
+                ? 'HILL TOWN'
+                : b === 'highway'
+                  ? 'COASTAL HWY'
+                  : b === 'circuit'
+                    ? 'HORIZON RING'
+                    : b === 'endless'
+                      ? 'ENDLESS HWY'
+                      : 'EMERALD VALLEY';
       const px = finiteOr(telemetry.position?.x, 0);
       const pz = finiteOr(telemetry.position?.z, 0);
       const fx = finiteOr(telemetry.forward?.x, 0);
       const fz = finiteOr(telemetry.forward?.z, 1);
       this.drawMinimap(px, pz, fx, fz, this.drifting);
+      if (this.mapPeekOpen) this.drawPeekMap(px, pz, fx, fz);
     }
   }
 
@@ -2757,14 +2813,17 @@ export class HUD {
     this.mapChrome = canvas;
   }
 
+  private ensureRadarRelief(): HTMLCanvasElement {
+    if (this.radarReliefCanvas) return this.radarReliefCanvas;
+    // High-resolution satellite hillshade basemap (640px for crisp zoom)
+    this.radarReliefCanvas = bakeSatelliteBasemap(640, this.world, SEA_LEVEL);
+    return this.radarReliefCanvas;
+  }
+
   private drawMinimap(px: number, pz: number, fx: number, fz: number, drifting: boolean): void {
     const ctx = this.mapCtx;
     if (!ctx) return;
     const endless = this.endlessMap;
-    if (!endless) {
-      this.rebuildMapImage();
-      if (!this.mapImage) return;
-    }
 
     const { mapW: w, mapH: h, mapDpr: dpr } = this;
     const cx = w / 2;
@@ -2779,7 +2838,7 @@ export class HUD {
     ctx.beginPath();
     ctx.arc(cx, cy, radius - 2, 0, TAU);
     ctx.clip();
-    ctx.fillStyle = '#070c14';
+    ctx.fillStyle = '#090e16';
     ctx.fillRect(0, 0, w, h);
 
     if (endless && endless.closedLoop && endless.fillMapOutline) {
@@ -2789,73 +2848,468 @@ export class HUD {
     }
     if (endless) {
       this.drawEndlessMap(ctx, endless, px, pz, w, h);
-    } else {
-      const image = this.mapImage;
-      if (!image) {
-        ctx.restore();
-        return;
+      ctx.restore();
+      if (this.mapChrome) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.drawImage(this.mapChrome, 0, 0, w, h);
       }
-      const crop = MAP_VIEW_METERS * this.mapScale;
-      const offset = this.mapWorldSize / 2;
-      const maxS = Math.max(0, image.width - crop);
-      const sx = Math.max(0, Math.min(maxS, (px + offset) * this.mapScale - crop / 2));
-      const sy = Math.max(0, Math.min(maxS, (pz + offset) * this.mapScale - crop / 2));
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(image, sx, sy, crop, crop, 0, 0, w, h);
-      // World position at the centre of the (clamped) crop, so the player
-      // arrow slides off-centre near the world edge instead of the map
-      // stretching or showing blank pixels.
-      this.mapFocusX = (sx + crop / 2) / this.mapScale - offset;
-      this.mapFocusZ = (sy + crop / 2) / this.mapScale - offset;
+      return;
     }
 
-    // Player arrow. North is world -Z, so screen up is -Z.
-    const heading = Math.atan2(fx, -fz);
-    const pxPerM = w / MAP_VIEW_METERS;
-    const arrowX = cx + (px - this.mapFocusX) * pxPerM;
-    const arrowY = cy + (pz - this.mapFocusZ) * pxPerM;
-    ctx.save();
-    ctx.translate(arrowX, arrowY);
-    ctx.rotate(heading);
+    // ── Heading-Up Rotating Topographic GPS Radar ──
+    const targetHeading = Math.atan2(fx, -fz);
+    let dh = targetHeading - this.radarHeading;
+    while (dh > Math.PI) dh -= TAU;
+    while (dh < -Math.PI) dh += TAU;
+    this.radarHeading += dh * 0.22;
 
-    // Heading cone.
+    // Speed-scaled radar range: tighter at low speed, wider on expressway
+    const targetView = 250 + Math.min(260, Math.max(0, this.lastSpeedKph) * 1.15);
+    this.radarViewMeters += (targetView - this.radarViewMeters) * 0.14;
+
+    const pxPerM = w / this.radarViewMeters;
+    const worldSize = this.world.size || 4000;
+    const halfWorld = worldSize * 0.5;
+    const relief = this.ensureRadarRelief();
+    const reliefScale = relief.width / worldSize;
+
+    // Place player slightly below center so more road ahead is visible
+    const playerScreenY = cy + radius * 0.22;
+    this.mapFocusX = px;
+    this.mapFocusZ = pz;
+
+    ctx.save();
+    ctx.translate(cx, playerScreenY);
+    ctx.rotate(-this.radarHeading);
+
+    // 1) Topographic ocean + contour basemap rotated smoothly with heading
+    ctx.imageSmoothingEnabled = true;
+    const drawW = worldSize * pxPerM;
+    const drawH = worldSize * pxPerM;
+    ctx.drawImage(
+      relief,
+      0,
+      0,
+      relief.width,
+      relief.height,
+      (-halfWorld - px) * pxPerM,
+      (-halfWorld - pz) * pxPerM,
+      drawW,
+      drawH,
+    );
+    void reliefScale;
+
+    // 2) Crisp live vector road network (bridges, rock tunnels, gravel rally stages)
+    drawRoadNetwork(
+      ctx,
+      this.roads,
+      this.tunnelInfos,
+      worldSize,
+      halfWorld,
+      w,
+      (wx, wz) => [(wx - px) * pxPerM, (wz - pz) * pxPerM],
+      Math.max(0.85, Math.min(1.65, pxPerM * 1.45)),
+      2,
+    );
+
+    // 3) Active GPS route ribbon (Horizon Cyan)
+    const route = this.gpsRoute;
+    if (route && route.points.length >= 2) {
+      ctx.beginPath();
+      for (let i = 0; i < route.points.length; i++) {
+        const rx = (route.points[i][0] - px) * pxPerM;
+        const ry = (route.points[i][1] - pz) * pxPerM;
+        if (i === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.lineWidth = 8.5;
+      ctx.stroke();
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 3.6;
+      ctx.stroke();
+    }
+
+    // 4) Live traffic blips
+    if (this.trafficProvider) {
+      this.radarTrafficScratch.length = 0;
+      this.trafficProvider(this.radarTrafficScratch);
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.78)';
+      for (let i = 0; i < this.radarTrafficScratch.length; i += 4) {
+        const tx = (this.radarTrafficScratch[i] - px) * pxPerM;
+        const tz = (this.radarTrafficScratch[i + 1] - pz) * pxPerM;
+        if (Math.hypot(tx, tz) > radius * 1.4) continue;
+        ctx.beginPath();
+        ctx.arc(tx, tz, 2.3, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    // 5) Stunt jump ramp chevrons
+    if (this.rampMarkers.length > 0) {
+      for (let i = 0; i < this.rampMarkers.length; i++) {
+        const rm = this.rampMarkers[i];
+        const rx = (rm.x - px) * pxPerM;
+        const ry = (rm.z - pz) * pxPerM;
+        if (Math.hypot(rx, ry) > radius * 1.45) continue;
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(Math.atan2(Math.sin(rm.yaw), -Math.cos(rm.yaw)));
+        ctx.beginPath();
+        ctx.moveTo(0, -6);
+        ctx.lineTo(5, 4);
+        ctx.lineTo(0, 1.5);
+        ctx.lineTo(-5, 4);
+        ctx.closePath();
+        ctx.fillStyle = rm.kind === 'mega' || rm.kind === 'step-up' ? '#ff5e2b' : '#ff9f1c';
+        ctx.fill();
+        ctx.strokeStyle = '#05070c';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 6) Active GPS destination pin
+    if (route?.waypoint) {
+      const wx = (route.waypoint.x - px) * pxPerM;
+      const wy = (route.waypoint.z - pz) * pxPerM;
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.fillStyle = '#22d3ee';
+      ctx.strokeStyle = '#05070c';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, -7);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(0, 7);
+      ctx.lineTo(-6, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore(); // undo radar rotation
+
+    // Fixed forward-pointing player chevron & FOV cone
+    ctx.save();
+    ctx.translate(cx, playerScreenY);
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.arc(0, 0, 30, -Math.PI / 2 - 0.36, -Math.PI / 2 + 0.36);
+    ctx.arc(0, 0, 34, -Math.PI / 2 - 0.38, -Math.PI / 2 + 0.38);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(77, 216, 255, 0.075)';
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.11)';
     ctx.fill();
 
     if (drifting) {
       ctx.beginPath();
       ctx.arc(0, 0, 14, 0, TAU);
-      ctx.strokeStyle = 'rgba(255, 106, 61, 0.5)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(255, 94, 43, 0.65)';
+      ctx.lineWidth = 1.4;
       ctx.stroke();
     }
 
-    ctx.shadowColor = 'rgba(77, 216, 255, 0.9)';
-    ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.moveTo(0, -9);
-    ctx.lineTo(6, 6);
-    ctx.lineTo(0, 3);
-    ctx.lineTo(-6, 6);
+    ctx.moveTo(0, -9.5);
+    ctx.lineTo(6.5, 6.5);
+    ctx.lineTo(0, 3.2);
+    ctx.lineTo(-6.5, 6.5);
     ctx.closePath();
-    ctx.fillStyle = '#f8faff';
+    ctx.fillStyle = '#f8fafc';
     ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = ACCENT_2;
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#ff5e2b';
+    ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
 
-    ctx.restore();
+    // Subtle radial bezel vignette & crisp border ring
+    const vig = ctx.createRadialGradient(cx, cy, radius * 0.62, cx, cy, radius);
+    vig.addColorStop(0, 'rgba(6, 10, 18, 0)');
+    vig.addColorStop(1, 'rgba(6, 10, 18, 0.72)');
+    ctx.fillStyle = vig;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, TAU);
+    ctx.fill();
 
-    if (this.mapChrome) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.drawImage(this.mapChrome, 0, 0, w, h);
+    ctx.restore(); // undo circle clip
+
+    // Outer metallic compass bezel + orbiting North indicator
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius - 1.5, 0, TAU);
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Orbiting North badge matching radar rotation
+    const nAng = -Math.PI / 2 - this.radarHeading;
+    const nx = cx + Math.cos(nAng) * (radius - 10);
+    const ny = cy + Math.sin(nAng) * (radius - 10);
+    ctx.fillStyle = '#ff5e2b';
+    ctx.beginPath();
+    ctx.arc(nx, ny, 7.5, 0, TAU);
+    ctx.fill();
+    ctx.font = `700 8px ${FONT_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('N', nx, ny + 0.5);
+
+    // Compact bottom radar label: GPS distance or current biome
+    ctx.font = `700 8px ${FONT_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (route?.waypoint) {
+      const dm = route.distanceM;
+      const dTxt = dm < 1000 ? `${Math.round(dm)} M` : `${(dm / 1000).toFixed(1)} KM`;
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText(`GPS · ${dTxt}`, cx, h - 13);
+    } else {
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.68)';
+      ctx.fillText(`${this.lastBiomeLabel}`, cx, h - 13);
     }
+    this.mapScaleMetres = Math.round(this.radarViewMeters / 4);
+    this.mapScaleBarPx = w / 4;
+  }
+
+  /** Register engineered stunt ramp markers for minimap rendering. */
+  setRampMarkers(markers: readonly StuntRampMarker[]): void {
+    this.rampMarkers = markers;
+  }
+
+  /** Supply rock tunnel centerline segments for radar map overlay. */
+  setTunnels(tunnels: ReadonlyArray<TunnelSegmentInfo>): void {
+    this.tunnelInfos = tunnels;
+  }
+
+  /** Supply active GPS route polyline for cyan radar navigation ribbon. */
+  setGpsRoute(route: GpsRoute | null): void {
+    this.gpsRoute = route;
+  }
+
+  /** Supply live traffic positions `(x, z, yaw, kind)` packed into scratch array. */
+  setTrafficProvider(fn: ((out: number[]) => void) | null): void {
+    this.trafficProvider = fn;
+  }
+
+  /** Clickable radar affordance opens the full-screen interactive World Map (M). */
+  setOnMapClick(fn: (() => void) | null): void {
+    this.mapEl.style.pointerEvents = fn ? 'auto' : 'none';
+    this.mapEl.style.cursor = fn ? 'grab' : 'default';
+    this.mapEl.title = fn ? 'Drag to move · Click for Full Map [M]' : '';
+    this.mapEl.onclick = fn
+      ? () => {
+          if (this.mapDragMoved) {
+            this.mapDragMoved = false;
+            return;
+          }
+          fn();
+        }
+      : null;
+  }
+
+  private initDraggableResizableMap(): void {
+    const corner = this.mapCornerEl;
+    const resizeBtn = this.root.querySelector<HTMLButtonElement>('.bgp-map-resize');
+    if (!corner) return;
+
+    const applyLayout = () => {
+      const maxLeft = Math.max(12, window.innerWidth - this.mapSizePx - 16);
+      const maxBottom = Math.max(12, window.innerHeight - this.mapSizePx - 40);
+      this.mapLeftPx = Math.max(12, Math.min(maxLeft, this.mapLeftPx));
+      this.mapBottomPx = Math.max(12, Math.min(maxBottom, this.mapBottomPx));
+      this.mapSizePx = Math.max(150, Math.min(340, this.mapSizePx));
+      corner.style.left = `${this.mapLeftPx}px`;
+      corner.style.bottom = `${this.mapBottomPx}px`;
+      this.mapEl.style.width = `${this.mapSizePx}px`;
+      this.mapEl.style.height = `${this.mapSizePx}px`;
+    };
+
+    try {
+      const raw = localStorage.getItem('hd_map_layout');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { x?: number; y?: number; size?: number };
+        if (typeof parsed.x === 'number') this.mapLeftPx = parsed.x;
+        if (typeof parsed.y === 'number') this.mapBottomPx = parsed.y;
+        if (typeof parsed.size === 'number') this.mapSizePx = parsed.size;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    applyLayout();
+
+    const saveLayout = () => {
+      try {
+        localStorage.setItem(
+          'hd_map_layout',
+          JSON.stringify({ x: Math.round(this.mapLeftPx), y: Math.round(this.mapBottomPx), size: Math.round(this.mapSizePx) }),
+        );
+      } catch {
+        /* ignore */
+      }
+    };
+
+    // Drag to reposition map anywhere on screen
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origBottom = 0;
+
+    corner.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement)?.closest('.bgp-map-resize')) return;
+      dragging = true;
+      this.mapDragMoved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = this.mapLeftPx;
+      origBottom = this.mapBottomPx;
+      corner.classList.add('is-dragging');
+      corner.setPointerCapture(e.pointerId);
+    });
+
+    corner.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.hypot(dx, dy) > 5) this.mapDragMoved = true;
+      this.mapLeftPx = origLeft + dx;
+      this.mapBottomPx = origBottom - dy;
+      applyLayout();
+    });
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      corner.classList.remove('is-dragging');
+      if (this.mapDragMoved) saveLayout();
+    };
+    corner.addEventListener('pointerup', endDrag);
+    corner.addEventListener('pointercancel', endDrag);
+
+    // Resize handle (100%..200% scale)
+    if (resizeBtn) {
+      let resizing = false;
+      let rStartX = 0;
+      let rStartY = 0;
+      let rOrigSize = 184;
+      resizeBtn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        resizing = true;
+        rStartX = e.clientX;
+        rStartY = e.clientY;
+        rOrigSize = this.mapSizePx;
+        resizeBtn.setPointerCapture(e.pointerId);
+      });
+      resizeBtn.addEventListener('pointermove', (e) => {
+        if (!resizing) return;
+        const delta = Math.max(e.clientX - rStartX, -(e.clientY - rStartY));
+        this.mapSizePx = rOrigSize + delta;
+        applyLayout();
+      });
+      const endResize = () => {
+        if (!resizing) return;
+        resizing = false;
+        saveLayout();
+      };
+      resizeBtn.addEventListener('pointerup', endResize);
+      resizeBtn.addEventListener('pointercancel', endResize);
+    }
+
+    // Hold B or N to pop open centered tactical full-track map overlay
+    this.onKeyDownPeek = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if ((e.code === 'KeyB' || e.code === 'KeyN') && !e.repeat) {
+        if (!this.root.classList.contains('visible')) return;
+        this.mapPeekOpen = true;
+        this.mapPeekEl?.classList.add('is-open');
+        this.drawPeekMap(
+          this.mapFocusX,
+          this.mapFocusZ,
+          Math.sin(this.radarHeading),
+          -Math.cos(this.radarHeading),
+        );
+      }
+    };
+    this.onKeyUpPeek = (e: KeyboardEvent) => {
+      if (e.code === 'KeyB' || e.code === 'KeyN') {
+        this.mapPeekOpen = false;
+        this.mapPeekEl?.classList.remove('is-open');
+      }
+    };
+    window.addEventListener('keydown', this.onKeyDownPeek);
+    window.addEventListener('keyup', this.onKeyUpPeek);
+  }
+
+  private drawPeekMap(px: number, pz: number, fx: number, fz: number): void {
+    const ctx = this.mapPeekCtx;
+    const c = this.mapPeekCanvas;
+    if (!ctx || !c) return;
+    const size = c.width;
+    const worldSize = this.world.size || 6400;
+    const half = worldSize * 0.5;
+    const relief = this.ensureRadarRelief();
+    const wToPx = (wx: number, wz: number): [number, number] => [
+      ((wx + half) / worldSize) * size,
+      ((wz + half) / worldSize) * size,
+    ];
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(relief, 0, 0, size, size);
+    drawRoadNetwork(ctx, this.roads, this.tunnelInfos, worldSize, half, size, wToPx, 1.05, 1);
+
+    // Active GPS route ribbon
+    const route = this.gpsRoute;
+    if (route && route.points.length >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < route.points.length; i++) {
+        const [rx, ry] = wToPx(route.points[i][0], route.points[i][1]);
+        if (i === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(34,211,238,0.38)';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Stunt jumps
+    for (let i = 0; i < this.rampMarkers.length; i++) {
+      const rm = this.rampMarkers[i];
+      const [rx, ry] = wToPx(rm.x, rm.z);
+      ctx.fillStyle = '#ff5e2b';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4.5, 0, TAU);
+      ctx.fill();
+    }
+
+    // Player chevron
+    const [sx, sy] = wToPx(px, pz);
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(Math.atan2(fx, -fz));
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(7, 7);
+    ctx.lineTo(0, 3.5);
+    ctx.lineTo(-7, 7);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
   }
 
   /**

@@ -31,7 +31,7 @@ const ANTLER = 0xd9c8a2;
 const DEER_COLLIDER_RADIUS = 0.78;
 const DEER_COLLIDER_HEIGHT = 1.35;
 /** Keep deer comfortably inside the visible boundary barrier at ±1908. */
-const DEER_BOUND = 1900;
+const DEER_BOUND = 2900;
 
 /** Candidate meadow regions (x, z); anchors are nudged beside nearby roads. */
 const REGIONS: ReadonlyArray<readonly [number, number]> = [

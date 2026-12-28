@@ -44,6 +44,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uCarDepth;
   uniform float uCarHalfDepth;
   uniform vec2 uNearFade;
+  uniform float uChroma;
+  uniform float uImpactFlash;
   varying vec2 vUv;
 
   float ign(vec2 p) {
@@ -117,6 +119,21 @@ const FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
+    // Radial chromatic aberration (subtle RGB split scaling with speed & boost)
+    if (uChroma > 0.0002) {
+      vec2 cDir = (vUv - uCenter) * dist * uChroma;
+      float rC = texture2D(tDiffuse, clamp(vUv + cDir, 0.001, 0.999)).r;
+      float bC = texture2D(tDiffuse, clamp(vUv - cDir, 0.001, 0.999)).b;
+      col.r = mix(col.r, rC, 0.65);
+      col.b = mix(col.b, bC, 0.65);
+    }
+
+    // Impact crimson screen-edge flash
+    if (uImpactFlash > 0.002) {
+      float edge = smoothstep(0.28, 0.95, dist);
+      col = mix(col, vec3(1.0, 0.14, 0.1), edge * uImpactFlash * 0.55);
+    }
+
     gl_FragColor = vec4(col * vig, 1.0);
   }
 `;
@@ -137,6 +154,8 @@ export class SpeedBlurPass extends Pass {
     uCarDepth: { value: number };
     uCarHalfDepth: { value: number };
     uNearFade: { value: THREE.Vector2 };
+    uChroma: { value: number };
+    uImpactFlash: { value: number };
   };
 
   private readonly fsQuad: FullScreenQuad;
@@ -159,6 +178,8 @@ export class SpeedBlurPass extends Pass {
       uCarDepth: { value: 0 },
       uCarHalfDepth: { value: 1.5 },
       uNearFade: { value: new THREE.Vector2(0.6, 2.4) },
+      uChroma: { value: 0 },
+      uImpactFlash: { value: 0 },
     };
     const material = new THREE.ShaderMaterial({
       name: 'speed-blur',

@@ -53,6 +53,14 @@ export class Engine {
   private readonly showroomLights: THREE.Object3D[] = [];
   private showroomActive = false;
   private showroomAngle = 0;
+  private showroomOrbitYaw = 0.68;
+  private showroomOrbitPitch = 0.24;
+  private showroomOrbitDist = 7.4;
+  private showroomTargetYaw = 0.68;
+  private showroomTargetPitch = 0.24;
+  private showroomTargetDist = 7.4;
+  private showroomUserOrbiting = false;
+  private showroomIdlePause = 0;
   private showroomRect: { cx: number; cy: number; w: number; h: number } | null = null;
   private static readonly SHOWROOM_BASE_ANGLE = 0.55;
 
@@ -126,14 +134,118 @@ export class Engine {
     addEventListener('resize', () => this.resize());
   }
 
-  /** Build the garage studio once: dark floor, gradient backdrop, key lights. */
+  /** Build procedural concrete texture (board-formed grain, joints, tie holes). */
+  private createConcreteTexture(mode: 'wall' | 'floor'): THREE.CanvasTexture {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = mode === 'wall' ? '#8c9096' : '#585d66';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle organic concrete blotching
+    for (let i = 0; i < 650; i++) {
+      const x = (i * 173 + 29) % size;
+      const y = (i * 311 + 57) % size;
+      const r = 10 + (i % 34);
+      const shade = mode === 'wall' ? 124 + ((i * 17) % 34) : 78 + ((i * 19) % 28);
+      ctx.fillStyle = `rgba(${shade},${shade + 2},${shade + 5},0.065)`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Fine aggregate speckle
+    for (let i = 0; i < 3600; i++) {
+      const x = (i * 97 + 13) % size;
+      const y = (i * 223 + 41) % size;
+      const dark = i % 2 === 0;
+      ctx.fillStyle = dark ? 'rgba(20,24,30,0.06)' : 'rgba(235,240,248,0.05)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+
+    if (mode === 'wall') {
+      // Board-formed horizontal panel lines + architectural formwork tie-holes
+      ctx.strokeStyle = 'rgba(30,34,40,0.28)';
+      ctx.lineWidth = 2;
+      for (let y = 0; y <= size; y += 128) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(30,34,40,0.22)';
+      ctx.beginPath();
+      ctx.moveTo(size * 0.5, 0);
+      ctx.lineTo(size * 0.5, size);
+      ctx.stroke();
+      for (const tx of [64, 192, 320, 448]) {
+        for (const ty of [64, 192, 320, 448]) {
+          ctx.fillStyle = 'rgba(26,30,36,0.42)';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {
+      // Poured slab expansion joints
+      ctx.strokeStyle = 'rgba(22,26,32,0.42)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, size - 2, size - 2);
+      ctx.strokeStyle = 'rgba(22,26,32,0.2)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.5, 0);
+      ctx.lineTo(size * 0.5, size);
+      ctx.moveTo(0, size * 0.5);
+      ctx.lineTo(size, size * 0.5);
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(mode === 'wall' ? 3 : 6, mode === 'wall' ? 1.5 : 6);
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+
+  /** Soft radial ambient-occlusion contact shadow disc beneath parked vehicle. */
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.14, size / 2, size / 2, size * 0.5);
+    g.addColorStop(0, 'rgba(6,8,12,0.72)');
+    g.addColorStop(0.55, 'rgba(6,8,12,0.34)');
+    g.addColorStop(1, 'rgba(6,8,12,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    return tex;
+  }
+
+  /**
+   * Build architectural concrete & glass automotive design studio:
+   * - Sunlit coastal horizon sky dome visible outside the glass facade
+   * - Board-formed concrete rear & left feature walls with reveals
+   * - Floor-to-ceiling mullioned glass curtain wall
+   * - Exposed steel I-beam columns & coffered skylight louver ceiling
+   * - Poured polished concrete slab floor + flush brushed-steel turntable
+   */
   private buildShowroom(): void {
     const scene = this.showroomScene;
-    scene.background = new THREE.Color(0x05070c);
+    scene.background = new THREE.Color(0xcbd7e6);
+    scene.fog = new THREE.Fog(0xd8e2ed, 20, 68);
     scene.environment = this.scene.environment;
-    scene.environmentIntensity = 1.0;
+    scene.environmentIntensity = 1.15;
 
-    // Backdrop dome (cheap gradient shader; no textures or network assets).
+    // 1) Daylight coastal horizon backdrop dome (visible through glass wall)
     const domeMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -143,97 +255,238 @@ export class Engine {
         varying vec3 vDir;
         void main(){
           vec3 d = normalize(vDir);
-          float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-          vec3 low = vec3(0.012, 0.018, 0.032);
-          vec3 mid = vec3(0.035, 0.06, 0.105);
-          vec3 high = vec3(0.015, 0.025, 0.048);
-          vec3 col = mix(low, mid, smoothstep(0.28, 0.52, h));
-          col = mix(col, high, smoothstep(0.55, 0.95, h));
-          float glow = pow(max(0.0, 1.0 - abs(d.y + 0.02) * 4.5), 3.0);
-          float side = smoothstep(-0.2, 0.9, dot(normalize(d.xz + vec2(1e-4)), normalize(vec2(-0.55, -1.0))));
-          col += vec3(0.24, 0.075, 0.02) * glow * side;
-          col += vec3(0.01, 0.045, 0.07) * glow * (1.0 - side);
+          float h = d.y;
+          vec3 sea = vec3(0.18, 0.36, 0.52);
+          vec3 horizon = vec3(0.95, 0.90, 0.82);
+          vec3 skyMid = vec3(0.42, 0.65, 0.92);
+          vec3 skyZen = vec3(0.18, 0.38, 0.72);
+          vec3 col = mix(sea, horizon, smoothstep(-0.14, 0.015, h));
+          col = mix(col, skyMid, smoothstep(0.015, 0.28, h));
+          col = mix(col, skyZen, smoothstep(0.28, 0.85, h));
+          // Soft sun bloom toward the curtain wall side
+          vec3 sunDir = normalize(vec3(0.68, 0.24, -0.68));
+          float sun = pow(max(0.0, dot(d, sunDir)), 28.0);
+          col += vec3(1.0, 0.88, 0.68) * sun * 0.55;
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(42, 24, 12), domeMat);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(52, 32, 16), domeMat);
     dome.name = 'showroom-dome';
     dome.renderOrder = -2;
     scene.add(dome);
 
+    // 2) Shared architectural PBR materials
+    const concreteWallTex = this.createConcreteTexture('wall');
+    const concreteFloorTex = this.createConcreteTexture('floor');
+
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x0c1017,
-      roughness: 0.36,
-      metalness: 0.55,
-      envMapIntensity: 0.7,
+      map: concreteFloorTex,
+      color: 0xffffff,
+      roughness: 0.42,
+      metalness: 0.14,
+      envMapIntensity: 0.65,
     });
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(15, 48), floorMat);
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: concreteWallTex,
+      color: 0xd9dce0,
+      roughness: 0.86,
+      metalness: 0.04,
+      envMapIntensity: 0.35,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x20252d,
+      roughness: 0.34,
+      metalness: 0.86,
+      envMapIntensity: 0.9,
+    });
+    const brushedAlumMat = new THREE.MeshStandardMaterial({
+      color: 0xaab2bd,
+      roughness: 0.28,
+      metalness: 0.9,
+      envMapIntensity: 1.0,
+    });
+    const warmWoodMat = new THREE.MeshStandardMaterial({
+      color: 0x7c5c43,
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeeff,
+      roughness: 0.08,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+    });
+    const skylightMat = new THREE.MeshBasicMaterial({
+      color: 0xfaf7f0,
+      toneMapped: false,
+    });
+    const ledStripMat = new THREE.MeshBasicMaterial({
+      color: 0xfff1dc,
+      toneMapped: false,
+    });
+
+    // 3) Poured polished concrete floor slab
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), floorMat);
     floor.name = 'showroom-floor';
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.012;
+    floor.position.y = -0.015;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Turntable plinth + accent rings.
+    // 4) Flush motorized turntable + brushed aluminum bezel
     this.showroomTurntable.name = 'showroom-turntable';
-    this.showroomTurntable.position.y = 0.012;
+    this.showroomTurntable.position.y = 0.0;
     scene.add(this.showroomTurntable);
 
     const plinthMat = new THREE.MeshStandardMaterial({
-      color: 0x151a22,
-      roughness: 0.32,
-      metalness: 0.72,
+      color: 0x232832,
+      roughness: 0.3,
+      metalness: 0.45,
       envMapIntensity: 0.8,
     });
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.35, 3.45, 0.08, 64), plinthMat);
-    plinth.position.y = -0.05;
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.28, 3.36, 0.04, 72), plinthMat);
+    plinth.position.y = -0.022;
     plinth.receiveShadow = true;
     this.showroomTurntable.add(plinth);
 
-    const ringWarm = new THREE.Mesh(
-      new THREE.TorusGeometry(3.42, 0.022, 6, 96),
-      new THREE.MeshBasicMaterial({ color: 0xff6a3d, toneMapped: false }),
-    );
-    ringWarm.rotation.x = Math.PI / 2;
-    ringWarm.position.y = 0.002;
-    this.showroomTurntable.add(ringWarm);
+    const bezel = new THREE.Mesh(new THREE.RingGeometry(3.24, 3.42, 72), brushedAlumMat);
+    bezel.rotation.x = -Math.PI / 2;
+    bezel.position.y = 0.002;
+    scene.add(bezel);
 
-    const ringCool = new THREE.Mesh(
-      new THREE.TorusGeometry(4.9, 0.012, 6, 96),
-      new THREE.MeshBasicMaterial({ color: 0x4dd8ff, transparent: true, opacity: 0.45, toneMapped: false }),
+    // Radial contact shadow disc directly beneath the parked car
+    const shadowTex = this.createContactShadowTexture();
+    const contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.8, 3.2),
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.85,
+      }),
     );
-    ringCool.rotation.x = Math.PI / 2;
-    ringCool.position.y = -0.006;
-    scene.add(ringCool);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.rotation.z = Math.PI / 2;
+    contactShadow.position.y = 0.006;
+    this.showroomTurntable.add(contactShadow);
 
-    // Lights: cool hemisphere + warm key (shadows) + cool fill + warm rim.
-    const hemi = new THREE.HemisphereLight(0xb9d2ff, 0x17110c, 1.15);
+    // 5) Board-formed concrete rear wall (z = -7.2) + left architectural wall (x = -9.5)
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(20, 6.2, 0.45), wallMat);
+    backWall.position.set(-2.5, 3.1, -7.2);
+    backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    // Warm oak acoustic slat accent niche on rear concrete wall
+    for (let i = 0; i < 18; i++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 5.4, 0.14), warmWoodMat);
+      slat.position.set(-7.6 + i * 0.24, 2.7, -6.92);
+      scene.add(slat);
+    }
+
+    // Recessed warm baseboard wash strip along rear wall
+    const baseWash = new THREE.Mesh(new THREE.BoxGeometry(19.2, 0.05, 0.08), ledStripMat);
+    baseWash.position.set(-2.5, 0.08, -6.94);
+    scene.add(baseWash);
+
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 6.2, 18), wallMat);
+    leftWall.position.set(-9.5, 3.1, 1.5);
+    leftWall.receiveShadow = true;
+    scene.add(leftWall);
+
+    // 6) Floor-to-ceiling mullioned glass curtain wall (right x = 8.4 & front-back right wing)
+    const glassRight = new THREE.Mesh(new THREE.PlaneGeometry(18, 6.0), glassMat);
+    glassRight.rotation.y = -Math.PI / 2;
+    glassRight.position.set(8.4, 3.0, 1.6);
+    glassRight.renderOrder = 2;
+    scene.add(glassRight);
+
+    const glassRearWing = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 6.0), glassMat);
+    glassRearWing.position.set(5.4, 3.0, -7.0);
+    glassRearWing.renderOrder = 2;
+    scene.add(glassRearWing);
+
+    // Steel structural columns & curtain-wall mullions
+    const colGeo = new THREE.BoxGeometry(0.28, 6.2, 0.28);
+    for (let z = -7.0; z <= 9.0; z += 4.0) {
+      const colR = new THREE.Mesh(colGeo, darkSteelMat);
+      colR.position.set(8.4, 3.1, z);
+      scene.add(colR);
+      const colL = new THREE.Mesh(colGeo, darkSteelMat);
+      colL.position.set(-9.2, 3.1, z);
+      scene.add(colL);
+    }
+    for (const mx of [2.5, 5.4, 8.4]) {
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.1, 6.1, 0.14), darkSteelMat);
+      mullion.position.set(mx, 3.05, -7.0);
+      scene.add(mullion);
+    }
+    // Horizontal transom rail across glass bays
+    const transomR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 18), darkSteelMat);
+    transomR.position.set(8.4, 4.3, 1.6);
+    scene.add(transomR);
+
+    // 7) Coffered concrete ceiling deck + overhead louvered daylight skylight
+    const ceilLeft = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.35, 19), darkSteelMat);
+    ceilLeft.position.set(-6.0, 6.1, 1.5);
+    scene.add(ceilLeft);
+    const ceilRight = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.35, 19), darkSteelMat);
+    ceilRight.position.set(5.6, 6.1, 1.5);
+    scene.add(ceilRight);
+
+    // Central daylight skylight diffuser & structural louvers
+    const skylight = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 13.5), skylightMat);
+    skylight.rotation.x = Math.PI / 2;
+    skylight.position.set(-0.2, 6.26, 0.2);
+    scene.add(skylight);
+
+    for (let z = -6.0; z <= 6.5; z += 1.25) {
+      const louver = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.22, 0.08), darkSteelMat);
+      louver.position.set(-0.2, 6.02, z);
+      scene.add(louver);
+    }
+
+    // Two sleek floating linear studio softbox strips flanking the skylight
+    for (const sx of [-2.4, 2.0]) {
+      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 7.6), darkSteelMat);
+      housing.position.set(sx, 5.42, 0);
+      scene.add(housing);
+      const diffuser = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 7.4), ledStripMat);
+      diffuser.rotation.x = Math.PI / 2;
+      diffuser.position.set(sx, 5.37, 0);
+      scene.add(diffuser);
+    }
+
+    // 8) Calibrated 3-point daylight studio lighting rig (warm sun key + cool sky fill + crisp rim)
+    const hemi = new THREE.HemisphereLight(0xd9e8ff, 0x3b352f, 1.35);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff0dc, 2.5);
-    key.position.set(5.2, 7.6, 5.4);
+    const key = new THREE.DirectionalLight(0xfff4e2, 2.65);
+    key.position.set(6.5, 8.2, 5.0);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.near = 1;
-    key.shadow.camera.far = 24;
-    key.shadow.camera.left = -5;
-    key.shadow.camera.right = 5;
-    key.shadow.camera.top = 5;
-    key.shadow.camera.bottom = -5;
-    key.shadow.bias = -0.0006;
+    key.shadow.camera.far = 26;
+    key.shadow.camera.left = -6;
+    key.shadow.camera.right = 6;
+    key.shadow.camera.top = 6;
+    key.shadow.camera.bottom = -6;
+    key.shadow.bias = -0.0005;
     key.shadow.normalBias = 0.02;
     scene.add(key);
     scene.add(key.target);
 
-    const fill = new THREE.DirectionalLight(0x6fb4ff, 1.05);
-    fill.position.set(-6, 3.4, 3.6);
+    const fill = new THREE.DirectionalLight(0x8bc2ff, 1.15);
+    fill.position.set(-6.5, 3.8, 4.2);
     scene.add(fill);
 
-    const rim = new THREE.PointLight(0xff7a3d, 38, 24, 1.9);
-    rim.position.set(-2.8, 2.4, -5.6);
+    const rim = new THREE.DirectionalLight(0xffe1c2, 0.9);
+    rim.position.set(-3.2, 4.0, -7.2);
     scene.add(rim);
 
     this.showroomLights.push(hemi, key, fill, rim);
+    this.updateShowroomCamera(1);
   }
 
   /** Attach preview car groups here (children rotate on the turntable). */
@@ -246,19 +499,63 @@ export class Engine {
     const next = active === true;
     if (next === this.showroomActive) return;
     this.showroomActive = next;
-    if (next) this.applyShowroomProjection();
+    if (next) {
+      this.showroomUserOrbiting = false;
+      this.showroomIdlePause = 0;
+      this.applyShowroomProjection();
+      this.updateShowroomCamera(1);
+    }
   }
 
   isShowroomActive(): boolean {
     return this.showroomActive;
   }
 
-  /** Advance the showroom turntable (call once per frame while title/paused). */
+  /** Interactive drag-to-orbit handler called from ShowroomPreview pointer events. */
+  orbitShowroom(deltaYaw: number, deltaPitch: number): void {
+    this.showroomTargetYaw -= deltaYaw * 0.0075;
+    this.showroomTargetPitch = Math.max(
+      0.08,
+      Math.min(0.72, this.showroomTargetPitch + deltaPitch * 0.0055),
+    );
+    this.showroomUserOrbiting = true;
+    this.showroomIdlePause = 3.2;
+  }
+
+  /** Interactive zoom handler clamped cleanly inside the studio room. */
+  zoomShowroom(deltaDist: number): void {
+    this.showroomTargetDist = Math.max(4.6, Math.min(9.8, this.showroomTargetDist + deltaDist * 0.004));
+    this.showroomIdlePause = 2.0;
+  }
+
+  private updateShowroomCamera(alpha: number): void {
+    this.showroomOrbitYaw += (this.showroomTargetYaw - this.showroomOrbitYaw) * alpha;
+    this.showroomOrbitPitch += (this.showroomTargetPitch - this.showroomOrbitPitch) * alpha;
+    this.showroomOrbitDist += (this.showroomTargetDist - this.showroomOrbitDist) * alpha;
+
+    const cosP = Math.cos(this.showroomOrbitPitch);
+    const x = Math.sin(this.showroomOrbitYaw) * cosP * this.showroomOrbitDist;
+    const z = Math.cos(this.showroomOrbitYaw) * cosP * this.showroomOrbitDist;
+    const y = Math.max(0.55, Math.sin(this.showroomOrbitPitch) * this.showroomOrbitDist + 0.55);
+    this.showroomCamera.position.set(x, y, z);
+    this.showroomCamera.lookAt(0, 0.68, 0);
+  }
+
+  /** Advance turntable & damped studio orbit camera while showroom is open. */
   advanceShowroom(dt: number): void {
     if (!this.showroomActive) return;
     const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
-    this.showroomAngle = (this.showroomAngle + step * 0.32) % (Math.PI * 2);
-    this.showroomTurntable.rotation.y = Engine.SHOWROOM_BASE_ANGLE + this.showroomAngle;
+    if (this.showroomIdlePause > 0) {
+      this.showroomIdlePause = Math.max(0, this.showroomIdlePause - step);
+    } else {
+      this.showroomUserOrbiting = false;
+      this.showroomAngle = (this.showroomAngle + step * 0.22) % (Math.PI * 2);
+      this.showroomTurntable.rotation.y = Engine.SHOWROOM_BASE_ANGLE + this.showroomAngle;
+    }
+    const alpha = this.showroomUserOrbiting
+      ? 1 - Math.exp(-10 * step)
+      : 1 - Math.exp(-6 * step);
+    this.updateShowroomCamera(alpha);
   }
 
   /**
@@ -412,7 +709,26 @@ export class Engine {
     this.speedFxStrength += (target - this.speedFxStrength) * k;
     this.speedFx.uniforms.uStrength.value = this.speedFxStrength;
     this.speedFx.uniforms.uVignette.value =
-      0.1 + Math.min(1, this.speedFxStrength) * 0.2;
+      0.1 + Math.min(1, this.speedFxStrength) * 0.28;
+    const chromaTarget =
+      (cockpit ? 0.0018 : 0.0055) * Math.max(0, ramp - 0.15) +
+      (boosting ? (cockpit ? 0.0025 : 0.0085) : 0);
+    this.speedFx.uniforms.uChroma.value +=
+      (chromaTarget - this.speedFx.uniforms.uChroma.value) * (dt > 0 ? 1 - Math.exp(-8 * dt) : 1);
+    const curFlash = this.speedFx.uniforms.uImpactFlash.value;
+    if (curFlash > 0.001) {
+      this.speedFx.uniforms.uImpactFlash.value = curFlash * Math.exp(-6.5 * Math.max(dt, 0.001));
+    } else {
+      this.speedFx.uniforms.uImpactFlash.value = 0;
+    }
+  }
+
+  /** Pulse the screen-edge impact flash inside the post-processing shader. */
+  flashImpact(intensity: number): void {
+    const val = Math.max(0, Math.min(1, intensity));
+    if (val > this.speedFx.uniforms.uImpactFlash.value) {
+      this.speedFx.uniforms.uImpactFlash.value = val;
+    }
   }
 
   /**

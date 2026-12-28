@@ -1,0 +1,803 @@
+/* ==========================================================================
+   Horizon Drive — Browser GP Broadcast Design System
+   Zero backdrop-filter over WebGL · Crisp 1px slate hairlines · Tabular nums
+   ========================================================================== */
+
+:root {
+  --bgp-bg: rgba(11, 14, 20, 0.88);
+  --bgp-bg-strong: rgba(11, 14, 20, 0.94);
+  --bgp-surface: rgba(20, 25, 35, 0.92);
+  --bgp-border: rgba(248, 250, 252, 0.13);
+  --bgp-border-strong: rgba(248, 250, 252, 0.24);
+  --bgp-text: #f8fafc;
+  --bgp-muted: #94a3b8;
+  --bgp-red: #ef4444;
+  --bgp-green: #10b981;
+  --bgp-cyan: #22d3ee;
+  --bgp-amber: #f59e0b;
+}
+
+/* ── Suppress old cluttered duplicate HUD corners in broadcast mode ── */
+.hd-root.bgp-mode .hd-tl,
+.hd-root.bgp-mode .hd-br,
+.hd-root.bgp-mode .hd-vignette {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
+/* ── Unified Broadcast HUD Root ── */
+.bgp-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 22;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+  font-family: var(--font-body);
+  color: var(--bgp-text);
+}
+
+.bgp-hud.is-visible {
+  opacity: 1;
+}
+
+/* ── Top-Left Compact Broadcast Timing & Sector Delta Strip ── */
+.bgp-timing {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--bgp-bg);
+  border: 1px solid var(--bgp-border);
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+}
+
+.bgp-timing-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px 12px;
+  border-right: 1px solid var(--bgp-border);
+  min-width: 64px;
+}
+
+.bgp-timing-brand {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 13px;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.bgp-brand-dot {
+  width: 6px;
+  height: 16px;
+  background: var(--bgp-red);
+  border-radius: 1px;
+}
+
+.bgp-brand-name {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--bgp-text);
+  white-space: nowrap;
+}
+
+.bgp-k {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bgp-muted);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.bgp-v {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  color: var(--bgp-text);
+  white-space: nowrap;
+}
+
+.bgp-cyan {
+  color: var(--bgp-cyan);
+}
+
+.bgp-delta[data-tone='green'] {
+  color: var(--bgp-green);
+}
+
+.bgp-delta[data-tone='amber'] {
+  color: var(--bgp-amber);
+}
+
+.bgp-timing-loc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--bgp-muted);
+  white-space: nowrap;
+}
+
+.bgp-sep {
+  opacity: 0.45;
+}
+
+.bgp-ramp-alert {
+  position: fixed;
+  top: 62px;
+  left: 16px;
+  padding: 4px 10px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #fde68a;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 120ms ease, transform 120ms ease;
+  white-space: nowrap;
+}
+
+.bgp-ramp-alert.is-on {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── Top-Center Transient Stunt / Airtime Banner ── */
+.bgp-stunt {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translate(-50%, -8px);
+  min-width: 220px;
+  padding: 8px 16px 10px;
+  background: var(--bgp-bg-strong);
+  border: 1px solid var(--bgp-border-strong);
+  border-radius: 4px;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.bgp-stunt.is-active {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.bgp-stunt[data-tone='info'] {
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.bgp-stunt[data-tone='good'] {
+  border-color: rgba(16, 185, 129, 0.65);
+}
+
+.bgp-stunt[data-tone='bad'] {
+  border-color: rgba(239, 68, 68, 0.65);
+}
+
+.bgp-stunt-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.bgp-stunt-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.bgp-stunt-combo {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--bgp-amber);
+}
+
+.bgp-stunt-detail {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--bgp-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bgp-stunt-tricks {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--bgp-cyan);
+}
+
+.bgp-stunt-bar {
+  margin-top: 6px;
+  height: 2px;
+  background: rgba(248, 250, 252, 0.12);
+  overflow: hidden;
+}
+
+.bgp-stunt-bar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--bgp-cyan);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+/* ── Center-Bottom F1 Steering-Style Telemetry Dash ── */
+.bgp-dash {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 344px;
+  background: var(--bgp-bg-strong);
+  border: 1px solid var(--bgp-border-strong);
+  border-radius: 6px;
+  padding: 8px 12px 7px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+  transition: border-color 120ms ease;
+}
+
+.bgp-dash.is-redline {
+  border-color: rgba(239, 68, 68, 0.85);
+}
+
+.bgp-dash.is-boosting {
+  border-color: rgba(34, 211, 238, 0.85);
+}
+
+/* 15-LED progressive RPM shift strip */
+.bgp-leds {
+  display: grid;
+  grid-template-columns: repeat(15, 1fr);
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.bgp-leds i {
+  display: block;
+  height: 5px;
+  border-radius: 1px;
+  background: rgba(248, 250, 252, 0.1);
+}
+
+.bgp-leds i.is-on.is-green {
+  background: var(--bgp-green);
+}
+
+.bgp-leds i.is-on.is-amber {
+  background: var(--bgp-amber);
+}
+
+.bgp-leds i.is-on.is-red {
+  background: var(--bgp-red);
+}
+
+.bgp-dash.is-redline .bgp-leds i.is-red {
+  background: #60a5fa;
+}
+
+/* Live steering indicator track */
+.bgp-steer-track {
+  position: relative;
+  height: 4px;
+  width: 196px;
+  margin: 0 auto 7px;
+  background: rgba(248, 250, 252, 0.09);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bgp-steer-zero {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 1px;
+  height: 100%;
+  background: rgba(248, 250, 252, 0.28);
+}
+
+.bgp-steer-tick {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 12px;
+  height: 100%;
+  margin-left: -6px;
+  border-radius: 2px;
+  background: var(--bgp-text);
+  will-change: transform;
+}
+
+/* Main Dash Row: BRK | SPEED | GEAR | ERS | THR */
+.bgp-dash-body {
+  display: grid;
+  grid-template-columns: 20px 1fr 68px 1fr 20px;
+  align-items: center;
+  gap: 10px;
+}
+
+.bgp-pedal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.bgp-pedal-track {
+  width: 8px;
+  height: 46px;
+  background: rgba(248, 250, 252, 0.09);
+  border-radius: 2px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.bgp-pedal-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: bottom center;
+  transform: scaleY(0);
+  will-change: transform;
+}
+
+.bgp-brake-fill {
+  background: var(--bgp-red);
+}
+
+.bgp-thr-fill {
+  background: var(--bgp-green);
+}
+
+.bgp-pedal-lbl {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--bgp-muted);
+}
+
+.bgp-readout {
+  display: flex;
+  flex-direction: column;
+}
+
+.bgp-speed-box {
+  align-items: flex-end;
+}
+
+.bgp-speed-num {
+  font-family: var(--font-mono);
+  font-size: 32px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 0.96;
+  letter-spacing: -0.02em;
+  color: var(--bgp-text);
+}
+
+.bgp-speed-unit {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--bgp-muted);
+  margin-top: 2px;
+}
+
+.bgp-gear-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 54px;
+  border-left: 1px solid var(--bgp-border);
+  border-right: 1px solid var(--bgp-border);
+}
+
+.bgp-gear-num {
+  font-family: var(--font-display);
+  font-size: 42px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--bgp-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.bgp-dash.is-redline .bgp-gear-num {
+  color: var(--bgp-red);
+}
+
+.bgp-ers-box {
+  gap: 5px;
+}
+
+.bgp-ers-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.bgp-ers-pct {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--bgp-cyan);
+}
+
+.bgp-ers-track {
+  width: 100%;
+  height: 8px;
+  background: rgba(248, 250, 252, 0.1);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bgp-ers-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--bgp-cyan);
+  transform-origin: left center;
+  transform: scaleX(1);
+  will-change: transform;
+}
+
+.bgp-dash.is-boosting .bgp-ers-fill {
+  background: #a5f3fc;
+}
+
+.bgp-dash-foot {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(248, 250, 252, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bgp-muted);
+}
+
+.bgp-aids {
+  display: flex;
+  gap: 8px;
+}
+
+.bgp-aids span {
+  opacity: 0.34;
+}
+
+.bgp-aids span.is-active {
+  opacity: 1;
+  color: var(--bgp-amber);
+}
+
+.bgp-foot-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bgp-foot-metrics strong {
+  color: var(--bgp-text);
+}
+
+.bgp-foot-metrics strong[data-tone='amber'] {
+  color: var(--bgp-amber);
+}
+
+.bgp-foot-metrics strong[data-tone='red'] {
+  color: var(--bgp-red);
+}
+
+/* ── Draggable & Resizable Track Map (.hd-bl) ── */
+.hd-root.bgp-mode .hd-corner.hd-bl {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  top: auto;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  z-index: 26;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.hd-root.bgp-mode .hd-corner.hd-bl.is-dragging {
+  cursor: grabbing;
+}
+
+.hd-root.bgp-mode .hd-map {
+  position: relative;
+  width: 184px;
+  height: 184px;
+  border-radius: 50%;
+  border: 1px solid var(--bgp-border-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  background: #0b0e14;
+}
+
+.hd-root.bgp-mode .hd-map-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bgp-map-resize {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(11, 14, 20, 0.92);
+  border: 1px solid var(--bgp-border-strong);
+  color: var(--bgp-text);
+  font-size: 11px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: nwse-resize;
+  z-index: 5;
+  padding: 0;
+}
+
+.bgp-map-resize:hover {
+  border-color: var(--bgp-cyan);
+  color: var(--bgp-cyan);
+}
+
+.hd-root.bgp-mode .hd-distance {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: var(--bgp-bg);
+  border: 1px solid var(--bgp-border);
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bgp-muted);
+}
+
+.hd-root.bgp-mode .hd-distance-value {
+  display: none;
+}
+
+/* ── Hold B / N Centered Tactical Track Map Pop-Up ── */
+.bgp-map-peek {
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 9, 14, 0.58);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.bgp-map-peek.is-open {
+  opacity: 1;
+}
+
+.bgp-map-peek canvas {
+  width: min(74vmin, 560px);
+  height: min(74vmin, 560px);
+  border-radius: 8px;
+  border: 1px solid var(--bgp-border-strong);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  background: #0b0e14;
+}
+
+.bgp-map-peek-cap {
+  margin-top: 10px;
+  padding: 4px 12px;
+  background: var(--bgp-bg-strong);
+  border: 1px solid var(--bgp-border);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--bgp-muted);
+}
+
+/* ── Sleek Browser GP Redesign for Title Screen & Mode Selector ── */
+.hd-menu-root .hd-title {
+  background: none !important;
+}
+
+.hd-menu-root .hd-title-scrim {
+  background: linear-gradient(
+    95deg,
+    rgba(8, 11, 16, 0.90) 0%,
+    rgba(8, 11, 16, 0.64) 40%,
+    rgba(8, 11, 16, 0.08) 76%,
+    rgba(8, 11, 16, 0.02) 100%
+  ) !important;
+}
+
+.hd-menu-root .hd-title-bars {
+  display: none !important;
+}
+
+.hd-menu-root .hd-title-content {
+  max-width: 480px !important;
+  padding: 40px 44px !important;
+  justify-content: center !important;
+  gap: 24px !important;
+}
+
+.hd-menu-root .hd-kicker {
+  font-family: var(--font-body) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.16em !important;
+  color: var(--bgp-red) !important;
+}
+
+.hd-menu-root .hd-kicker-line {
+  background: var(--bgp-red) !important;
+  width: 22px !important;
+  height: 2px !important;
+}
+
+.hd-menu-root .hd-title-brand {
+  font-family: var(--font-display) !important;
+  font-size: clamp(2.6rem, 5vw, 3.8rem) !important;
+  line-height: 0.96 !important;
+  letter-spacing: -0.01em !important;
+  margin-top: 6px !important;
+}
+
+.hd-menu-root .hd-title-brand-alt {
+  color: var(--bgp-red) !important;
+}
+
+.hd-menu-root .hd-tagline {
+  font-size: 14px !important;
+  color: var(--bgp-muted) !important;
+  margin-top: 8px !important;
+}
+
+.hd-menu-root .hd-title-meta {
+  display: none !important;
+}
+
+.hd-menu-root .hd-title .hd-actions {
+  display: grid !important;
+  grid-template-columns: 1fr 1fr !important;
+  gap: 8px !important;
+  max-width: 400px !important;
+}
+
+.hd-menu-root .hd-title .hd-btn {
+  padding: 11px 14px !important;
+  background: rgba(15, 20, 29, 0.86) !important;
+  border: 1px solid var(--bgp-border) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease !important;
+}
+
+.hd-menu-root .hd-title .hd-btn:hover {
+  background: rgba(24, 31, 44, 0.95) !important;
+  border-color: var(--bgp-border-strong) !important;
+  transform: translateY(-1px) !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-primary,
+.hd-menu-root .hd-title .hd-btn[data-action='new'] {
+  grid-column: 1 / -1 !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-primary {
+  background: var(--bgp-red) !important;
+  border-color: #f87171 !important;
+  color: #ffffff !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-primary:hover {
+  background: #dc2626 !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-index,
+.hd-menu-root .hd-title .hd-btn-sub,
+.hd-menu-root .hd-title .hd-btn-tag {
+  display: none !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-label {
+  font-family: var(--font-display) !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.08em !important;
+  white-space: nowrap !important;
+}
+
+.hd-menu-root .hd-title .hd-btn-go svg {
+  width: 14px !important;
+  height: 14px !important;
+  opacity: 0.7 !important;
+}
+
+.hd-menu-root .hd-title-footer {
+  display: none !important;
+}
+
+.hd-menu-root .hd-legend-desktop {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 10px 14px !important;
+  font-size: 10px !important;
+  color: var(--bgp-muted) !important;
+  padding-top: 8px !important;
+  border-top: 1px solid var(--bgp-border) !important;
+  max-width: 400px !important;
+}
+
+.hd-menu-root .hd-legend-item kbd {
+  background: rgba(248, 250, 252, 0.08) !important;
+  border: 1px solid var(--bgp-border) !important;
+  border-radius: 3px !important;
+  padding: 1px 5px !important;
+  font-size: 9px !important;
+  margin-right: 4px !important;
+  color: var(--bgp-text) !important;
+}
+
+/* ── Sleek Pause, Garage & Settings Broadcast Plates ── */
+.hd-menu-root .hd-card,
+.hd-menu-root .hd-panel,
+.hd-menu-root .hd-pause-card {
+  background: var(--bgp-bg-strong) !important;
+  border: 1px solid var(--bgp-border-strong) !important;
+  border-radius: 6px !important;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.6) !important;
+}
+
+/* Compact Race Panel matched to Browser GP slate */
+.hd-root.bgp-mode .hd-race {
+  background: var(--bgp-bg-strong) !important;
+  border: 1px solid var(--bgp-border-strong) !important;
+  border-radius: 4px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48) !important;
+}

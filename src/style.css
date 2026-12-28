@@ -3,18 +3,21 @@
    src/game/sprint.css. This file only owns the document + boot screen. */
 
 :root {
-  --accent: #ff6a3d;
-  --accent-soft: #ff9a6b;
-  --accent-2: #4dd8ff;
+  --accent: #ff5e2b;
+  --accent-soft: #ff8a5c;
+  --accent-2: #22d3ee;
+  --accent-red: #ff3b30;
+  --accent-ok: #10b981;
   --bg: #05070c;
-  --bg-2: #080d16;
-  --text: #f5f7fc;
-  --muted: rgba(245, 247, 252, 0.55);
-  --font-display: 'SF Pro Display', 'Helvetica Neue', 'Segoe UI', system-ui,
-    -apple-system, sans-serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', 'Roboto Mono', ui-monospace,
-    'Cascadia Mono', monospace;
-  --ease-out: cubic-bezier(0.16, 0.84, 0.32, 1);
+  --bg-2: #0a0e17;
+  --surface: rgba(8, 12, 20, 0.84);
+  --surface-line: rgba(248, 250, 252, 0.12);
+  --text: #f8fafc;
+  --muted: rgba(248, 250, 252, 0.58);
+  --font-display: 'Chakra Petch', 'Bahnschrift', 'DIN Alternate', 'DIN Condensed', 'Avenir Next Condensed', 'Arial Narrow', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
 }
 
@@ -279,3 +282,691 @@ output {
     animation: none !important;
   }
 }
+
+/* ── Motorsport Overhaul Telemetry Suite ────────────────────────────────── */
+/* Suppress legacy speedo/damage/drift panels so zero duplicate elements sit
+   on screen while keeping the minimap, race/sprint overlays & crash flash. */
+.hd-br,
+.hd-drift,
+.hd-surface,
+.hd-hint,
+.hd-fps,
+.hd-status-divider,
+.hd-status-divider-fps {
+  display: none !important;
+}
+
+.hd-pro {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s var(--ease-out);
+  font-family: var(--font-display);
+  color: var(--text);
+}
+
+.hd-pro.is-visible {
+  opacity: 1;
+}
+
+/* Top-Left Unboxed Motorsport Rail (tucks cleanly beneath brand + clock) */
+.hd-pro-rail {
+  position: fixed;
+  top: clamp(72px, 10vh, 92px);
+  left: clamp(14px, 2.2vw, 28px);
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: 440px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72);
+}
+
+.hd-pro-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.hd-pro-k {
+  font-family: var(--font-body);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(248, 250, 252, 0.62);
+}
+
+.hd-pro-v {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.hd-pro-amber {
+  color: #ff5e2b;
+}
+
+.hd-pro-cyan {
+  color: #22d3ee;
+}
+
+.hd-pro-sep {
+  color: rgba(248, 250, 252, 0.28);
+  font-size: 12px;
+}
+
+.hd-pro-ramp-alert {
+  flex-basis: 100%;
+  margin-top: 2px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #ff5e2b;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.9);
+}
+
+.hd-pro-ramp-alert.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Top-Center Dynamic Stunt & Airtime Banner */
+.hd-pro-stunt {
+  position: fixed;
+  top: 26px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  min-width: 260px;
+  max-width: min(460px, 88vw);
+  padding: 10px 20px 12px;
+  background: rgba(6, 9, 16, 0.88);
+  border: 1px solid rgba(255, 94, 43, 0.55);
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.18s var(--ease-out), transform 0.2s var(--ease-out);
+}
+
+.hd-pro-stunt.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.hd-pro-stunt[data-tier='air'] {
+  border-color: rgba(34, 211, 238, 0.7);
+}
+
+.hd-pro-stunt[data-tier='epic'] {
+  border-color: rgba(255, 94, 43, 0.92);
+}
+
+.hd-pro-stunt[data-tier='fail'] {
+  border-color: rgba(255, 59, 48, 0.85);
+}
+
+.hd-pro-stunt-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.hd-pro-stunt-title {
+  font-size: 20px;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+}
+
+.hd-pro-stunt[data-tier='epic'] .hd-pro-stunt-title {
+  color: #ff8a5c;
+}
+
+.hd-pro-stunt[data-tier='fail'] .hd-pro-stunt-title {
+  color: #ff5b52;
+}
+
+.hd-pro-stunt-combo {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #ff5e2b;
+}
+
+.hd-pro-stunt-detail {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: rgba(248, 250, 252, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+.hd-pro-stunt-tricks {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #22d3ee;
+}
+
+.hd-pro-stunt-bar {
+  margin-top: 7px;
+  height: 2px;
+  width: 100%;
+  background: rgba(248, 250, 252, 0.14);
+  overflow: hidden;
+}
+
+.hd-pro-stunt-bar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #ff5e2b);
+  transform-origin: left center;
+}
+
+/* Integrated Compact Diagnostics Strip inside Bottom-Right Cluster */
+.hd-pro-integ {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(248, 250, 252, 0.1);
+}
+
+.hd-pro-gmini {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hd-pro-gmeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: rgba(248, 250, 252, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.hd-pro-gmeta strong {
+  color: #ff5e2b;
+  font-size: 11px;
+}
+
+.hd-pro-gxy em {
+  font-style: normal;
+  color: rgba(248, 250, 252, 0.78);
+}
+
+.hd-pro-cmini {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(248, 250, 252, 0.1);
+  flex: 1;
+}
+
+.hd-pro-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 58px;
+}
+
+.hd-pro-barrow {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: rgba(248, 250, 252, 0.6);
+}
+
+.hd-pro-barrow strong {
+  color: #f8fafc;
+}
+
+.hd-pro-subk {
+  color: rgba(248, 250, 252, 0.42);
+}
+
+.hd-pro-track {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  background: rgba(248, 250, 252, 0.12);
+  overflow: hidden;
+}
+
+.hd-pro-track span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.hd-pro-hp {
+  background: #10b981;
+}
+
+.hd-pro-brk {
+  background: #22d3ee;
+}
+
+/* Bottom-Right Precision Telemetry Cluster */
+.hd-pro-cluster {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 262px;
+  padding: 12px 16px 11px;
+  background: rgba(8, 12, 19, 0.88);
+  border: 1px solid rgba(248, 250, 252, 0.15);
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
+}
+
+.hd-pro-leds {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.hd-pro-leds span {
+  height: 5px;
+  background: rgba(248, 250, 252, 0.1);
+  transition: background-color 60ms linear;
+}
+
+.hd-pro-leds span.on {
+  background: #10b981;
+}
+
+.hd-pro-leds span.amber {
+  background: #ff9f1c;
+}
+
+.hd-pro-leds span.red {
+  background: #ff5e2b;
+}
+
+.hd-pro-tach-wrap {
+  position: relative;
+  width: 216px;
+  height: 118px;
+  margin: 0 auto;
+}
+
+.hd-pro-tach {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hd-pro-speed-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 4px;
+}
+
+.hd-pro-gear {
+  width: 30px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: #05070c;
+  background: #ff5e2b;
+  margin-bottom: 2px;
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+}
+
+.hd-pro-gear[data-rev='1'] {
+  background: #ff3b30;
+  color: #fff;
+}
+
+.hd-pro-speedrow {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.hd-pro-speed {
+  font-family: var(--font-display);
+  font-size: 46px;
+  font-weight: 700;
+  font-style: italic;
+  line-height: 0.9;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.hd-pro-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: rgba(248, 250, 252, 0.56);
+}
+
+.hd-pro-gauges {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.hd-pro-gitem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hd-pro-glabel {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: rgba(248, 250, 252, 0.56);
+}
+
+.hd-pro-glabel strong {
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.hd-pro-turbo {
+  background: linear-gradient(90deg, #ff9f1c, #ff5e2b);
+}
+
+.hd-pro-boost {
+  background: linear-gradient(90deg, #0891b2, #22d3ee);
+}
+
+.hd-pro-boost.is-active {
+  background: linear-gradient(90deg, #22d3ee, #e0f2fe);
+}
+
+.hd-pro-foot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(248, 250, 252, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hd-pro-aids {
+  display: flex;
+  gap: 5px;
+}
+
+.hd-pro-aids span {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(248, 250, 252, 0.25);
+  transition: color 80ms linear;
+}
+
+.hd-pro-aids span.is-on {
+  color: #ff5e2b;
+}
+
+.hd-pro-env {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(248, 250, 252, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hd-pro-env [data-air='1'] {
+  color: #22d3ee;
+}
+
+/* ── Interactive Full-Island World Map Overlay (M key) ──────────────────── */
+.hd-wmap {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4, 7, 12, 0.78);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.2s var(--ease-out), visibility 0s linear 0.2s;
+}
+
+.hd-wmap.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.2s var(--ease-out), visibility 0s linear 0s;
+}
+
+.hd-wmap-shell {
+  width: min(740px, 95vw);
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 12, 19, 0.97);
+  border: 1px solid rgba(248, 250, 252, 0.16);
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  box-shadow: 0 36px 96px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.hd-wmap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid rgba(248, 250, 252, 0.1);
+}
+
+.hd-wmap-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hd-wmap-brand strong {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f8fafc;
+}
+
+.hd-wmap-brand span {
+  font-family: var(--font-body);
+  font-size: 11px;
+  color: rgba(248, 250, 252, 0.56);
+}
+
+.hd-wmap-close {
+  padding: 7px 14px;
+  border: 1px solid rgba(248, 250, 252, 0.2);
+  background: rgba(248, 250, 252, 0.06);
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.hd-wmap-close:hover {
+  background: rgba(255, 94, 43, 0.18);
+  border-color: rgba(255, 94, 43, 0.7);
+}
+
+.hd-wmap-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 18px 10px;
+  background: #05080f;
+}
+
+.hd-wmap-canvas {
+  display: block;
+  width: min(560px, 100%, 62vh);
+  aspect-ratio: 1 / 1;
+  border: 1px solid rgba(248, 250, 252, 0.14);
+  cursor: crosshair;
+  background: #091d2b;
+}
+
+.hd-wmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 10px;
+  font-family: var(--font-body);
+  font-size: 11px;
+  color: rgba(248, 250, 252, 0.72);
+}
+
+.hd-wmap-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hd-wmap-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.hd-wmap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid rgba(248, 250, 252, 0.1);
+}
+
+.hd-wmap-sel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+}
+
+.hd-wmap-sel strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+}
+
+.hd-wmap-sel span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #22d3ee;
+}
+
+.hd-wmap-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.hd-wmap-btn {
+  padding: 9px 15px;
+  border: 1px solid rgba(248, 250, 252, 0.22);
+  background: rgba(248, 250, 252, 0.06);
+  color: #f8fafc;
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.hd-wmap-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.hd-wmap-btn:not(:disabled):hover {
+  background: rgba(248, 250, 252, 0.14);
+}
+
+.hd-wmap-primary {
+  background: #ff5e2b;
+  border-color: #ff5e2b;
+  color: #05070c;
+}
+
+.hd-wmap-primary:not(:disabled):hover {
+  background: #ff7a4f;
+  border-color: #ff7a4f;
+}
+
+/* Mobile / narrow screens: compact telemetry cluster */
+@media (max-width: 980px) {
+  .hd-pro-integ {
+    display: none;
+  }
+  .hd-pro-cluster {
+    right: 12px;
+    bottom: 12px;
+    width: 196px;
+    padding: 8px 10px;
+  }
+  .hd-pro-tach-wrap {
+    width: 170px;
+    height: 98px;
+  }
+  .hd-pro-speed {
+    font-size: 36px;
+  }
+}
+

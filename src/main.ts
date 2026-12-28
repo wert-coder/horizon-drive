@@ -20,6 +20,8 @@ import { Roads } from './world/roads';
 import type { RoadSurfaceHit } from './world/roads';
 import { profileFor, type RoadProfile } from './shared/road-profile';
 import { PropSystem } from './world/props';
+import { AmalfiStructures } from './world/amalfi';
+import { StuntPark, type RampSample } from './world/stunts';
 import { SkySystem } from './world/sky';
 import { WildlifeSystem } from './world/wildlife';
 import { Car } from './vehicle/car';
@@ -31,6 +33,9 @@ import type {
 } from './vehicle/traffic';
 import { ChaseCamera } from './camera/chase';
 import { HUD } from './ui/hud';
+import { TelemetryOverlay } from './ui/telemetry-overlay';
+import { GpsRouter } from './navigation/gps';
+import { WorldMapOverlay } from './ui/world-map';
 import { Menus } from './ui/menus';
 import { TouchControls } from './ui/touch';
 import { EngineAudio } from './audio/engine-audio';
@@ -99,6 +104,8 @@ const terrain = new Terrain(scene);
 const roads = new Roads(scene, terrain);
 terrain.setRoads(roads);
 const props = new PropSystem(scene, terrain, roads);
+const amalfi = new AmalfiStructures(scene, terrain, roads);
+const stunts = new StuntPark(scene, terrain, roads);
 const sky = new SkySystem(scene);
 /* Static-obstacle probe for lane clearance (reuses one scratch array). */
 const laneProbeScratch: Collider[] = [];
@@ -120,6 +127,16 @@ const showroom = new ShowroomPreview(engine);
  * highway, or static terrain) owns the ground; collider/camera queries route
  * through the same facade.
  */
+const rampSampleScratch: RampSample = {
+  height: 0,
+  nx: 0,
+  ny: 1,
+  nz: 0,
+  onRamp: false,
+  isLip: false,
+  kind: 'kicker',
+};
+
 const world: WorldSampler = {
   get size() {
     return circuit.active ? circuit.size : endless.active ? endless.size : terrain.size;
@@ -131,19 +148,44 @@ const world: WorldSampler = {
   },
   heightAt(x, z) {
     if (circuit.active) return circuit.heightAt(x, z);
-    return endless.active ? endless.heightAt(x, z) : terrain.heightAt(x, z);
+    if (endless.active) return endless.heightAt(x, z);
+    const ground = terrain.heightAt(x, z);
+    if (stunts.sampleAt(x, z, rampSampleScratch) && rampSampleScratch.height > ground) {
+      return rampSampleScratch.height;
+    }
+    return ground;
   },
   normalAt(x, z, out) {
     if (circuit.active) return circuit.normalAt(x, z, out);
-    return endless.active ? endless.normalAt(x, z, out) : terrain.normalAt(x, z, out);
+    if (endless.active) return endless.normalAt(x, z, out);
+    const ground = terrain.heightAt(x, z);
+    if (stunts.sampleAt(x, z, rampSampleScratch) && rampSampleScratch.height >= ground - 0.12) {
+      const target = out ?? new THREE.Vector3();
+      return target.set(rampSampleScratch.nx, rampSampleScratch.ny, rampSampleScratch.nz);
+    }
+    return terrain.normalAt(x, z, out);
   },
   surfaceAt(x, z) {
     if (circuit.active) return circuit.surfaceAt(x, z);
-    return endless.active ? endless.surfaceAt(x, z) : terrain.surfaceAt(x, z);
+    if (endless.active) return endless.surfaceAt(x, z);
+    if (stunts.sampleAt(x, z, rampSampleScratch)) {
+      const ground = terrain.heightAt(x, z);
+      if (rampSampleScratch.height >= ground - 0.12) return 'asphalt';
+    }
+    return terrain.surfaceAt(x, z);
   },
   reliefAt(x, z) {
     if (circuit.active) return circuit.heightAt(x, z);
     return endless.active ? endless.heightAt(x, z) : terrain.baseHeightAt(x, z);
+  },
+  biomeAt(x, z) {
+    if (circuit.active) return 'circuit';
+    if (endless.active) return 'endless';
+    return terrain.biomeAt(x, z);
+  },
+  isRampAt(x, z) {
+    if (circuit.active || endless.active) return false;
+    return stunts.sampleAt(x, z, rampSampleScratch);
   },
 };
 
@@ -197,6 +239,7 @@ const carColliders: ColliderWorld = {
     if (circuit.active) return circuit.queryNear(x, z, radius, out);
     if (endless.active) return endless.queryNear(x, z, radius, out);
     props.queryNear(x, z, radius, out);
+    amalfi.queryNear(x, z, radius, out);
     if (trafficEnabled) traffic.queryNear(x, z, radius, out);
     wildlife.queryNear(x, z, radius, out);
     if (qaMover && colliderPointDistance(x, z, qaMover) <= radius && !out.includes(qaMover)) {
@@ -208,6 +251,7 @@ const carColliders: ColliderWorld = {
     if (circuit.active) return circuit.querySwept(x0, z0, x1, z1, radius, out);
     if (endless.active) return endless.querySwept(x0, z0, x1, z1, radius, out);
     props.querySwept(x0, z0, x1, z1, radius, out);
+    amalfi.querySwept(x0, z0, x1, z1, radius, out);
     if (trafficEnabled) traffic.querySwept(x0, z0, x1, z1, radius, out);
     wildlife.querySwept(x0, z0, x1, z1, radius, out);
     if (
@@ -226,6 +270,64 @@ const chase = new ChaseCamera(camera, car, world, carColliders);
 const wind = new SpeedWind(scene, camera);
 const input = new Input(window);
 const hud = new HUD(hudRoot, roads, world);
+const telemetryHud = new TelemetryOverlay(hudRoot);
+telemetryHud.setUnits(settings.speedUnits ?? 'kph');
+const rampMarkers = stunts.getMarkers();
+hud.setRampMarkers(rampMarkers);
+hud.setTunnels(amalfi.tunnelInfos);
+telemetryHud.setRampMarkers(rampMarkers);
+
+// Road-graph A* GPS router + interactive full-island world map (M key).
+const gps = new GpsRouter(roads);
+let gpsTimer = 0;
+
+const worldMap = new WorldMapOverlay(hudRoot, world, roads, gps, terrain.seaLevel, {
+  onWaypointChange: (wp) => {
+    const t = car.telemetry;
+    const route = gps.setWaypoint(t.position.x, t.position.z, wp);
+    hud.setGpsRoute(route);
+    if (wp) hud.toastInstant(`GPS \u00b7 ${wp.label.toUpperCase()}`);
+    else hud.toastInstant('GPS CLEARED');
+  },
+  onFastTravel: (x, z) => {
+    if (circuit.active || endless.active || mpInWorld) {
+      hud.toastInstant('FAST TRAVEL UNAVAILABLE');
+      return;
+    }
+    const pose = gps.nearestRoadPose(x, z);
+    const y = world.heightAt(pose.x, pose.z);
+    car.reset(new THREE.Vector3(pose.x, y, pose.z), pose.yaw);
+    chase.snap();
+    gps.update(pose.x, pose.z);
+    hud.setGpsRoute(gps.getRoute());
+    hud.toastInstant('FAST TRAVELED');
+  },
+  onClose: () => {
+    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+  },
+});
+worldMap.setRampMarkers(rampMarkers);
+worldMap.setTunnels(amalfi.tunnelInfos);
+worldMap.setUnits(settings.speedUnits ?? 'kph');
+
+function toggleWorldMap(): void {
+  if (mode !== 'playing' || mpInWorld || endless.active || circuit.active) return;
+  const open = !worldMap.isOpen();
+  const t = car.telemetry;
+  const yaw = Math.atan2(t.forward.x, -t.forward.z);
+  worldMap.setOpen(open, t.position.x, t.position.z, yaw);
+}
+
+hud.setOnMapClick(() => toggleWorldMap());
+hud.setTrafficProvider((out) => {
+  if (endless.active || circuit.active || !trafficEnabled) return;
+  const cars = traffic.mapTrafficState(false);
+  for (let i = 0; i < cars.length; i++) {
+    const c = cars[i];
+    out.push(c.x, c.z, c.yaw, 0);
+  }
+});
+
 const audio = new EngineAudio();
 const neutralControls: CarControls = {
   steer: 0,
@@ -237,6 +339,7 @@ const neutralControls: CarControls = {
 };
 car.onCrash = (intensity) => {
   chase.shake(intensity);
+  engine.flashImpact(intensity);
 };
 car.onImpact = (event) => {
   impactLog.push({
@@ -447,7 +550,10 @@ function onGarageViewChange(open: boolean, from: 'title' | 'pause'): void {
     garageOpenFrom = from;
     // The showroom replaces the game view: hide the driving HUD so it never
     // floats over the studio stage (the garage scrim is nearly transparent).
-    if (from === 'pause') hud.setVisible(false);
+    if (from === 'pause') {
+      hud.setVisible(false);
+      telemetryHud.setVisible(false);
+    }
     showroom.setSelection(garageVehicle, garagePaint);
     showroom.setActive(true);
     updateShowroomStage();
@@ -455,7 +561,10 @@ function onGarageViewChange(open: boolean, from: 'title' | 'pause'): void {
     garageOpenFrom = null;
     showroom.setActive(false);
     showroom.setStageRect(null);
-    if (from === 'pause' && mode === 'paused') hud.setVisible(true);
+    if (from === 'pause' && mode === 'paused') {
+      hud.setVisible(true);
+      telemetryHud.setVisible(true);
+    }
   }
 }
 
@@ -558,6 +667,7 @@ function beginDrive(): void {
   mode = 'playing';
   menus.hide();
   hud.setVisible(true);
+  telemetryHud.setVisible(true);
   audio.init();
   audio.setSettings(settings.volume, settings.muted);
   audio.setPaused(false);
@@ -579,6 +689,8 @@ function setStaticWorldVisible(visible: boolean): void {
   terrain.group.visible = visible;
   roads.group.visible = visible;
   props.group.visible = visible;
+  amalfi.group.visible = visible;
+  stunts.setVisible(visible);
   wildlife.group.visible = visible;
   traffic.group.visible = visible && trafficEnabled;
   sprint.setWorldVisible(visible);
@@ -741,6 +853,7 @@ function enterMultiplayerWorld(): void {
   else {
     menus.hide();
     hud.setVisible(true);
+    telemetryHud.setVisible(true);
   }
   chase.snap();
   hud.toast('HORIZON RING \u00b7 MULTIPLAYER');
@@ -760,6 +873,7 @@ function exitMultiplayerWorld(): void {
   chase.setCockpitActive(false);
   chase.snap();
   hud.setVisible(false);
+  telemetryHud.setVisible(false);
   audio.setPaused(true);
   audio.setHorn(false);
   mode = 'title';
@@ -978,6 +1092,7 @@ function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' | 'race' 
 
 function pauseGame(): void {
   if (mode !== 'playing') return;
+  if (worldMap.isOpen()) worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
   mode = 'paused';
   menus.showPause(activeRunMode());
   audio.setPaused(true);
@@ -1068,6 +1183,7 @@ function quitToTitle(saveProgress = true): void {
   chase.snap();
   gameOverSummary = null;
   hud.setVisible(false);
+  telemetryHud.setVisible(false);
   audio.setPaused(true);
   menus.showTitle(save.hasSave());
 }
@@ -1182,6 +1298,69 @@ input.onMute = () => {
   save.saveSettings(settings);
   hud.toast(settings.muted ? 'MUTED' : 'SOUND ON');
 };
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && worldMap.isOpen()) {
+    e.preventDefault();
+    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+    return;
+  }
+  if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (mode !== 'playing' || mpInWorld) return;
+    if (endless.active || circuit.active) {
+      hud.toastInstant('MAP AVAILABLE IN FREE ROAM');
+      return;
+    }
+    toggleWorldMap();
+    return;
+  }
+  if (e.code === 'KeyU' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (mode !== 'playing' && mode !== 'paused') return;
+    const nextUnits = (settings.speedUnits ?? 'kph') === 'mph' ? 'kph' : 'mph';
+    settings.speedUnits = nextUnits;
+    telemetryHud.setUnits(nextUnits);
+    worldMap.setUnits(nextUnits);
+    save.saveSettings(settings);
+    hud.toastInstant(`UNITS \u00b7 ${nextUnits === 'mph' ? 'MPH' : 'KM/H'}`);
+  }
+});
+
+// Interactive drag-to-orbit & scroll-to-zoom controls for the architectural garage studio.
+let garageDragging = false;
+let garageLastX = 0;
+let garageLastY = 0;
+window.addEventListener('pointerdown', (e) => {
+  if (!showroom.isActive() || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.hd-garage-card, button, select, input, a')) return;
+  garageDragging = true;
+  garageLastX = e.clientX;
+  garageLastY = e.clientY;
+});
+window.addEventListener('pointermove', (e) => {
+  if (!garageDragging || !showroom.isActive()) return;
+  const dx = e.clientX - garageLastX;
+  const dy = e.clientY - garageLastY;
+  garageLastX = e.clientX;
+  garageLastY = e.clientY;
+  engine.orbitShowroom(dx, dy);
+});
+window.addEventListener('pointerup', () => {
+  garageDragging = false;
+});
+window.addEventListener('pointercancel', () => {
+  garageDragging = false;
+});
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (!showroom.isActive()) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.hd-garage-card')) return;
+    e.preventDefault();
+    engine.zoomShowroom(e.deltaY);
+  },
+  { passive: false },
+);
 
 car.setVehicle(garageVehicle, garagePaint);
 syncVehicleRefs();
@@ -1193,6 +1372,7 @@ menus.setGarage(garageVehicle, garagePaint);
 if (playerName) menus.setPlayerName(playerName);
 showroom.setSelection(garageVehicle, garagePaint);
 hud.setVisible(false);
+telemetryHud.setVisible(false);
 menus.showTitle(save.hasSave());
 engine.setQuality(settings.quality);
 sky.setDayLength(settings.dayCycleMinutes * 60);
@@ -1260,8 +1440,18 @@ engine.onFrame((dt) => {
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
   const night = nightAmount(sky.timeOfDay);
-  car.setNight(night);
-  engine.setEnvironmentIntensity(0.9 - 0.62 * night);
+  const inTunnel =
+    !endless.active &&
+    !circuit.active &&
+    amalfi.isInsideTunnel(car.telemetry.position.x, car.telemetry.position.z);
+  const effectiveNight = inTunnel ? Math.max(night, 0.88) : night;
+  if (!endless.active && !circuit.active) {
+    stunts.update(dt, night);
+    amalfi.update(dt, night);
+    terrain.update(dt, night, scene.fog instanceof THREE.FogExp2 ? scene.fog.color : undefined);
+  }
+  car.setNight(effectiveNight);
+  engine.setEnvironmentIntensity(0.9 - 0.62 * effectiveNight);
   const cockpitView = chase.isDriverMode();
   const fxSpec = car.getVehicleSpec();
   engine.setSpeedFx(
@@ -1298,9 +1488,11 @@ engine.onFrame((dt) => {
        controls are locked, the world keeps running and the car keeps
        burning/smoking while the overlay is up. */
     const playing = mode === 'playing';
-    // Leave-race confirmation keeps the race clock/world running but hands
-    // the car neutral controls (Esc is a menu action, never a pause).
-    const controls = playing && !mpLeavePrompt && !resultsOpen ? input.controls : neutralControls;
+    // Leave-race confirmation & open world map keep the world alive with neutral controls.
+    const controls =
+      playing && !mpLeavePrompt && !resultsOpen && !worldMap.isOpen()
+        ? input.controls
+        : neutralControls;
     stepWorldAndCar(dt, controls, playing);
     // Circuit time of day is fixed for the race; sky still follows the car.
     sky.update(circuit.active ? 0 : dt, car.telemetry.position);
@@ -1313,6 +1505,17 @@ engine.onFrame((dt) => {
       stats.topSpeedKph = Math.max(stats.topSpeedKph, speed);
       if (car.telemetry.drifting) {
         stats.driftScore += car.telemetry.slip * speed * dt * 0.25;
+      }
+      if (!endless.active && !circuit.active) {
+        gpsTimer -= dt;
+        if (gpsTimer <= 0) {
+          gpsTimer = 0.25;
+          const res = gps.update(car.telemetry.position.x, car.telemetry.position.z);
+          hud.setGpsRoute(gps.getRoute());
+          if (res?.arrived && res.label) {
+            hud.toastInstant(`ARRIVED \u00b7 ${res.label.toUpperCase()}`);
+          }
+        }
       }
     }
 
@@ -1329,6 +1532,8 @@ engine.onFrame((dt) => {
       race: currentRaceHud(),
     };
     hud.update(data);
+    telemetryHud.setVisible(mode === 'playing' && !worldMap.isOpen());
+    telemetryHud.update(dt, car.telemetry, stats.driftScore);
 
     if (mode === 'playing' && !mpInWorld) {
       autosaveTimer -= dt;
@@ -1360,6 +1565,7 @@ engine.onFrame((dt) => {
         driftScore: stats.driftScore,
         race: currentRaceHud(),
       });
+      telemetryHud.update(dt, car.telemetry, stats.driftScore);
     }
   }
 

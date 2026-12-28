@@ -10,24 +10,22 @@
 
 .hd-root,
 .hd-menu-root {
-  --hd-accent: #ff6a3d;
-  --hd-accent-soft: #ff9a6b;
-  --hd-accent-deep: #d8471f;
-  --hd-cyan: #4dd8ff;
-  --hd-cyan-soft: #9eeaff;
-  --hd-text: #f5f7fc;
-  --hd-muted: rgba(245, 247, 252, 0.58);
-  --hd-faint: rgba(245, 247, 252, 0.34);
-  --hd-line: rgba(245, 247, 252, 0.1);
-  --hd-line-soft: rgba(245, 247, 252, 0.055);
+  --hd-accent: #ff5e2b;
+  --hd-accent-soft: #ff8a5c;
+  --hd-accent-deep: #d9461a;
+  --hd-cyan: #22d3ee;
+  --hd-cyan-soft: #67e8f9;
+  --hd-text: #f8fafc;
+  --hd-muted: rgba(248, 250, 252, 0.62);
+  --hd-faint: rgba(248, 250, 252, 0.36);
+  --hd-line: rgba(248, 250, 252, 0.12);
+  --hd-line-soft: rgba(248, 250, 252, 0.06);
   --hd-ink: #05070c;
   --hd-ink-2: #0a0f18;
-  --hd-font: 'SF Pro Display', 'Helvetica Neue', 'Segoe UI', system-ui,
-    -apple-system, sans-serif;
-  --hd-font-mono: 'SF Mono', 'JetBrains Mono', 'Roboto Mono', ui-monospace,
-    'Cascadia Mono', monospace;
+  --hd-font: 'Chakra Petch', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --hd-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
   --hd-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --hd-ease-out: cubic-bezier(0.16, 0.84, 0.32, 1);
+  --hd-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --hd-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
 
   font-family: var(--hd-font);
@@ -460,13 +458,17 @@
   flex: none;
   border-radius: 50%;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 50% 42%, rgba(18, 28, 44, 0.72), rgba(4, 7, 12, 0.92));
-  border: 1px solid rgba(245, 247, 252, 0.12);
+  background: radial-gradient(circle at 50% 42%, rgba(16, 26, 40, 0.94), rgba(5, 9, 15, 0.98));
+  border: 2px solid rgba(248, 250, 252, 0.18);
   box-shadow:
-    0 22px 52px rgba(0, 0, 0, 0.46),
-    0 0 0 1px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    0 18px 42px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(0, 0, 0, 0.58),
+    inset 0 0 0 1px rgba(34, 211, 238, 0.12);
+  transition: transform 0.18s var(--hd-ease-out), border-color 0.18s ease;
+}
+
+.hd-map:hover {
+  border-color: rgba(34, 211, 238, 0.52);
 }
 
 .hd-map::after {
@@ -476,8 +478,8 @@
   border-radius: 50%;
   pointer-events: none;
   box-shadow:
-    inset 0 0 28px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    inset 0 0 24px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .hd-map-canvas {
@@ -496,15 +498,14 @@
   transform: translateX(-50%);
   z-index: 2;
   padding: 3px 8px 3px 9px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-family: var(--hd-font-mono);
   font-size: 6.5px;
   font-weight: 700;
-  letter-spacing: 0.24em;
-  color: #ffd79a;
-  background: rgba(12, 14, 20, 0.72);
-  border: 1px solid rgba(255, 196, 102, 0.42);
-  box-shadow: 0 0 14px rgba(255, 184, 90, 0.2);
+  letter-spacing: 0.22em;
+  color: #ffe2cc;
+  background: rgba(8, 12, 19, 0.88);
+  border: 1px solid rgba(255, 94, 43, 0.58);
   pointer-events: none;
   white-space: nowrap;
 }
@@ -515,28 +516,27 @@
 
 .hd-distance {
   display: flex;
-  align-items: baseline;
-  gap: 7px;
-  padding: 5px 12px 6px;
-  border-radius: 999px;
-  background: linear-gradient(160deg, rgba(10, 15, 25, 0.68), rgba(6, 10, 17, 0.46));
-  border: 1px solid rgba(245, 247, 252, 0.08);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 5px;
+  border-radius: 2px;
+  background: rgba(8, 12, 19, 0.86);
+  border: 1px solid rgba(248, 250, 252, 0.14);
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34);
 }
 
 .hd-distance-label {
-  font-size: 7px;
+  font-family: var(--hd-font-mono);
+  font-size: 7.5px;
   font-weight: 700;
-  letter-spacing: 0.22em;
-  color: rgba(245, 247, 252, 0.4);
+  letter-spacing: 0.18em;
+  color: rgba(248, 250, 252, 0.52);
 }
 
 .hd-distance-value {
-  font-size: 12px;
+  font-family: var(--hd-font-mono);
+  font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
@@ -546,9 +546,9 @@
 .hd-distance-value i {
   font-style: normal;
   font-size: 8px;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   color: var(--hd-cyan);
-  margin-left: 1px;
+  margin-left: 2px;
 }
 
 /* ── Speedometer cluster ── */
@@ -3610,30 +3610,35 @@ body.hd-touch-live .hd-toasts {
 /* The showroom WebGL scene renders behind this view (v0.7), so the scrim
    only vignettes the edges — it must never blur or darken the stage car. */
 .hd-garage-scrim {
-  background: radial-gradient(115% 105% at 46% 50%, transparent 42%, rgba(2, 4, 9, 0.5) 100%);
+  background: radial-gradient(125% 110% at 38% 50%, transparent 52%, rgba(8, 13, 22, 0.28) 100%);
 }
 
 .hd-garage-wrap {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(400px, 560px);
+  grid-template-columns: minmax(0, 1fr) minmax(400px, 540px);
   align-items: stretch;
-  width: min(1200px, 94vw);
+  width: min(1240px, 95vw);
   min-height: min(470px, 84vh);
   max-height: 92vh;
   margin: auto 0;
 }
 
 /* Transparent live-preview stage: the car is drawn in WebGL behind it and
-   framed to this element's rect by the showroom camera. */
+   framed to this element's rect by the showroom camera. Drag to orbit. */
 .hd-garage-stage {
   position: relative;
   min-width: 0;
   min-height: 320px;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: grab;
   opacity: 0;
   transition: opacity 0.4s ease 0.08s;
+}
+
+.hd-garage-stage:active {
+  cursor: grabbing;
 }
 
 .hd-garage.hd-active .hd-garage-stage {
@@ -3646,38 +3651,23 @@ body.hd-touch-live .hd-toasts {
   left: 18px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px 5px 9px;
-  border-radius: 999px;
+  padding: 6px 12px;
+  border-radius: 2px;
   font-family: var(--hd-font-mono);
-  font-size: 6.5px;
+  font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.22em;
-  color: #ffd79a;
-  background: rgba(8, 12, 20, 0.62);
-  border: 1px solid rgba(255, 196, 102, 0.36);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+  letter-spacing: 0.18em;
+  color: #f8fafc;
+  background: rgba(10, 14, 22, 0.72);
+  border: 1px solid rgba(248, 250, 252, 0.2);
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
   white-space: nowrap;
-}
-
-.hd-garage-stage-tag::before {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #7dffab;
-  box-shadow: 0 0 9px rgba(125, 255, 171, 0.9);
+  pointer-events: none;
 }
 
 .hd-garage-stage-frame {
-  position: absolute;
-  left: 10%;
-  right: 10%;
-  bottom: 6%;
-  height: 15%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(255, 106, 61, 0.15), transparent 74%);
-  filter: blur(7px);
+  display: none;
 }
 
 .hd-garage-card {

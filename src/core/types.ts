@@ -17,6 +17,54 @@ export interface WorldSampler {
   surfaceAt(x: number, z: number): SurfaceType;
   /** Cheap terrain-only height for the minimap relief basemap (no road blend). */
   reliefAt?(x: number, z: number): number;
+  /** Optional geographic biome id for telemetry, grip nuance and minimap tint. */
+  biomeAt?(x: number, z: number): BiomeId;
+  /** Optional stunt ramp surface query for ballistic airtime launches. */
+  isRampAt?(x: number, z: number): boolean;
+}
+
+/** Geographic regions across the Horizon island and game modes. */
+export type BiomeId =
+  | 'alpine'
+  | 'canyon'
+  | 'coast'
+  | 'valley'
+  | 'town'
+  | 'highway'
+  | 'circuit'
+  | 'endless';
+
+/** Speedometer display units. */
+export type SpeedUnits = 'kph' | 'mph';
+
+/** Directional chassis damage fractions (0 = pristine, 1 = destroyed). */
+export interface ZoneDamage {
+  front: number;
+  rear: number;
+  left: number;
+  right: number;
+  engine: number;
+}
+
+/** Map marker descriptor for an engineered stunt ramp or jump feature. */
+export interface StuntRampMarker {
+  id: string;
+  name: string;
+  kind: 'kicker' | 'mega' | 'tabletop' | 'roller' | 'step-up' | 'bank';
+  x: number;
+  z: number;
+  yaw: number;
+  length: number;
+  width: number;
+  height: number;
+}
+
+/** Active or completed stunt callout shown on the HUD. */
+export interface StuntCallout {
+  label: string;
+  detail: string;
+  points: number;
+  tier: 'normal' | 'great' | 'epic' | 'fail';
 }
 
 export interface RoadSample {
@@ -200,6 +248,52 @@ export interface CarTelemetry {
   steerAngle?: number;
   /** Seconds of respawn invulnerability remaining (multiplayer). */
   invulnSeconds?: number;
+  /** Live driver throttle input (0..1) for broadcast telemetry pedal bars. */
+  throttleInput?: number;
+  /** Live driver brake input (0..1) for broadcast telemetry pedal bars. */
+  brakeInput?: number;
+
+  /* ---- Overhaul telemetry: physics, stunts, aero & diagnostics ---- */
+  /** Lateral G-force (Gs, + = cornering right). */
+  gLat?: number;
+  /** Longitudinal G-force (Gs, + = accelerating, - = braking). */
+  gLong?: number;
+  /** Dynamic turbo boost pressure (PSI, 0..24). */
+  turboPsi?: number;
+  /** Normalized rotor/pad brake temperature (0..1). */
+  brakeTemp?: number;
+  /** Signed body drift slip angle in degrees. */
+  driftAngleDeg?: number;
+  /** Active electronic driving aid flags. */
+  absActive?: boolean;
+  tcsActive?: boolean;
+  escActive?: boolean;
+  /** Directional chassis zone damage (0..1 each). */
+  zoneDamage?: ZoneDamage;
+  /** True when currently driving on an engineered stunt launch ramp. */
+  onRamp?: boolean;
+  /** Live airtime duration in seconds (0 while grounded). */
+  airTime?: number;
+  /** Horizontal jump distance covered during current/last airtime (m). */
+  airDistance?: number;
+  /** Peak clearance height above ground during current/last jump (m). */
+  airPeakHeight?: number;
+  /** Cumulative stunt & trick score for the run. */
+  stuntScore?: number;
+  /** Active trick combo multiplier (1..10). */
+  stuntCombo?: number;
+  /** Remaining combo window 0..1. */
+  stuntComboTimer?: number;
+  /** Active tricks performed during the current jump. */
+  activeTricks?: readonly string[];
+  /** Latest landed/failed stunt callout event. */
+  lastStunt?: StuntCallout | null;
+  /** Monotonic counter incremented when a new stunt callout fires. */
+  stuntEventId?: number;
+  /** Current world biome identifier. */
+  biome?: BiomeId;
+  /** Total best jump distance achieved this session (m). */
+  bestJumpM?: number;
 }
 
 export interface HudData {
@@ -293,6 +387,10 @@ export interface GameSettings {
   cameraMode?: CameraMode;
   /** Additive v0.6: reduced first-person head shake. */
   driverShake?: boolean;
+  /** Speed display units ('kph' or 'mph'). */
+  speedUnits?: SpeedUnits;
+  /** Dynamic stunt / airtime camera widening. */
+  stuntCam?: boolean;
 }
 
 export interface MenuCallbacks {

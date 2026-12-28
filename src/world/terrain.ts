@@ -1,13 +1,15 @@
 import * as THREE from 'three';
-import type { SurfaceType, WorldSampler } from '../core/types';
+import type { BiomeId, SurfaceType, WorldSampler } from '../core/types';
 import type { RoadBlendQuery, RoadHeightSample } from './roads';
 
 /** World is a square `size × size` centered on the origin (meters). */
-const WORLD_SIZE = 4000;
-/** Main ground mesh resolution (kept at 384² quads for the 60 fps budget). */
+const WORLD_SIZE = 6400;
+/** Coastal ocean sea level along the southern Tyrrhenian bay & harbor. */
+export const SEA_LEVEL = -10.5;
+/** Main ground mesh resolution (384² quads keeps 60 fps across 6.4 km). */
 const TERRAIN_SEGMENTS = 384;
 /** Half extent and radial layer count of the cheap horizon backdrop. */
-const FAR_HALF = 5600;
+const FAR_HALF = 8800;
 const FAR_LAYERS = 10;
 
 // ---------------------------------------------------------------------------
@@ -18,70 +20,73 @@ const NOISE_SEED = 0x5eed1234;
 const WARP_AMOUNT = 58;
 const WARP_FREQ = 0.00082;
 
-/** Broad rolling ground across the whole playfield. */
-const ROLLING_AMP = 17;
-const ROLLING_FREQ = 0.00108;
+/** Broad rolling ground across the whole peninsula. */
+const ROLLING_AMP = 22;
+const ROLLING_FREQ = 0.00078;
 
-/** Mid-scale hills, masked away from the centre so the highway stays calm. */
-const HILL_AMP = 29;
-const HILL_FREQ = 0.0006;
-const HILL_MASK_IN = 240;
-const HILL_MASK_OUT = 1320;
+/** Mid-scale hills, masked away from the center so the harbor stays calm. */
+const HILL_AMP = 38;
+const HILL_FREQ = 0.00046;
+const HILL_MASK_IN = 340;
+const HILL_MASK_OUT = 2150;
 
-/** Fine ground detail; damped on the highway shelf. */
-const DETAIL_MID_AMP = 3.4;
-const DETAIL_MID_FREQ = 0.0042;
-const DETAIL_FINE_AMP = 0.8;
-const DETAIL_FINE_FREQ = 0.017;
+/** Fine ground detail; damped on the outer highway shelf. */
+const DETAIL_MID_AMP = 4.2;
+const DETAIL_MID_FREQ = 0.0036;
+const DETAIL_FINE_AMP = 0.9;
+const DETAIL_FINE_FREQ = 0.015;
 
-/** Quiet shelf under the outer highway ring (r 1140..1490 m). */
-const SHELF_IN = 1140;
-const SHELF_FULL = 1250;
-const SHELF_FADE = 1400;
-const SHELF_OUT = 1490;
+/** Quiet shelf under the outer coastal corniche ring. */
+const SHELF_IN = 1880;
+const SHELF_FULL = 2060;
+const SHELF_FADE = 2240;
+const SHELF_OUT = 2380;
 
 /**
- * Western massif: a peak tucked inside the mountain loop, so the road wraps
- * around its base instead of climbing straight over the crags. The Gaussian is
- * modulated by ridged noise so the flanks have crests, crags and cliff bands
- * instead of reading as one smooth dome.
+ * NW Amalfi Limestone Massif (Ravello Alpine Switchbacks wrap around its flanks).
  */
-const MASSIF_X = -580;
-const MASSIF_Z = -330;
-const MASSIF_SX = 230;
-const MASSIF_SZ = 270;
-const MASSIF_FREQ = 0.00215;
-const MASSIF_CRAG_FREQ = 0.0061;
-const MASSIF_BASE = 46;
-const MASSIF_RIDGE = 110;
-const MASSIF_CRAG = 30;
+const MASSIF_X = -1120;
+const MASSIF_Z = -720;
+const MASSIF_SX = 420;
+const MASSIF_SZ = 460;
+const MASSIF_FREQ = 0.00175;
+const MASSIF_CRAG_FREQ = 0.0052;
+const MASSIF_BASE = 72;
+const MASSIF_RIDGE = 175;
+const MASSIF_CRAG = 44;
 
-/** Secondary ridge between the mountain loop and the rim, north-west. */
-const RIDGE_X = -1450;
-const RIDGE_Z = -900;
-const RIDGE_SX = 260;
-const RIDGE_SZ = 320;
-const RIDGE_FREQ = 0.0031;
-const RIDGE_BASE = 32;
-const RIDGE_AMP = 80;
+/** Secondary dramatic limestone pinnacle NW of the switchbacks. */
+const RIDGE_X = -2220;
+const RIDGE_Z = -1480;
+const RIDGE_SX = 410;
+const RIDGE_SZ = 470;
+const RIDGE_FREQ = 0.0024;
+const RIDGE_BASE = 54;
+const RIDGE_AMP = 132;
 
-/** Broad raised plateau under the town, so the town reads as a hill town. */
-const TOWN_X = 250;
-const TOWN_Z = 520;
-const TOWN_PLATEAU_AMP = 7.5;
-const TOWN_PLATEAU_IN = 280;
-const TOWN_PLATEAU_OUT = 640;
+/** NE Red-Rock & Terracotta Canyon stepped mesa. */
+const MESA_X = 1140;
+const MESA_Z = -680;
+const MESA_SX = 360;
+const MESA_SZ = 320;
 
-/** Outer rim mountain range climbing toward the playfield edge. */
-const MOUNTAIN_IN = 1420;
-const MOUNTAIN_FULL = 2000;
-const MOUNTAIN_BASE = 66;
-const MOUNTAIN_RIDGE = 112;
-const MOUNTAIN_CRAG = 30;
-const MOUNTAIN_FREQ = 0.00185;
-const MOUNTAIN_CRAG_FREQ = 0.0063;
-const RIM_START = 1780;
-const RIM_LIFT = 24;
+/** Central terraced cliffside plateau for the Positano-inspired harbor village. */
+const TOWN_X = 0;
+const TOWN_Z = 380;
+const TOWN_PLATEAU_AMP = 18;
+const TOWN_PLATEAU_IN = 320;
+const TOWN_PLATEAU_OUT = 780;
+
+/** Outer rim mountain range enclosing north, west, and east flanks (natural walls). */
+const MOUNTAIN_IN = 2360;
+const MOUNTAIN_FULL = 3220;
+const MOUNTAIN_BASE = 96;
+const MOUNTAIN_RIDGE = 165;
+const MOUNTAIN_CRAG = 44;
+const MOUNTAIN_FREQ = 0.00135;
+const MOUNTAIN_CRAG_FREQ = 0.0049;
+const RIM_START = 2850;
+const RIM_LIFT = 42;
 
 /** Surface classification thresholds. */
 const SAND_HEIGHT = -9.5;
@@ -125,19 +130,28 @@ const ROUGH_OCTAVES: ReadonlyArray<readonly [number, number]> = [
 ];
 
 // sRGB palette (converted to linear working space by THREE.Color).
-const GRASS_DARK = new THREE.Color(0x33512a);
-const GRASS_LIGHT = new THREE.Color(0x7f9450);
-const GRASS_LUSH = new THREE.Color(0x2f5d2a);
+const GRASS_DARK = new THREE.Color(0x315029);
+const GRASS_LIGHT = new THREE.Color(0x7d924f);
+const GRASS_LUSH = new THREE.Color(0x2d5e2b);
+const LIMESTONE_LIGHT = new THREE.Color(0xd2c8b6);
+const LIMESTONE_DARK = new THREE.Color(0x9a9080);
 const GRASS_DRY = new THREE.Color(0xa39a5e);
 const GRASS_DRY_DEEP = new THREE.Color(0x8d844d);
 const DIRT_COLOR = new THREE.Color(0x8a7350);
 const DIRT_LIGHT = new THREE.Color(0xa89068);
 const DUST_COLOR = new THREE.Color(0x9b8d6c);
 const SAND_COLOR = new THREE.Color(0xcbbd93);
+const SAND_GOLDEN = new THREE.Color(0xdcb87e);
+const CANYON_SAND = new THREE.Color(0xc27a4d);
+const CANYON_STRATA_A = new THREE.Color(0x9e4b30);
+const CANYON_STRATA_B = new THREE.Color(0xc9814e);
+const CANYON_DUST = new THREE.Color(0xb8764a);
+const ALPINE_SLATE = new THREE.Color(0x4b5563);
+const ALPINE_MOSS = new THREE.Color(0x415648);
 const ROCK_DARK = new THREE.Color(0x5d5a54);
 const ROCK_LIGHT = new THREE.Color(0x9a958a);
 const ROCK_WARM = new THREE.Color(0x8a7a64);
-const SNOW_COLOR = new THREE.Color(0xe8eef4);
+const SNOW_COLOR = new THREE.Color(0xeef3f8);
 
 const F2 = 0.5 * (Math.sqrt(3) - 1);
 const G2 = (3 - Math.sqrt(3)) / 6;
@@ -499,12 +513,15 @@ function createGroundRoughnessTexture(): THREE.CanvasTexture {
  */
 export class Terrain implements WorldSampler {
   readonly size = WORLD_SIZE;
+  readonly seaLevel = SEA_LEVEL;
   readonly group = new THREE.Group();
 
   private readonly noise = new SeededSimplex(NOISE_SEED);
   private readonly groundGeo: THREE.PlaneGeometry;
   private readonly groundMat: THREE.MeshStandardMaterial;
   private readonly farGeo: THREE.BufferGeometry;
+  private readonly oceanMesh: THREE.Mesh;
+  private readonly oceanMat: THREE.ShaderMaterial;
   private readonly albedoTexture: THREE.CanvasTexture;
   private readonly normalTexture: THREE.CanvasTexture;
   private readonly roughnessTexture: THREE.CanvasTexture;
@@ -567,7 +584,94 @@ export class Terrain implements WorldSampler {
     far.matrixAutoUpdate = false;
     this.group.add(far);
 
+    // Extended Mediterranean Tyrrhenian Sea covering the sweeping southern bay & horizon.
+    const oceanGeo = new THREE.PlaneGeometry(18800, 9600, 1, 1);
+    oceanGeo.rotateX(-Math.PI / 2);
+    this.oceanMat = new THREE.ShaderMaterial({
+      name: 'coastal-ocean',
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uNight: { value: 0 },
+        uFogColor: { value: new THREE.Color(0x9bc4e8) },
+        uFogDensity: { value: 0.00018 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorld;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorld = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uNight;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec3 vWorld;
+
+        float wave(vec2 p, float t) {
+          float w = sin(p.x * 0.036 + t * 0.85) * 0.45;
+          w += sin(p.y * 0.052 - t * 0.62 + p.x * 0.015) * 0.35;
+          w += sin((p.x - p.y) * 0.078 + t * 1.15) * 0.2;
+          return w;
+        }
+
+        void main() {
+          vec2 p = vWorld.xz;
+          // Recessed central Amalfi bay so the suspension bridge crosses deep turquoise sea
+          float bayIndent = -340.0 * exp(-(p.x * p.x) / (2.0 * 780.0 * 780.0));
+          float coastLine = 1140.0 + bayIndent + 185.0 * sin(p.x * 0.00095 + 0.4);
+          float distOut = max(0.0, p.y - coastLine);
+          float shallow = 1.0 - smoothstep(0.0, 320.0, distOut);
+          float w1 = wave(p, uTime);
+          float w2 = wave(p * 2.1 + vec2(31.4, -17.2), uTime * 1.32);
+          float ripple = (w1 + w2 * 0.5) * 0.5 + 0.5;
+
+          vec3 dayShallow = vec3(0.07, 0.62, 0.68);
+          vec3 dayMid = vec3(0.04, 0.38, 0.56);
+          vec3 dayDeep = vec3(0.025, 0.17, 0.38);
+          vec3 nightShallow = vec3(0.014, 0.075, 0.12);
+          vec3 nightDeep = vec3(0.006, 0.028, 0.065);
+
+          vec3 dayCol = mix(dayDeep, mix(dayMid, dayShallow, shallow), smoothstep(0.0, 0.85, shallow));
+          vec3 nightCol = mix(nightDeep, nightShallow, shallow);
+          vec3 col = mix(dayCol, nightCol, uNight);
+
+          // Crisp sunlit Mediterranean shimmer across wave crests
+          float glint = pow(clamp(ripple, 0.0, 1.0), 9.0) * (0.34 * (1.0 - uNight * 0.8));
+          col += vec3(0.96, 0.99, 1.0) * glint;
+
+          // Multi-band coastal surf foam wrapping the bay cliffs
+          float foamBand = 1.0 - smoothstep(0.0, 58.0, abs(distOut - 22.0));
+          float foamNoise = smoothstep(0.42, 0.84, sin(p.x * 0.07 + p.y * 0.065 - uTime * 1.7) * 0.5 + 0.5);
+          col = mix(col, mix(vec3(0.94, 0.97, 0.99), vec3(0.28, 0.34, 0.42), uNight), foamBand * foamNoise * 0.52);
+
+          float dist = length(vWorld - cameraPosition);
+          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+          float alpha = mix(0.86, 0.98, smoothstep(0.0, 160.0, distOut));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMat);
+    this.oceanMesh.name = 'coastal-ocean';
+    this.oceanMesh.position.set(0, SEA_LEVEL, 5560);
+    this.oceanMesh.renderOrder = -1;
+    this.group.add(this.oceanMesh);
+
     scene.add(this.group);
+  }
+
+  /** Animate ocean ripples and match atmospheric fog/day-night lighting. */
+  update(dt: number, nightFactor = 0, fogColor?: THREE.Color): void {
+    this.oceanMat.uniforms.uTime.value += dt;
+    this.oceanMat.uniforms.uNight.value = nightFactor;
+    if (fogColor) this.oceanMat.uniforms.uFogColor.value.copy(fogColor);
   }
 
   /**
@@ -639,28 +743,56 @@ export class Terrain implements WorldSampler {
       h += ridgeMass * (1 - 0.7 * shelf) * (RIDGE_BASE + RIDGE_AMP * ridge);
     }
 
-    // Eastern rise and a shallow south-east meadow dip.
-    const b1 = x - 900;
-    const b2 = z + 700;
-    h += 13 * Math.exp(-(b1 * b1 + b2 * b2) / (2 * 330 * 330));
-    const c1 = x - 780;
-    const c2 = z - 940;
-    h -= 5 * Math.exp(-(c1 * c1 + c2 * c2) / (2 * 300 * 300));
+    // North-East Red-Rock Canyon flat-topped sandstone mesa (stepped terraces).
+    const csx = x - MESA_X;
+    const csz = z - MESA_Z;
+    const mesaDist = Math.hypot(csx / MESA_SX, csz / MESA_SZ);
+    if (mesaDist < 1.35) {
+      const mesaRaw = clamp01(1 - smoothstep(0.45, 1.25, mesaDist + 0.14 * n.fbm(wx * 0.004, wz * 0.004, 2)));
+      // Stepped plateau profile creates iconic desert canyon ledges
+      const terrace = Math.min(1, mesaRaw * 1.45);
+      const stepped = Math.floor(terrace * 3) / 3 + smoothstep(0.25, 0.75, (terrace * 3) % 1) / 3;
+      h += stepped * 48 * (1 - 0.65 * shelf);
+    }
+
+    // Eastern cliff promontory overlooking the lighthouse headland & bay.
+    const b1 = x - 1780;
+    const b2 = z - 980;
+    h += 28 * Math.exp(-(b1 * b1 + b2 * b2) / (2 * 440 * 440));
 
     // Medium and fine rolling detail (eased on the highway shelf).
     const detail =
       DETAIL_MID_AMP * n.fbm(wx * DETAIL_MID_FREQ + 7.0, wz * DETAIL_MID_FREQ - 3.0, 3) +
       DETAIL_FINE_AMP * n.fbm(wx * DETAIL_FINE_FREQ, wz * DETAIL_FINE_FREQ, 2);
-    h += detail * (1 - 0.82 * shelf);
+    h += detail * (1 - 0.8 * shelf);
 
-    // Outer rim: ridged mountains with secondary crags climbing to the edge.
-    const mountain = smoothstep(MOUNTAIN_IN, MOUNTAIN_FULL, r);
+    // Sweeping Amalfi sea bay carving deeply IN around x=0 so the Bay Suspension Bridge
+    // arcs over ~1.6 km of deep turquoise Tyrrhenian water while cliffside headlands frame it.
+    const bayIndent = -360 * Math.exp(-(x * x) / (2 * 780 * 780));
+    const coastLine = 1140 + bayIndent + 185 * Math.sin(x * 0.00095 + 0.4);
+    const seaBlend = smoothstep(coastLine - 125, coastLine + 175, z);
+    if (seaBlend > 0) {
+      const targetBed = SEA_LEVEL - 16;
+      h = h * (1 - seaBlend) + targetBed * seaBlend;
+    }
+
+    // Hold the West & East bridge abutment headlands firmly above sea level.
+    const westHead = Math.exp(-(((x + 1280) ** 2) / (2 * 420 ** 2) + ((z - 1280) ** 2) / (2 * 260 ** 2)));
+    const eastHead = Math.exp(-(((x - 1340) ** 2) / (2 * 440 ** 2) + ((z - 1240) ** 2) / (2 * 260 ** 2)));
+    const abutment = Math.max(westHead, eastHead);
+    if (abutment > 0.05 && h < 14) {
+      h += (14 - h) * smoothstep(0.05, 0.72, abutment);
+    }
+
+    // Outer rim mountain range (north, west, east) — suppressed cleanly over the southern sea!
+    const oceanOpen = smoothstep(1050, 1520, z);
+    const mountain = smoothstep(MOUNTAIN_IN, MOUNTAIN_FULL, r) * (1 - oceanOpen);
     if (mountain > 0) {
       const ridge = n.ridged(wx * MOUNTAIN_FREQ + 5.0, wz * MOUNTAIN_FREQ - 9.0, 4);
       const crag = n.ridged(wx * MOUNTAIN_CRAG_FREQ - 2.0, wz * MOUNTAIN_CRAG_FREQ + 7.0, 3);
       h += mountain * (MOUNTAIN_BASE + ridge * MOUNTAIN_RIDGE + crag * MOUNTAIN_CRAG);
     }
-    h += smoothstep(RIM_START, MOUNTAIN_FULL, r) * RIM_LIFT;
+    h += smoothstep(RIM_START, MOUNTAIN_FULL, r) * RIM_LIFT * (1 - oceanOpen);
     return h;
   }
 
@@ -731,7 +863,23 @@ export class Terrain implements WorldSampler {
     const slope = Math.hypot(dx, dz) / (2 * e);
     if (slope > DIRT_SLOPE) return 'dirt';
     if (h < SAND_HEIGHT) return 'sand';
+    const biome = this.biomeAt(x, z);
+    if (biome === 'canyon' && slope > 0.14) return 'dirt';
     return 'grass';
+  }
+
+  /**
+   * Geographic biome region across the 6.4 km² Amalfi peninsula:
+   */
+  biomeAt(x: number, z: number): BiomeId {
+    const r = Math.hypot(x, z);
+    if (r > 1950 && r < 2360) return 'highway';
+    const td = Math.hypot(x - TOWN_X, z - TOWN_Z);
+    if (td < 520) return 'town';
+    if (x > 460 && z < 260) return 'canyon';
+    if (x < -460 && z < 340) return 'alpine';
+    if (z > 820) return 'coast';
+    return 'valley';
   }
 
   /** Release the ground mesh, far ring, material and textures. */
@@ -739,6 +887,8 @@ export class Terrain implements WorldSampler {
     this.group.removeFromParent();
     this.groundGeo.dispose();
     this.farGeo.dispose();
+    this.oceanMesh.geometry.dispose();
+    this.oceanMat.dispose();
     this.groundMat.dispose();
     this.albedoTexture.dispose();
     this.normalTexture.dispose();
@@ -766,7 +916,11 @@ export class Terrain implements WorldSampler {
       const x = pos.getX(i);
       const z = pos.getZ(i);
       const h = this.heightAt(x, z);
-      if (this.roadNearActive) {
+      if (this.roadNearActive && this.roadNear.isBridge) {
+        // Keep the visual seabed deep underwater below the suspension bridge span!
+        roadDist[i] = Number.POSITIVE_INFINITY;
+        pos.setY(i, this.baseHeightAt(x, z));
+      } else if (this.roadNearActive) {
         // Store distance from the asphalt edge (not the centerline) so the
         // dirt verge paint follows the physical shoulder of every road width.
         roadDist[i] = this.roadNear.distance - this.roadNear.halfWidth;
@@ -849,19 +1003,57 @@ export class Terrain implements WorldSampler {
     const aspect = clamp01(0.5 + 0.5 * (nx * 0.55 + nz * 0.84));
     if (dry > 0.1) out.lerp(GRASS_DRY, dry * aspect * 0.12);
 
-    // Low basins: sandy.
-    const sand = 1 - smoothstep(-11, -7, y);
-    if (sand > 0) out.lerp(SAND_COLOR, sand * 0.88);
+    // Low basins & southern coast: golden sunlit dunes.
+    const coastFactor = smoothstep(520, 1080, z) * smoothstep(-280, 420, x + 220);
+    const sand = Math.max(1 - smoothstep(-11, -6.5, y), coastFactor * 0.55);
+    if (sand > 0) {
+      out.lerp(SAND_COLOR, sand * 0.5);
+      out.lerp(SAND_GOLDEN, sand * (0.42 + coastFactor * 0.45));
+    }
 
-    // Slopes: dry dirt, a little stronger on the dry patches.
+    // East / NE Red-Rock Canyon & Arid Badlands biome blend.
+    const canyonMask =
+      smoothstep(180, 560, x + n * 160) *
+      (1 - smoothstep(-40, 320, z + patch * 140));
+    if (canyonMask > 0.001) {
+      const strataBand = clamp01(0.5 + 0.5 * Math.sin(y * 0.22 + n * 3.8 + macro * 4.5));
+      this.rockScratch.copy(CANYON_STRATA_A).lerp(CANYON_STRATA_B, strataBand);
+      out.lerp(CANYON_SAND, canyonMask * 0.65);
+      out.lerp(this.rockScratch, canyonMask * clamp01(0.3 + slope * 2.1));
+      if (roadDist < 14) {
+        const cDust = 1 - smoothstep(2.0, 14, roadDist);
+        out.lerp(CANYON_DUST, canyonMask * cDust * 0.45);
+      }
+    }
+
+    // West / NW Alpine Highlands biome tint (cool slate & moss).
+    const alpineMask =
+      smoothstep(-220, -680, x + n * 130) *
+      (1 - smoothstep(140, 480, z + macro * 120));
+    if (alpineMask > 0.001) {
+      out.lerp(ALPINE_MOSS, alpineMask * 0.42);
+      const alpineCliff = smoothstep(0.11, 0.28, slope);
+      out.lerp(ALPINE_SLATE, alpineMask * alpineCliff * 0.62);
+    }
+
+    // Slopes: blend pale stratified Amalfi limestone cliff rock on steep faces
+    // with warm Mediterranean earth on gentler banks.
     const dirt = smoothstep(0.055, 0.17, slope);
-    if (dirt > 0) out.lerp(DIRT_COLOR, dirt * (0.68 + 0.2 * dry));
+    if (dirt > 0) {
+      const dirtCol = canyonMask > 0.35 ? CANYON_DUST : DIRT_COLOR;
+      out.lerp(dirtCol, dirt * (0.58 + 0.18 * dry) * (1 - alpineMask * 0.45));
+    }
+    const limestoneCliff = smoothstep(0.125, 0.30, slope) * (1 - canyonMask * 0.78);
+    if (limestoneCliff > 0.005) {
+      const limeBand = clamp01(0.5 + 0.5 * Math.sin(y * 0.34 + n * 4.2 + macro * 3.1));
+      this.rockScratch.copy(LIMESTONE_DARK).lerp(LIMESTONE_LIGHT, limeBand);
+      out.lerp(this.rockScratch, limestoneCliff * 0.88);
+    }
 
-    // Worn dirt/gravel verge just outside the shoulder. `roadDist` is measured
-    // from the asphalt edge, so this band follows every road's physical width.
+    // Worn dirt/gravel verge just outside the shoulder.
     if (roadDist < 5.6) {
       const verge = 1 - smoothstep(1.6, 5.6, roadDist);
-      if (verge > 0) out.lerp(DIRT_LIGHT, verge * 0.72);
+      if (verge > 0) out.lerp(canyonMask > 0.4 ? CANYON_DUST : DIRT_LIGHT, verge * 0.72);
       const dust = 1 - smoothstep(2.4, 12, roadDist);
       if (dust > 0) out.lerp(DUST_COLOR, dust * 0.16);
     }
@@ -872,27 +1064,31 @@ export class Terrain implements WorldSampler {
     out.g = clamp01(out.g * (1 + warm * 0.2));
     out.b = clamp01(out.b * (1 - warm));
 
-    // High ground and steep faces: exposed rock, with strata so cliffs do not
-    // read as one flat gray. The banding is deliberately low-frequency so the
-    // 10.4 m vertex grid can resolve it.
-    const high = smoothstep(70, 126, y + n * 10);
+    // High ground and steep faces: exposed rock, with strata bands.
+    const high = smoothstep(66, 122, y + n * 10);
     const steep = smoothstep(0.17, 0.34, slope);
     const rock = clamp01(Math.max(high * 0.95, steep));
     if (rock > 0) {
-      const strata = clamp01(0.5 + 0.5 * Math.sin(y * 0.085 + n * 4.2 + macro * 5.5));
-      this.rockScratch.copy(ROCK_DARK).lerp(ROCK_LIGHT, strata);
-      this.rockScratch.lerp(ROCK_WARM, clamp01(0.25 + macro * 0.35));
+      const strata = clamp01(0.5 + 0.5 * Math.sin(y * 0.095 + n * 4.2 + macro * 5.5));
+      if (canyonMask > 0.45) {
+        this.rockScratch.copy(CANYON_STRATA_A).lerp(CANYON_STRATA_B, strata);
+      } else if (alpineMask > 0.45) {
+        this.rockScratch.copy(ALPINE_SLATE).lerp(ROCK_LIGHT, strata * 0.75);
+      } else {
+        this.rockScratch.copy(ROCK_DARK).lerp(ROCK_LIGHT, strata);
+        this.rockScratch.lerp(ROCK_WARM, clamp01(0.25 + macro * 0.35));
+      }
       out.lerp(this.rockScratch, rock);
     }
 
-    // Snow caps: high ground with moderate slope, broken up by large patches
-    // so the snow line does not read as a hard contour.
-    const snowLine = 126 + n * 12 + macro * 10;
-    const peak = smoothstep(snowLine, snowLine + 26, y);
-    if (peak > 0) {
-      const snowSlope = 1 - smoothstep(0.22, 0.42, slope);
-      const snow = peak * snowSlope * (0.65 + 0.35 * clamp01(0.5 + patch));
-      if (snow > 0) out.lerp(SNOW_COLOR, snow * 0.92);
+    // Snow caps: lower snowline in the Alpine NW massif for dramatic contrast!
+    const snowBase = 122 - alpineMask * 56;
+    const snowLine = snowBase + n * 12 + macro * 10;
+    const peak = smoothstep(snowLine, snowLine + 24, y);
+    if (peak > 0 && canyonMask < 0.35) {
+      const snowSlope = 1 - smoothstep(0.24, 0.44, slope);
+      const snow = peak * snowSlope * (0.68 + 0.32 * clamp01(0.5 + patch));
+      if (snow > 0) out.lerp(SNOW_COLOR, snow * 0.94);
     }
 
     // Subtle large-scale value variation keeps flat plains from looking flat.
@@ -900,15 +1096,17 @@ export class Terrain implements WorldSampler {
     out.multiplyScalar(shade);
   }
 
-  /** Extra mountain uplift for the distant backdrop (zero inside the playfield). */
+  /** Extra mountain uplift for the distant backdrop (zero inside the playfield, ocean on south). */
   private farHeightAt(x: number, z: number): number {
     const h = this.baseHeightAt(x, z);
+    const oceanOpen = smoothstep(1150, 1750, z);
+    if (oceanOpen > 0.99) return SEA_LEVEL - 16;
     const d = Math.max(Math.abs(x), Math.abs(z));
-    const t = smoothstep(2100, FAR_HALF, d);
+    const t = smoothstep(3250, FAR_HALF, d) * (1 - oceanOpen);
     if (t <= 0) return h;
-    const ridge = this.noise.ridged(x * 0.00082 + 41.7, z * 0.00082 - 23.9, 4);
-    const crag = this.noise.ridged(x * 0.0034 - 7.0, z * 0.0034 + 12.0, 3);
-    return h + t * (52 + ridge * 138 + crag * 22);
+    const ridge = this.noise.ridged(x * 0.00058 + 41.7, z * 0.00058 - 23.9, 4);
+    const crag = this.noise.ridged(x * 0.0024 - 7.0, z * 0.0024 + 12.0, 3);
+    return h + t * (72 + ridge * 195 + crag * 28);
   }
 
   /**

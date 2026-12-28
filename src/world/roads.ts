@@ -47,6 +47,18 @@ export interface RoadHeightSample {
   profileKind?: RoadKind;
   /** True when height came from a junction apron triangle. */
   onApron?: boolean;
+  /** True when the dominant point sits on an elevated over-water bridge span. */
+  isBridge?: boolean;
+}
+
+/** Shared bounds for the Grand Amalfi Bay Suspension Bridge over the southern cove. */
+export const BRIDGE_DECK_Y = 17.5;
+export const BRIDGE_ARCH_RISE = 7.5;
+export const BRIDGE_HALF_SPAN_X = 960;
+export const BRIDGE_CENTER_Z = 1495;
+
+export function isBridgeCoord(x: number, z: number): boolean {
+  return z > 1180 && z < 1820 && Math.abs(x) < BRIDGE_HALF_SPAN_X;
 }
 
 /**
@@ -101,12 +113,12 @@ export interface MedianBarrierRun {
 
 // ------------------------------------------------------------------ constants
 
-const ROAD_STEP = 3; // target spacing between samples (m)
+const ROAD_STEP = 3.5; // target spacing between samples (m)
 const CELL_SIZE = 20; // spatial hash cell size (m)
-const GRID_ORIGIN = 2048; // grid covers [-2048, 2048 + CELL_SIZE)
-const GRID_DIM = 205; // 205 * 20 = 4100 m
+const GRID_ORIGIN = 3500; // grid covers [-3500, 3500 + CELL_SIZE)
+const GRID_DIM = 351; // 351 * 20 = 7020 m
 const GRID_KEY = 512; // row stride for packed cell keys
-const MAX_GRID_RADIUS = 120; // above this maxDistance, brute-force all samples
+const MAX_GRID_RADIUS = 140; // above this maxDistance, brute-force all samples
 const SAMPLE_ID_BITS = 16;
 
 /**
@@ -567,7 +579,7 @@ function createAsphaltTexture(profile: RoadProfile): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(w, h);
   const seed = STYLE_SEEDS[style] + Math.round(width * 37);
 
-  ctx.fillStyle = '#3b3e43';
+  ctx.fillStyle = '#2d3138';
   ctx.fillRect(0, 0, w, h);
   const mottle = createMottleCanvas(256, seed ^ 0x9e3779b9);
   ctx.globalCompositeOperation = 'multiply';
@@ -999,110 +1011,143 @@ interface ConnectorSpec {
   maxGrade: number;
 }
 
-/** Four loops + six connectors. All coordinates are deterministic. */
+/**
+ * Sprawling 6.4 km × 6.4 km Amalfi Coast Peninsula Road Network:
+ *  - highway: Amalfi Grand Corniche & Ocean Suspension Bridge (~14 km loop)
+ *  - mountain: Ravello Alpine Hairpin Switchbacks (6 tight cliff lobes around NW massif)
+ *  - town: Positano Terraced Harbor Promenade (central bayfront cliff village)
+ *  - valley: Red-Rock Canyon Mesa Loop (NE sweeping sandstone gorge circuit)
+ *  - 8 branching connectors including 2 unpaved terracotta GRAVEL RALLY backroads
+ */
 const LOOP_SPECS: ReadonlyArray<LoopSpec> = [
   {
-    // 1) Outer highway ring: wide sweeping corners around the whole world.
-    // Six-lane expressway (three each way) with paved shoulders.
+    // 1) Amalfi Grand Corniche & Bay Bridge Loop: sweeping expressway + ocean span.
     id: 'highway',
     width: 20,
-    count: 60,
-    maxGrade: 0.055,
+    count: 96,
+    maxGrade: 0.06,
     point: (a: number): [number, number] => {
-      const r = 1320 + 45 * Math.sin(3 * a + 0.7) + 22 * Math.sin(5 * a + 2.1);
-      return [Math.cos(a) * r, Math.sin(a) * r];
+      const rx = 2220 + 115 * Math.sin(3 * a + 0.4) + 55 * Math.cos(2 * a - 0.7);
+      const rz = 1790 + 95 * Math.sin(2 * a + 0.8) + 45 * Math.sin(4 * a + 1.4);
+      let x = Math.cos(a) * rx;
+      let z = -260 + Math.sin(a) * rz;
+      // Straighten the southern bay crossing slightly into a heroic suspension bridge arc
+      if (z > 1100 && Math.abs(x) < 1200) {
+        const t = 1 - Math.abs(x) / 1200;
+        z = z * (1 - t * 0.45) + (BRIDGE_CENTER_Z - 35 * Math.cos((x / 1200) * Math.PI * 0.5)) * (t * 0.45);
+      }
+      return [x, z];
     },
   },
   {
-    // 2) Mountain loop: west/north, twistier, climbs the western ridge.
+    // 2) Ravello Alpine Hairpin Switchbacks: sinuous 6-lobe mountain serpentines.
     id: 'mountain',
     width: 12,
-    count: 56,
-    maxGrade: 0.09,
+    count: 96,
+    maxGrade: 0.13,
     point: (a: number): [number, number] => {
-      const k = 1 + 0.05 * Math.sin(3 * a + 0.8);
-      return [-580 + Math.cos(a) * 500 * k, -330 + Math.sin(a) * 600 * k];
+      const k = 1 + 0.17 * Math.sin(6 * a + 0.5) + 0.075 * Math.cos(3 * a - 0.4);
+      return [-1120 + Math.cos(a) * 690 * k, -720 + Math.sin(a) * 760 * k];
     },
   },
   {
-    // 3) Town loop: south-east of the origin, gentle basin dip.
+    // 3) Positano Terraced Harbor Promenade: scenic central cliff village bayfront.
     id: 'town',
-    width: 11,
-    count: 30,
-    maxGrade: 0.075,
-    point: (a: number): [number, number] => {
-      const r = 360 + 35 * Math.sin(3 * a + 1.4) + 20 * Math.sin(2 * a);
-      return [250 + Math.cos(a) * r, 520 + Math.sin(a) * r];
-    },
-  },
-  {
-    // 4) Valley loop: rolling north-east forest route tucked inside the
-    // highway ring, linking the highway to the town's east side.
-    id: 'valley',
-    width: 11,
-    count: 46,
+    width: 12,
+    count: 44,
     maxGrade: 0.08,
     point: (a: number): [number, number] => {
-      const k = 1 + 0.055 * Math.sin(3 * a + 1.15);
-      return [620 + Math.cos(a) * 300 * k, -560 + Math.sin(a) * 320 * k];
+      const r = 410 + 36 * Math.sin(3 * a + 1.1) + 22 * Math.cos(2 * a);
+      return [Math.cos(a) * r, 380 + Math.sin(a) * r];
+    },
+  },
+  {
+    // 4) Red-Rock Canyon Mesa Loop: NE gorge circuit with sweepers and jump sightlines.
+    id: 'valley',
+    width: 12,
+    count: 68,
+    maxGrade: 0.105,
+    point: (a: number): [number, number] => {
+      const k = 1 + 0.13 * Math.sin(4 * a + 0.8) + 0.05 * Math.cos(5 * a);
+      return [1140 + Math.cos(a) * 580 * k, -680 + Math.sin(a) * 540 * k];
     },
   },
 ];
 
 const CONNECTOR_SPECS: ReadonlyArray<ConnectorSpec> = [
   {
-    // Signature near-straight road through the origin, linking town ↔ highway.
+    // Iconic Harbor Gateway Boulevard straight through (0, 0), linking Town ↔ North Highway.
     id: 'connector-origin',
-    width: 10,
+    width: 12,
     rough: [
-      [250, 166], [185, 108], [115, 70], [48, 40], [6, 10], [0, 0],
-      [-4, -90], [0, -300], [0, -650], [0, -1000], [0, -1354],
+      [0, -25], [0, 0], [0, -240], [0, -640], [0, -1100], [0, -1540], [0, -1980],
     ],
     start: 2,
     end: 0,
-    maxGrade: 0.08,
+    maxGrade: 0.085,
   },
   {
+    // Alpine North Spur: Summit pass descending to north coastal corniche.
     id: 'connector-north',
-    width: 10,
-    rough: [[-558, -947], [-558, -1213]],
+    width: 11,
+    rough: [[-1100, -1490], [-1080, -1720], [-1030, -1960]],
     start: 1,
     end: 0,
-    maxGrade: 0.08,
+    maxGrade: 0.11,
   },
   {
+    // West Cliff Corniche: Alpine switchbacks sweeping down to the Harbor Promenade.
     id: 'connector-west',
-    width: 10,
-    rough: [[-400, 150], [-50, 300]],
+    width: 11,
+    rough: [[-640, -120], [-490, 95], [-340, 260]],
     start: 1,
     end: 2,
-    maxGrade: 0.08,
+    maxGrade: 0.105,
   },
   {
+    // SE Coastal Bay Overlook Spur: Harbor Promenade past villas toward East Lighthouse.
     id: 'connector-east',
-    width: 10,
-    rough: [[504, 323], [650, 285], [800, 262], [1000, 250], [1200, 228], [1351, 209]],
+    width: 11,
+    rough: [[410, 420], [820, 450], [1260, 420], [1760, 320], [2180, 180]],
     start: 2,
     end: 0,
-    maxGrade: 0.08,
+    maxGrade: 0.085,
   },
   {
-    // Valley loop north exit climbs out to the highway's north arc.
+    // Canyon North Spur: Red-Rock Mesa exit to north coastal corniche.
     id: 'connector-valley-north',
     width: 11,
-    rough: [[620, -880], [612, -1000], [594, -1105], [575, -1175]],
+    rough: [[1100, -1230], [1060, -1560], [1010, -1920]],
     start: 3,
     end: 0,
-    maxGrade: 0.09,
+    maxGrade: 0.10,
   },
   {
-    // Valley loop south-west exit drops into the town's north-east arc.
+    // Canyon-to-Harbor Scenic Spur: Terraced mesas down to the terraced village.
     id: 'connector-valley-south',
     width: 11,
-    rough: [[450, -300], [462, -170], [478, -20], [486, 120], [488, 250]],
+    rough: [[820, -210], [640, 20], [460, 220], [360, 310]],
     start: 3,
     end: 2,
-    maxGrade: 0.09,
+    maxGrade: 0.10,
+  },
+  {
+    // UNPAVED GRAVEL RALLY BACKROAD: Eagle's Ridge (NW high saddle off switchbacks).
+    id: 'connector-rally-west',
+    width: 9.5,
+    rough: [[-1740, -640], [-1920, -410], [-2040, -120], [-2160, 120]],
+    start: 1,
+    end: 0,
+    maxGrade: 0.125,
+  },
+  {
+    // UNPAVED GRAVEL RALLY BACKROAD: Red-Rock Dust Pass (high eastern ridge above canyon).
+    id: 'connector-rally-east',
+    width: 9.5,
+    rough: [[1680, -760], [1880, -600], [2020, -340], [2140, -120]],
+    start: 3,
+    end: 0,
+    maxGrade: 0.125,
   },
 ];
 
@@ -1836,13 +1881,18 @@ export class Roads implements RoadBlendQuery {
     const bedCarve =
       BED_CARVE * (1 - smoothstep(halfWidth - 0.2, halfWidth + shoulderW, d));
 
+    const isRally = spline.id.includes('rally');
+    const isBridge = spline.id === 'highway' && isBridgeCoord(x, z);
     res.height = height;
     res.weight = weight;
     res.distance = d;
     res.halfWidth = halfWidth;
     res.bedCarve = bedCarve;
+    res.isBridge = isBridge;
     res.surface = onPavement || d <= halfWidth + 0.05
-      ? 'asphalt'
+      ? isRally
+        ? 'dirt'
+        : 'asphalt'
       : d <= halfWidth + shoulderW
         ? 'dirt'
         : 'grass';
@@ -1893,7 +1943,15 @@ export class Roads implements RoadBlendQuery {
       for (let i = 0; i < spec.count; i++) {
         xz.push(spec.point((i / spec.count) * Math.PI * 2));
       }
-      const raw = xz.map(([x, z]) => this.terrain.baseHeightAt(x, z));
+      const raw = xz.map(([x, z]) => {
+        if (spec.id === 'highway' && z > 1060 && Math.abs(x) < BRIDGE_HALF_SPAN_X + 180) {
+          // Graceful arched suspension bridge span over the southern Amalfi bay!
+          const t = Math.max(0, 1 - Math.abs(x) / (BRIDGE_HALF_SPAN_X + 180));
+          const bridgeY = BRIDGE_DECK_Y + BRIDGE_ARCH_RISE * Math.sin(t * Math.PI * 0.5);
+          return Math.max(this.terrain.baseHeightAt(x, z), bridgeY);
+        }
+        return this.terrain.baseHeightAt(x, z);
+      });
       const heights = this.smoothClosedProfile(raw);
       const points = xz.map(([x, z], i) => new THREE.Vector3(x, heights[i], z));
       const curve = new THREE.CatmullRomCurve3(points, true, 'centripetal', 0.5);
@@ -2740,11 +2798,12 @@ export class Roads implements RoadBlendQuery {
       const points = this.buildRibbonPoints(spline, this.trims[s], profile);
       this.ribbons[s] = points;
       if (points.length < 2) continue;
-      const material = this.asphaltMaterial(profile);
+      const isRally = spline.id.includes('rally');
+      const material = isRally ? this.shoulderMat : this.asphaltMaterial(profile);
       this.buildAsphaltMesh(spline, points, material);
-      this.buildShoulderMesh(spline, points, profile);
+      if (!isRally) this.buildShoulderMesh(spline, points, profile);
       this.buildEndCaps(spline, points);
-      if (profile.curb) this.buildCurbMesh(spline, points, profile);
+      if (!isRally && profile.curb) this.buildCurbMesh(spline, points, profile);
     }
   }
 

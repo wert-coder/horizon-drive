@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  BiomeId,
   CarControls,
   CarTelemetry,
   Collider,
@@ -9,8 +10,10 @@ import type {
   ImpactEvent,
   ImpactKind,
   RoadQuery,
+  StuntCallout,
   SurfaceType,
   WorldSampler,
+  ZoneDamage,
 } from '../core/types';
 import { instantiateCarModel, loadCarModel, STEER_WHEEL_RATIO } from './car-model';
 import type { CarModel, CarModelInfo } from './car-model';
@@ -80,10 +83,10 @@ const MAX_REVERSE_SPEED = 12;
 const FALLBACK_RADIUS = 0.34;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
-  asphalt: 1,
-  dirt: 0.85,
-  grass: 0.77,
-  sand: 0.65,
+  asphalt: 1.06,
+  dirt: 0.88,
+  grass: 0.78,
+  sand: 0.68,
 };
 
 /* ------------------------------------------------------------------ */
@@ -107,38 +110,34 @@ const BALANCE_CLAMP = 0.07;
 const GRIP_BALANCE_GAIN = 0.5;
 const PEAK_BALANCE_F = 0.12;
 const PEAK_BALANCE_R = 0.09;
-/* Per-axle tyre curve: rises to 1 at `peak` slip angle, then settles onto a
- * plateau (and falls off smoothly past it) so the car breaks away gently. */
-const TIRE_PEAK_SLIP_F = 0.082;
-const TIRE_PEAK_SLIP_R = 0.066;
-const TIRE_PLATEAU = 0.8;
-const TIRE_FALLOFF = 0.22;
+/* Per-axle tyre curve: wider controllable slip plateau so drifting breaks away
+ * progressively and holds clean countersteer angles. */
+const TIRE_PEAK_SLIP_F = 0.095;
+const TIRE_PEAK_SLIP_R = 0.088;
+const TIRE_PLATEAU = 0.86;
+const TIRE_FALLOFF = 0.14;
 /* Yaw inertia scales with wheelbase^2 and inversely with yawResponse. */
-const YAW_INERTIA_FACTOR = 0.19;
+const YAW_INERTIA_FACTOR = 0.185;
 const YAW_INERTIA_REF_RESPONSE = 24;
-/* Drivetrain / brakes. Front drive share rises as traction capacity exceeds
- * engine output (more front-biased hatch and trail; RWD muscle). */
+/* Drivetrain / brakes. Balanced front bias enables crisp trail-braking turn-in. */
 const DRIVE_FRONT_BASE = 1.0;
 const DRIVE_FRONT_GAIN = 0.14;
 const DRIVE_FRONT_MAX = 0.42;
-const BRAKE_BIAS_FRONT = 0.68;
-const BRAKE_ABS = 0.96;
-/* Handbrake: locks the rear axle, kills rear drive and adds drag + yaw assist
- * while leaving the front axle to steer through a friction ellipse. */
-const HANDBRAKE_FORCE_LIMIT = 0.85;
+const BRAKE_BIAS_FRONT = 0.63;
+const BRAKE_ABS = 0.94;
+/* Handbrake: crisp hairpin initiation with controllable rear swing. */
+const HANDBRAKE_FORCE_LIMIT = 0.78;
 const HANDBRAKE_FORCE_BLEND = 1.2;
-const HANDBRAKE_RELEASE_MULT = 2.4;
+const HANDBRAKE_RELEASE_MULT = 2.6;
 const HANDBRAKE_DRIVE_CUT = 1.0;
-const HANDBRAKE_YAW_ASSIST = 0.18;
-/* Stability control: damps yaw when the rear axle slips past normal cornering
- * (or at high speed); fully relieved while the handbrake is engaged so drifts
- * can develop. */
-const ESC_SLIP_START = 0.09;
-const ESC_SLIP_RANGE = 0.14;
-const ESC_SPEED_START = 18;
-const ESC_SPEED_RANGE = 28;
-const ESC_SPEED_AUTH = 1.0;
-const ESC_YAW_RATE = 18;
+const HANDBRAKE_YAW_ASSIST = 0.24;
+/* Stability control: lets fun drifts breathe before gently catching snap spins. */
+const ESC_SLIP_START = 0.14;
+const ESC_SLIP_RANGE = 0.20;
+const ESC_SPEED_START = 22;
+const ESC_SPEED_RANGE = 32;
+const ESC_SPEED_AUTH = 0.82;
+const ESC_YAW_RATE = 12;
 const ESC_HANDBRAKE_RELIEF = 1.0;
 /* Steering at speed + low-speed tyre behaviour. */
 const STEER_SPEED_LOCK = 0.5;
@@ -506,6 +505,42 @@ export class Car {
   private lastReverse = false;
   private lastBoostGlow = false;
   private lastDamageVisual = -1;
+
+  /* Overhaul state: ballistic airtime, stunt tricks, turbo, brake heat & diagnostics */
+  private airTime = 0;
+  private airStartX = 0;
+  private airStartZ = 0;
+  private airDistance = 0;
+  private airPeakHeight = 0;
+  private airPitch = 0;
+  private airPitchVel = 0;
+  private airRoll = 0;
+  private airRollVel = 0;
+  private airCumPitch = 0;
+  private airCumRoll = 0;
+  private airCumYaw = 0;
+  private activeTricks: string[] = [];
+  private stuntScore = 0;
+  private stuntCombo = 1;
+  private stuntComboTimer = 0;
+  private lastStunt: StuntCallout | null = null;
+  private stuntEventId = 0;
+  private bestJumpM = 0;
+  private lastOnRamp = false;
+  private prevGroundSlope = 0;
+  private turboPsi = 0;
+  private brakeTemp = 0;
+  private absActive = false;
+  private tcsActive = false;
+  private escActive = false;
+  private biomeNow: BiomeId = 'valley';
+  private readonly zoneDamage: ZoneDamage = { front: 0, rear: 0, left: 0, right: 0, engine: 0 };
+  private driftAngleDeg = 0;
+  private gLatNow = 0;
+  private gLongNow = 0;
+  private lastThrottleInput = 0;
+  private lastBrakeInput = 0;
+  private prevSpeedForLaunch = 0;
 
   private readonly wheelGroundY = [0, 0, 0, 0];
   private readonly wheelWorld = [
@@ -1820,6 +1855,39 @@ export class Car {
     this.lastBoundaryCrash = -10;
     this.crashHold = 0;
     this.impactYawRate = 0;
+    this.airTime = 0;
+    this.airStartX = this.pos.x;
+    this.airStartZ = this.pos.z;
+    this.airDistance = 0;
+    this.airPeakHeight = 0;
+    this.airPitch = 0;
+    this.airPitchVel = 0;
+    this.airRoll = 0;
+    this.airRollVel = 0;
+    this.airCumPitch = 0;
+    this.airCumRoll = 0;
+    this.airCumYaw = 0;
+    this.activeTricks.length = 0;
+    this.stuntScore = 0;
+    this.stuntCombo = 1;
+    this.stuntComboTimer = 0;
+    this.lastStunt = null;
+    this.lastOnRamp = false;
+    this.prevGroundSlope = 0;
+    this.turboPsi = 0;
+    this.brakeTemp = 0;
+    this.absActive = false;
+    this.tcsActive = false;
+    this.escActive = false;
+    this.zoneDamage.front = 0;
+    this.zoneDamage.rear = 0;
+    this.zoneDamage.left = 0;
+    this.zoneDamage.right = 0;
+    this.zoneDamage.engine = 0;
+    this.driftAngleDeg = 0;
+    this.gLatNow = 0;
+    this.gLongNow = 0;
+    this.prevSpeedForLaunch = 0;
     this.statSubsteps = 0;
     this.statFixedSteps = 0;
     this.statPasses = 0;
@@ -1936,15 +2004,43 @@ export class Car {
     const grip = SURFACE_GRIP[this.surface];
     const normal = this.world.normalAt(this.pos.x, this.pos.z, this.normal);
 
-    /* ---------------- Vertical suspension / air ---------------- */
+    /* ---------------- Vertical suspension / ballistic airtime ---------------- */
+    const onRampNow = this.world.isRampAt ? this.world.isRampAt(this.pos.x, this.pos.z) : false;
+    const fxPre = Math.sin(this.yaw);
+    const fzPre = Math.cos(this.yaw);
+    const vFPre = this.vel.x * fxPre + this.vel.z * fzPre;
+    const slopeAlongForward = (-(normal.x * fxPre + normal.z * fzPre)) / Math.max(0.25, normal.y);
+
     let groundVy = this.groundInit ? (avgGround - this.prevGround) / h : 0;
     this.prevGround = avgGround;
     this.groundInit = true;
     groundVy = clamp(finite(groundVy, 0), -30, 30);
+
+    // Ballistic ramp launch: when ascending a ramp or steep crest, preserve upward
+    // tangent velocity so leaving the lip launches cleanly on a true parabolic arc!
+    const tangentVy = vFPre > 6 ? clamp(vFPre * slopeAlongForward, -22, 28) : 0;
+    const leftRampLip = this.lastOnRamp && !onRampNow && vFPre > 8;
+    const crestPop =
+      !this.airborne &&
+      this.prevGroundSlope > 0.085 &&
+      slopeAlongForward < this.prevGroundSlope - 0.075 &&
+      vFPre > 22;
+
+    if (leftRampLip && this.vy < Math.max(tangentVy, this.prevGroundSlope * vFPre * 0.92)) {
+      this.vy = clamp(Math.max(tangentVy, this.prevGroundSlope * vFPre * 0.98), 4.5, 29);
+      this.airPitchVel = clamp(-this.vy * 0.08, -1.6, 0.8);
+    } else if (crestPop && this.vy < this.prevGroundSlope * vFPre * 0.72) {
+      this.vy = clamp(this.prevGroundSlope * vFPre * 0.82, 3.0, 22);
+    }
+
     const targetY = avgGround + spec.rideHeight;
-    if (this.pos.y <= targetY + 0.02) {
-      this.vy +=
-        (SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - groundVy)) * h;
+    if (this.pos.y <= targetY + 0.06 && !leftRampLip && !crestPop) {
+      const springForce = SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - groundVy);
+      this.vy += springForce * h;
+      // On an ascending ramp deck, match upward ramp surface velocity without sticking on descent
+      if (onRampNow && tangentVy > 0 && tangentVy > this.vy) {
+        this.vy = tangentVy;
+      }
     }
     this.vy -= GRAVITY * h;
     this.pos.y += this.vy * h;
@@ -1954,12 +2050,39 @@ export class Car {
       if (this.vy < 0) this.vy = 0;
     }
     const wasAirborne = this.airborne;
-    this.airborne = this.pos.y - avgGround > spec.rideHeight + 0.18;
+    this.airborne = this.pos.y - avgGround > spec.rideHeight + 0.22;
     const grounded = !this.airborne;
+
+    if (!wasAirborne && this.airborne) {
+      this.airTime = 0;
+      this.airStartX = this.pos.x;
+      this.airStartZ = this.pos.z;
+      this.airDistance = 0;
+      this.airPeakHeight = this.pos.y - avgGround;
+      this.airCumPitch = 0;
+      this.airCumRoll = 0;
+      this.airCumYaw = 0;
+      this.activeTricks.length = 0;
+      this.airPitch = clamp(-Math.atan2(this.vy, Math.max(Math.abs(vFPre), 8)) * 0.55, -0.45, 0.28);
+    }
+
+    if (this.airborne) {
+      this.airTime += h;
+      const dist = Math.hypot(this.pos.x - this.airStartX, this.pos.z - this.airStartZ);
+      if (dist > this.airDistance) this.airDistance = dist;
+      const clearH = Math.max(0, this.pos.y - avgGround);
+      if (clearH > this.airPeakHeight) this.airPeakHeight = clearH;
+    }
+
     if (wasAirborne && !this.airborne) {
-      if (this.vy < 0) this.vy *= 0.1;
+      this.resolveLanding();
+      if (this.vy < 0) this.vy *= 0.08;
       this.yawRate *= 0.72;
     }
+
+    this.lastOnRamp = onRampNow;
+    this.prevGroundSlope = onRampNow || slopeAlongForward > 0.04 ? Math.max(0, slopeAlongForward) : 0;
+    this.biomeNow = this.world.biomeAt ? this.world.biomeAt(this.pos.x, this.pos.z) : 'valley';
 
     /* ---------------- Local frame + steering ---------------- */
     const fx = Math.sin(this.yaw);
@@ -2014,6 +2137,8 @@ export class Car {
     /* ---------------- Boost state ---------------- */
     const throttle = clamp(controls.throttle, 0, 1);
     const brake = clamp(controls.brake, 0, 1);
+    this.lastThrottleInput = throttle;
+    this.lastBrakeInput = brake;
     if (this.boost <= 0.005) this.boostLocked = true;
     if (this.boost > 0.2) this.boostLocked = false;
     const wantBoost =
@@ -2099,6 +2224,7 @@ export class Car {
           spec.tractionCap * grip +
           Math.min(1.2, speedAbs * 0.02) +
           (wantBoost ? spec.boostTraction : 0);
+        this.tcsActive = raw > traction + 0.6 && grounded && speedAbs > 2.5;
         if (raw > traction) raw = traction;
         if (wantBoost) raw += spec.boostAccel * throttle;
         const frontShare = clamp(
@@ -2112,23 +2238,49 @@ export class Car {
       if (this.wrecked) {
         driveFront = 0;
         driveRear = 0;
+        this.tcsActive = false;
       }
+    } else {
+      this.tcsActive = false;
     }
     /* Handbrake locks the rear axle: no drive torque reaches the rear tyres. */
     driveRear *= 1 - hb * HANDBRAKE_DRIVE_CUT;
 
     let brakeF = 0;
     let brakeR = 0;
+    let absTriggered = false;
     if (brake > 0 && !this.wrecked) {
       if (vF > 0.6) {
-        const demand = spec.brakeAccel * fxStage.brake * brake * (0.7 + 0.3 * grip);
-        brakeF = Math.min(demand * BRAKE_BIAS_FRONT, capFTotal * BRAKE_ABS);
-        brakeR = Math.min(demand * (1 - BRAKE_BIAS_FRONT), capRTotal * BRAKE_ABS);
+        // Dynamic rotor heat subtly increases brake fade under prolonged heavy braking
+        const fade = 1 - Math.max(0, this.brakeTemp - 0.65) * 0.32;
+        const demand = spec.brakeAccel * fxStage.brake * fade * brake * (0.7 + 0.3 * grip);
+        const fCap = capFTotal * BRAKE_ABS;
+        const rCap = capRTotal * BRAKE_ABS;
+        absTriggered = demand * BRAKE_BIAS_FRONT > fCap * 0.92 && grounded && vF > 4.5;
+        brakeF = Math.min(demand * BRAKE_BIAS_FRONT, fCap);
+        brakeR = Math.min(demand * (1 - BRAKE_BIAS_FRONT), rCap);
       } else if (vF > -MAX_REVERSE_SPEED) {
         const rev = spec.reverseAccel * brake * (0.7 + 0.3 * grip);
         driveRear = -Math.min(rev, capRTotal * 0.95);
       }
     }
+    this.absActive = absTriggered;
+    // Update brake rotor temperature (heats under braking, cools with airflow)
+    const heatIn = brakeF > 0.4 ? (brakeF / 22) * clamp(vF / 22, 0.2, 2.2) * 0.48 : 0;
+    const coolOut = (0.08 + speedAbs * 0.0045) * this.brakeTemp;
+    this.brakeTemp = clamp(this.brakeTemp + (heatIn - coolOut) * h, 0, 1);
+
+    // Dynamic turbo spool pressure (0..22 PSI) with boost surge
+    const turboTarget =
+      this.wrecked
+        ? 0
+        : wantBoost
+          ? 20.5 + 1.5 * Math.sin(this.time * 28)
+          : throttle > 0.1
+            ? clamp(throttle * this.rpm * 14.2, 0, 15.5)
+            : 0;
+    const spoolRate = turboTarget > this.turboPsi ? 6.5 : 4.2;
+    this.turboPsi += (turboTarget - this.turboPsi) * Math.min(1, spoolRate * h);
     /* Handbrake longitudinal drag on the locked rear axle. */
     let hbForce = 0;
     if (hb > 0.001 && Math.abs(vF) > 0.05) {
@@ -2260,6 +2412,7 @@ export class Car {
         }
       }
       this.escAuthority = escAuth;
+      this.escActive = escAuth > 0.22 && Math.abs(alphaR) > ESC_SLIP_START;
       this.yawAccel = yawAcc;
       if (this.wrecked) {
         yawAcc = 0;
@@ -2272,13 +2425,44 @@ export class Car {
       if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
       this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
       this.accelLat = aY;
+      // Gently level out stunt attitude springs when grounded
+      this.airPitch += (0 - this.airPitch) * Math.min(1, 14 * h);
+      this.airRoll += (0 - this.airRoll) * Math.min(1, 14 * h);
+      this.airPitchVel *= Math.max(0, 1 - 12 * h);
+      this.airRollVel *= Math.max(0, 1 - 12 * h);
     } else {
-      if (this.wrecked) this.yawRate *= Math.max(0, 1 - 5 * h);
-      else {
-        this.yawRate += controls.steer * 0.55 * h;
-        this.yawRate *= 1 - 0.45 * h;
+      /* Airborne mid-air stunt attitude control:
+       * W/S pitches nose down/up (Front Flip / Back Flip),
+       * A/D banks & spins (Barrel Roll / Flat Spin)! */
+      this.escActive = false;
+      if (this.wrecked) {
+        this.yawRate *= Math.max(0, 1 - 5 * h);
+      } else {
+        const pitchCmd = controls.throttle > 0.1 ? 1 : controls.brake > 0.1 ? -1 : 0;
+        this.airPitchVel += pitchCmd * 4.8 * h;
+        this.airPitchVel *= 1 - 1.1 * h;
+        this.airPitch += this.airPitchVel * h;
+        this.airCumPitch += this.airPitchVel * h;
+
+        const spinCmd = clamp(controls.steer, -1, 1);
+        if (controls.handbrake) {
+          // Handbrake + Steer = rapid Barrel Roll
+          this.airRollVel += spinCmd * 6.8 * h;
+        } else {
+          // Normal Steer = stylish Flat Spin + gentle bank
+          this.yawRate += spinCmd * 2.4 * h;
+          this.airRollVel += spinCmd * 1.4 * h;
+        }
+        this.airRollVel *= 1 - 1.25 * h;
+        this.airRoll += this.airRollVel * h;
+        this.airCumRoll += this.airRollVel * h;
+        this.airCumYaw += this.yawRate * h;
+        this.yawRate *= 1 - 0.38 * h;
+
+        // Track active live tricks for the HUD callout banner
+        this.updateActiveTricks();
       }
-      this.yawRate = clamp(this.yawRate, -spec.maxYawRate, spec.maxYawRate);
+      this.yawRate = clamp(this.yawRate, -spec.maxYawRate * 1.8, spec.maxYawRate * 1.8);
       this.latFyF *= 1 - 10 * h;
       this.latFyR *= 1 - 10 * h;
       this.accelLat = 0;
@@ -2384,10 +2568,13 @@ export class Car {
       this.leakRateNow = 0;
     }
 
-    /* ---------------- Slip + drift bookkeeping ---------------- */
-    const slipAngle = Math.atan2(Math.abs(vL), Math.max(Math.abs(vF), 1.5));
-    const rawSlip = clamp(slipAngle / SLIP_NORM, 0, 1);
+    /* ---------------- Slip + drift + G-force bookkeeping ---------------- */
+    const slipAngle = Math.atan2(vL, Math.max(Math.abs(vF), 1.5));
+    this.driftAngleDeg = (slipAngle * 180) / Math.PI;
+    const rawSlip = clamp(Math.abs(slipAngle) / SLIP_NORM, 0, 1);
     this.slip += (rawSlip - this.slip) * Math.min(1, SLIP_SMOOTH_RATE * h);
+    this.gLongNow = clamp(this.accelLongSm / GRAVITY, -3.5, 3.5);
+    this.gLatNow = clamp(this.accelLatSm / GRAVITY, -3.5, 3.5);
     const steering = Math.abs(controls.steer) > 0.1;
     this.drifting =
       grounded &&
@@ -2395,6 +2582,123 @@ export class Car {
       Math.abs(vF) > 5 &&
       this.slip > 0.26 &&
       (steering || handbrake);
+
+    if (this.drifting && !this.airborne) {
+      this.stuntComboTimer = Math.min(1, this.stuntComboTimer + h * 1.4);
+      this.stuntScore += Math.round(Math.abs(vF) * this.slip * 6.5 * this.stuntCombo * h);
+    } else if (!this.airborne && this.stuntComboTimer > 0) {
+      this.stuntComboTimer = Math.max(0, this.stuntComboTimer - h * 0.26);
+      if (this.stuntComboTimer <= 0) this.stuntCombo = 1;
+    }
+    this.prevSpeedForLaunch = this.speed;
+  }
+
+  /** Detect live aerial tricks (Flips, Barrel Rolls, Flat Spins, Big Air). */
+  private updateActiveTricks(): void {
+    const tricks: string[] = [];
+    const flips = Math.floor(Math.abs(this.airCumPitch) / (Math.PI * 1.65));
+    if (flips >= 1) {
+      tricks.push(this.airCumPitch > 0 ? `FRONT FLIP ×${flips}` : `BACK FLIP ×${flips}`);
+    }
+    const rolls = Math.floor(Math.abs(this.airCumRoll) / (Math.PI * 1.65));
+    if (rolls >= 1) {
+      tricks.push(`BARREL ROLL ×${rolls}`);
+    }
+    const spinDeg = Math.abs((this.airCumYaw * 180) / Math.PI);
+    if (spinDeg >= 150) {
+      const snapped = Math.floor((spinDeg + 30) / 180) * 180;
+      tricks.push(`FLAT SPIN ${snapped}°`);
+    }
+    if (this.airDistance >= 55) tricks.push('MEGA AIR');
+    else if (this.airDistance >= 28) tricks.push('BIG AIR');
+    if (this.airPeakHeight >= 11) tricks.push('SKY HIGH');
+    this.activeTricks = tricks;
+  }
+
+  /** Score jump distance/tricks and reward boost on clean landing. */
+  private resolveLanding(): void {
+    if (this.airTime < 0.42 || this.airDistance < 8) {
+      this.activeTricks = [];
+      this.airTime = 0;
+      this.airDistance = 0;
+      this.airPeakHeight = 0;
+      this.airPitch = 0;
+      this.airRoll = 0;
+      this.airPitchVel = 0;
+      this.airRollVel = 0;
+      return;
+    }
+
+    const wrapErr = (a: number): number => {
+      let r = a % (Math.PI * 2);
+      if (r > Math.PI) r -= Math.PI * 2;
+      if (r < -Math.PI) r += Math.PI * 2;
+      return Math.abs(r);
+    };
+    const pitchErr = wrapErr(this.airPitch);
+    const rollErr = wrapErr(this.airRoll);
+    const badLanding = pitchErr > 1.05 || rollErr > 1.15;
+    const cleanLanding = pitchErr < 0.42 && rollErr < 0.42;
+
+    if (this.airDistance > this.bestJumpM) this.bestJumpM = this.airDistance;
+
+    if (badLanding && !this.wrecked) {
+      const impact = clamp(Math.abs(this.vy) * 0.45 + (pitchErr + rollErr) * 5, 4, 22);
+      if (!this.serverDamage) {
+        this.hp = Math.max(0, this.hp - impact * 0.7 * this.spec.damageTaken);
+        this.zoneDamage.front = clamp(this.zoneDamage.front + 0.08, 0, 1);
+        this.zoneDamage.engine = clamp(this.zoneDamage.engine + 0.06, 0, 1);
+        this.applyDamageVisual();
+        if (this.hp <= 0) this.wreck('crash');
+      }
+      this.stuntCombo = 1;
+      this.stuntComboTimer = 0;
+      this.lastStunt = {
+        label: 'ROUGH LANDING',
+        detail: `${Math.round(this.airDistance)}m · ${this.airTime.toFixed(1)}s`,
+        points: 0,
+        tier: 'fail',
+      };
+      this.stuntEventId++;
+      this.onCrash?.(clamp(impact / 24, 0.2, 0.65), 'rock');
+    } else {
+      const basePts =
+        Math.round(this.airDistance * 18 + this.airPeakHeight * 55 + this.activeTricks.length * 420) +
+        (cleanLanding ? 250 : 0);
+      const pts = Math.round(basePts * this.stuntCombo);
+      this.stuntScore += pts;
+      this.stuntCombo = Math.min(10, this.stuntCombo + 1);
+      this.stuntComboTimer = 1;
+      // Reward landed airtime tricks with nitro boost refill!
+      this.boost = Math.min(1, this.boost + clamp(0.18 + this.activeTricks.length * 0.14, 0.18, 0.55));
+      const headline =
+        this.activeTricks.length > 0
+          ? this.activeTricks[0]
+          : cleanLanding
+            ? 'PERFECT LANDING'
+            : 'AIRTIME';
+      this.lastStunt = {
+        label: headline,
+        detail: `${Math.round(this.airDistance)}m · ${this.airTime.toFixed(1)}s${cleanLanding ? ' · +BOOST' : ''}`,
+        points: pts,
+        tier: pts >= 2200 ? 'epic' : pts >= 900 ? 'great' : 'normal',
+      };
+      this.stuntEventId++;
+      // Small landing punch into suspension
+      this.joltPitchVel += clamp(Math.abs(this.vy) * 0.22, 0.4, 2.8);
+    }
+
+    this.activeTricks = [];
+    this.airTime = 0;
+    this.airDistance = 0;
+    this.airPeakHeight = 0;
+    this.airPitch = 0;
+    this.airRoll = 0;
+    this.airPitchVel = 0;
+    this.airRollVel = 0;
+    this.airCumPitch = 0;
+    this.airCumRoll = 0;
+    this.airCumYaw = 0;
   }
 
   private computeRpm(vF: number, ratio: number): number {
@@ -3218,6 +3522,17 @@ export class Car {
     }
     if (hpLoss > 0) {
       if (Math.abs(localLat) > 0.08) this.damageSide = localLat >= 0 ? 1 : -1;
+      const zAmt = clamp(hpLoss / Math.max(25, this.spec.maxHp * 0.45), 0.02, 0.45);
+      if (direction === 'front' || direction === 'front-corner') {
+        this.zoneDamage.front = clamp(this.zoneDamage.front + zAmt, 0, 1);
+        this.zoneDamage.engine = clamp(this.zoneDamage.engine + zAmt * 0.75, 0, 1);
+      } else if (direction === 'rear' || direction === 'rear-corner') {
+        this.zoneDamage.rear = clamp(this.zoneDamage.rear + zAmt, 0, 1);
+      } else if (localLat >= 0) {
+        this.zoneDamage.right = clamp(this.zoneDamage.right + zAmt, 0, 1);
+      } else {
+        this.zoneDamage.left = clamp(this.zoneDamage.left + zAmt, 0, 1);
+      }
       // W22 multiplayer: HP is server-authoritative; local impacts only feed
       // physical response/FX (QA collision probes still run local damage math).
       if (!this.serverDamage || this.probeActive) {
@@ -3315,7 +3630,30 @@ export class Car {
     t.leakRate = this.leakRateNow;
     t.speedCapKph = this.getSpeedCapKph();
     t.steerAngle = this.steerAngle;
+    t.throttleInput = this.lastThrottleInput;
+    t.brakeInput = this.lastBrakeInput;
     t.invulnSeconds = this.getInvulnSeconds();
+    t.gLat = this.gLatNow;
+    t.gLong = this.gLongNow;
+    t.turboPsi = this.turboPsi;
+    t.brakeTemp = this.brakeTemp;
+    t.driftAngleDeg = this.driftAngleDeg;
+    t.absActive = this.absActive;
+    t.tcsActive = this.tcsActive;
+    t.escActive = this.escActive;
+    t.zoneDamage = this.zoneDamage;
+    t.onRamp = this.lastOnRamp;
+    t.airTime = this.airTime;
+    t.airDistance = this.airDistance;
+    t.airPeakHeight = this.airPeakHeight;
+    t.stuntScore = this.stuntScore;
+    t.stuntCombo = this.stuntCombo;
+    t.stuntComboTimer = this.stuntComboTimer;
+    t.activeTricks = this.activeTricks;
+    t.lastStunt = this.lastStunt;
+    t.stuntEventId = this.stuntEventId;
+    t.biome = this.biomeNow;
+    t.bestJumpM = this.bestJumpM;
   }
 
   /* ---------------------------------------------------------------- */
@@ -3359,27 +3697,27 @@ export class Car {
     let rollTarget = Math.atan2(rightH - leftH, this.spec.track);
 
     if (this.airborne) {
-      pitchTarget = clamp(
-        -Math.atan2(this.vy, Math.max(speed, 6)) * 0.45,
-        -0.22,
-        0.22,
-      );
+      pitchTarget = this.airPitch;
+      rollTarget = this.airRoll;
     } else {
       const brake = clamp(controls.brake, 0, 1);
       const throttle = clamp(controls.throttle, 0, 1);
-      // Suspension pitch/roll (dive, squat, body roll) driven by the fixed-step
-      // spring-damper states, plus a small brake/throttle attitude bias.
       const inputBias =
-        brake > 0.05 ? 0.012 * clamp(speed / 30, 0, 1) : throttle > 0.05 ? -0.008 * clamp(speed / 30, 0, 1) : 0;
+        brake > 0.05 ? 0.014 * clamp(speed / 30, 0, 1) : throttle > 0.05 ? -0.01 * clamp(speed / 30, 0, 1) : 0;
       pitchTarget += this.suspPitch + inputBias;
       rollTarget += this.suspRoll;
+      pitchTarget = clamp(pitchTarget, -0.34, 0.34);
+      rollTarget = clamp(rollTarget, -0.18, 0.18);
     }
-    pitchTarget = clamp(pitchTarget, -0.26, 0.26);
-    rollTarget = clamp(rollTarget, -0.13, 0.13);
-    // Frame-rate independent smoothing (same response at 40, 60 or 120 fps).
-    const k = dt > 0 ? 1 - Math.exp(-8 * dt) : 1;
-    this.bodyPitch += (pitchTarget - this.bodyPitch) * k;
-    this.bodyRoll += (rollTarget - this.bodyRoll) * k;
+    // Frame-rate independent smoothing; allow full flips/rolls when airborne.
+    const k = dt > 0 ? 1 - Math.exp(-(this.airborne ? 18 : 8) * dt) : 1;
+    if (this.airborne) {
+      this.bodyPitch += (pitchTarget - this.bodyPitch) * k;
+      this.bodyRoll += (rollTarget - this.bodyRoll) * k;
+    } else {
+      this.bodyPitch += (pitchTarget - this.bodyPitch) * k;
+      this.bodyRoll += (rollTarget - this.bodyRoll) * k;
+    }
 
     // Crash jolt spring-damper.
     if (dt > 0) {
