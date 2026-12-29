@@ -1,21 +1,25 @@
 # HORIZON DRIVE
 
 Open-world 3D driving in the browser. Four driveable vehicles in a hand-built
-Blender fleet, a procedural 4 km² island, an infinite **Endless Highway** and
-the closed **Horizon Ring** circuit with a solo 3-lap **Time Trial**: arcade-sim
-handling, damage and wear, a driver-eye cockpit view, a live 3D garage
-showroom, day/night cycle with drifting clouds, lane-disciplined two-way
-traffic on every route, drift scoring, a timed **Horizon Sprint**, procedural
-audio and autosave.
+Blender fleet, a procedural 6.4 km² Amalfi Coast island, an infinite
+**Endless Highway**, the closed **Horizon Ring** circuit with a solo 3-lap
+**Time Trial**, and live 2–8 player multiplayer races. Broadcast-style HUD
+with a full-screen Amalfi map, real place names and road numbers, zone-based
+crash damage, a driver-eye cockpit view, a live 3D garage showroom, day/night
+cycle with drifting clouds, lane-disciplined two-way traffic on every route,
+drift scoring, a timed **Horizon Sprint**, procedural audio and autosave.
 
 **Play live:** https://horizon-drive.wert-coder.workers.dev
 
-**Current release:** v0.7.0 — Horizon Ring circuit + solo Time Trial, live 3D
-garage showroom preview, and a rendering/performance pass with frame-time and
-renderer budgets (alongside the v0.6.0 single-player foundation: 4 vehicles +
-garage, damage 2.0 + Game Over, driver-eye POV, lane discipline, solid
-collisions and borders, profile-driven roads/junctions/median barriers,
-budgeted endless streaming, Horizon Sprint gates, profile-driven minimap).
+**Current release:** v0.8.0 — live multiplayer (same-origin Worker + Durable
+Object rooms, quick + private code rooms, lobby/ready/laps, countdown, race
+sync, contact damage/wreck/respawn, results/rematch/reconnect, 102/102
+`qa:race`), Broadcast UI relaunch with a real Amalfi Coast map (17 landmarks +
+3 gallerie pins, road shields, 2048² shared relief, GPS route/ETA and
+mode-gated fast travel), per-zone crash physics, and the v0.6.0/v0.7.0
+foundation (4 vehicles + garage, damage 2.0 + Game Over, driver-eye POV,
+Horizon Ring Time Trial, live 3D showroom, endless streaming, Horizon
+Sprint).
 
 ![Title screen](docs/screenshots/title.jpg)
 
@@ -54,7 +58,7 @@ preview port). Run timing-sensitive scripts (`qa:roads`, `qa:damage`,
 | `npm run qa:lanes` | Lane discipline, lane changes, recovery, recycling |
 | `npm run qa:solid` | Colliders, swept solver, boundary ring, camera clearance |
 | `npm run qa:roads` | Road profiles, junctions, medians, streaming budgets, minimap |
-| `npm run qa:damage` | Damage brackets, wear, leak, Game Over, mode-aware restart |
+| `npm run qa:damage` | Damage brackets, wear, leak, Game Over, mode-aware restart, per-zone crash effects |
 | `npm run qa:crash` | Direction-aware traffic contact cases |
 | `npm run qa:handling` | Launch, steering, full-lock grip, braking, handbrake drift |
 | `npm run qa:garage` | Live 3D showroom, roster/paint swaps, frame/render budgets, fallback, phone fit |
@@ -63,6 +67,7 @@ preview port). Run timing-sensitive scripts (`qa:roads`, `qa:damage`,
 | `npm run qa:pov` | Camera modes, driver-eye cockpits, steering, framing, phone POV |
 | `npm run qa:preview` | Open Graph / Twitter card metadata and share image |
 | `npm run qa:visual` | Hero-state screenshot set for look review |
+| `npm run qa:race` | Local Worker/DO multiplayer: raw WebSocket protocol + Chromium 2–4 client lobby/race/results + mobile flows (starts its own `wrangler dev --local` on :8787 after a build) |
 | `npm run og` | Regenerate the 1200×630 share card (needs preview) |
 
 ## Deploy
@@ -70,10 +75,14 @@ preview port). Run timing-sensitive scripts (`qa:roads`, `qa:damage`,
 The live build is served by **Cloudflare Workers Static Assets** from `dist/`
 (`wrangler.jsonc`), with cache headers from `public/_headers` (hashed
 JS/CSS immutable for a year, GLB cached for 30 days, `index.html`
-revalidated). There is no server code and no runtime network call.
+revalidated). The same Worker (`worker/index.ts`) handles same-origin
+`/api/health` and `/ws` multiplayer upgrade routing to two SQLite-backed
+Durable Object rooms (`RaceRoom`, `Matchmaker`). Single-player makes no
+runtime network calls; there are no third-party runtime hosts or remote
+assets.
 
 ```sh
-npm run deploy     # tsc + vite build, then wrangler deploy
+npm run deploy     # tsc + vite build + check:worker, then wrangler deploy
 node scripts/qa-aaa.mjs https://horizon-drive.wert-coder.workers.dev/
 ```
 
@@ -82,9 +91,10 @@ version numbering and the full checklist live in `docs/RELEASES.md`.
 
 ## Modes
 
-- **Free Roam / New Drive** — the 4 km² static island: 3+3-lane highway with
-  a raised median barrier, mountain pass, town loop with curbs, valley forest
-  loop and six connectors.
+- **Free Roam / New Drive** — the 6.4 km² Amalfi Coast island (±3060 m
+  boundary): 3+3-lane highway with a raised median barrier, mountain pass,
+  town loop with curbs, valley forest loop and eight two-way connectors, with
+  real Amalfi landmarks, three gallerie/tunnels and a full-screen map (`M`).
 - **Endless Highway** — infinite streamed 3+3-lane freeway with elevated
   viaducts, piers, lamps and a deterministic resume from any saved point.
 - **Horizon Sprint** — timed run through 10 glowing gates on the highway loop
@@ -93,6 +103,12 @@ version numbering and the full checklist live in `docs/RELEASES.md`.
   asphalt, runoff, solid barrier walls, start/finish + 2 sector gates) with a 4 s countdown,
   3 timed laps, sector splits, best lap/total records and its own closed-loop
   minimap; `R` restarts with a fresh car.
+- **Multiplayer Race** — live 2–8 player races on the Horizon Ring: quick
+  matchmaking or private 5-character room codes, vehicle/paint sync, host
+  lap selection (2–5), ready/start, 4 s countdown, 20 Hz netcode with
+  prediction/reconciliation/interpolation, server-authoritative progress,
+  contact/wall damage, wreck → upstream respawn with invulnerability, results,
+  rematch and reconnect grace. No pause in multiplayer (`Esc` leave confirm).
 - **Garage** — choose among four vehicles (`Pulse Hatch`, `Horizon GT`,
   `Ridgeback GT`, `Trailhawk 4x4`), each with its own speed cap, mass, power,
   handling, durability, cockpit eye and paints; selection persists in save v2
@@ -115,7 +131,11 @@ handbrake drift, terrain-aware traction, brakes and off-road drag.
 direction, collider kind and vehicle durability (`k = 0.29`, 15 km/h tap ≈
 2.5 HP, 50 km/h barrier ≈ 15 HP, 100 km/h barrier ≈ 42.5 HP); light/moderate/
 heavy/critical stages reduce power, top speed, brakes and steering; critical
-leak and damaged-only wear (redline/boost/off-road); wrecked locks controls
+leak and damaged-only wear (redline/boost/off-road). Per-zone damage adds
+location-specific effects: engine damage cuts power/top speed and speeds the
+leak, front damage reduces steering lock/braking and pulls the wheel, rear
+damage weakens brakes and rear grip, side damage adds drag and pulls toward
+the damaged flank; zones reset on fresh runs/heals. Wrecked locks controls
 and opens Game Over. `R` in Free Roam/Endless repositions in-lane without
 repairing, `R` in Horizon Sprint restarts the sprint, `R` in Time Trial
 restarts the run with a fresh car, and `R` never escapes Game Over. Pause
@@ -123,10 +143,20 @@ restart and Game Over RESTART resume the active mode with a fresh car.
 
 ## Features
 
-- **4 km² procedural island** with profile-driven roads: 3+3-lane highway
-  (20 m) with raised median barrier, two-lane 1+1 mountain pass (12 m,
-  double-yellow), town loop with curbs, valley forest loop, six connectors,
-  exact junction trims/aprons and map-derived minimap.
+- **6.4 km² procedural Amalfi Coast island** with profile-driven roads:
+  3+3-lane highway (20 m) with raised median barrier, two-lane 1+1 mountain
+  pass (12 m, double-yellow), town loop with curbs, valley forest loop, eight
+  two-way connectors, exact junction trims/aprons, Amalfi landmarks and
+  gallerie.
+- **Broadcast UI + Amalfi map**: F1-style timing strip, centre-bottom
+  telemetry dash with ABS/TCS/HP/G readouts, draggable heading-up radar and
+  compact menus; full-screen `M` map with pan/zoom 1–4.5×, 17 landmarks + 3
+  gallerie pins, SS163/SS366/SP1/SP2/SP7/SP208 shields, GPS route with
+  distance/ETA, mode-gated fast travel, keyboard controls and phone layout.
+  The world map and driving radar share one 2048² satellite-hillshade relief
+  baked in ~5 ms slices on the title screen (open-sea flood fill, terraced
+  valley, Monti Lattari karst, Positano rooftops). System fonts only — no
+  Google Fonts and no remote requests.
 - **Endless Highway**: infinite streamed 3+3-lane freeway with 2.5 ms/frame
   budgeted chunk streaming, double-buffered outer terrain tiles, incremental
   horizon skirt, elevated viaducts (13 m deck, piers, lamps, signs) and a
@@ -136,9 +166,9 @@ restart and Game Over RESTART resume the active mode with a fresh car.
   and geometry-matched collision colliders, with far-LOD wheels/shadows beyond
   72 m and culling beyond 1050 m.
 - **Solid world**: swept/adaptive two-circle player physics against thin
-  capsule guardrails, building/tree/rock/pole/pier/billboard colliders, a
-  visible ±1908 m boundary barrier ring, solid traffic/wildlife/circuit
-  barrier walls and a camera boom that pulls in before obstacles.
+  capsule guardrails, building/tree/rock/pole/pier/billboard/tunnel/bridge
+  colliders, a visible ±3060 m boundary barrier ring, solid traffic/wildlife/
+  circuit barrier walls and a camera boom that pulls in before obstacles.
 - **Horizon Ring circuit**: closed 2.8 km loop with start/finish gantry and
   red-to-green start lamps, 8 staggered grid slots, kerbs, tire stacks,
   grandstand, pit building, marshal posts and light masts; the static island,
@@ -165,9 +195,10 @@ restart and Game Over RESTART resume the active mode with a fresh car.
 - **Save/resume** with autosave (v2): vehicle, paint, healthy-only HP, camera
   mode, settings and optional Endless progress anchor; Time Trial best lap
   and best total persist under `horizon-drive.circuit.v1`.
-- **UI**: cinematic title, garage, pause, Game Over, settings (quality, FOV,
-  volume, mute, sensitivity, camera shake, day length, camera mode), touch
-  controls and responsive phone layouts.
+- **UI**: Broadcast title, garage, pause, Game Over, settings (quality, FOV,
+  volume, mute, sensitivity, camera shake, day length, camera mode),
+  multiplayer lobby/results, world map, touch controls and responsive phone
+  layouts.
 
 ## Controls
 
@@ -182,8 +213,14 @@ restart and Game Over RESTART resume the active mode with a fresh car.
 | Camera (cycles modes) | C | — |
 | Horizon Sprint | T | — |
 | Reset / recover (`R`) | R | — |
-| Mute | M | — |
+| World map | M | — |
+| Mute | N | — |
+| Units (km/h ↔ mph) | U | — |
 | Pause | Esc | Start |
+
+While the world map is open it owns the keyboard: `Tab` cycles pins, `Enter`
+sets a route, `F` fast-travels (when the mode allows), `X` clears, `R`/`0`
+resets the view, `C` centres on the player, `M`/`Esc` closes without pausing.
 
 On phones and touch screens the game shows on-screen steering, pedals, drift,
 boost, horn, camera and pause buttons, plus touch legends in menus. Add
@@ -192,11 +229,14 @@ selection live in **Garage** on the title and pause menus.
 
 ## Tech
 
-Vite · TypeScript (strict) · three.js r170. No backend and no runtime network
-calls. The vehicle fleet is built in Blender (`tools/blender/`); terrain,
-roads, props, sky, textures and audio are generated at runtime. Shared pure
+Vite · TypeScript (strict) · three.js r170, plus a same-origin Cloudflare
+Worker + Durable Object rooms (`worker/`) for multiplayer over `/ws` and
+`/api/health` only. Single-player makes no runtime network calls and there
+are no third-party runtime hosts or remote assets. The vehicle fleet is built
+in Blender (`tools/blender/`); terrain, roads, props, the Amalfi relief
+basemap, sky, textures and audio are generated at runtime. Shared pure
 contracts live in `src/shared/` (vehicle specs, damage rules, road profiles,
-lane state machine, collision shapes, circuit path and race rules).
+lane state machine, collision shapes, protocol, circuit path and race rules).
 
 ## Project docs
 

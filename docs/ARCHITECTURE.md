@@ -1022,7 +1022,7 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   PF-01/PF-02 outputs). New `qa:render` + `scripts/render-budgets.mjs` +
   additive `__HD__.renderDebug()`; tasks `RV-00…RV-06`.
 
-## Broadcast relaunch (`feat/broadcast-relaunch`, awaiting approval)
+## Broadcast relaunch (v0.8.0, released 2026-12-29)
 
 - **Branding**: the zip base was a "Browser GP" broadcast-style demo badged
   "HORIZON GP"; the relaunch restores the product name — title lockup

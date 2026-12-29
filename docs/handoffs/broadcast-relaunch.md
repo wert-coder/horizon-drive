@@ -1,15 +1,21 @@
 # Broadcast Relaunch — handoff (`feat/broadcast-relaunch`)
 
-Status: implemented and verified on `feat/broadcast-relaunch` (branched from
-`main` at `274af5d`). **Not merged to `main`, not pushed to `main`, not
-deployed** — awaiting explicit approval. Plan: `docs/plans/relaunch-realism.md`.
+Status: **released in v0.8.0 (2026-12-29)** — implemented on
+`feat/broadcast-relaunch` (branched from `main` at `274af5d`), merged into
+`main`, tagged `v0.8.0`, deployed and live-verified. Release record:
+`docs/handoffs/v0.8.0.md` and `docs/QA.md` § Release verification — v0.8.0.
+Plan: `docs/plans/relaunch-realism.md`.
 
 Commits on the branch:
 
 - `28377e7` — import Browser GP Broadcast UI base (zip) + relaunch plan.
 - `8aef887` — merge `fix/w23-qa-01-02` (worker alarm loop strictly in the
   future, menu focus never stolen from the active view).
-- Final commit — realism/map/endings/multiplayer pass + docs (this note).
+- `f8e4c88` — realism/map/endings/multiplayer pass + docs (this note),
+  including the HORIZON DRIVE rebrand.
+- `release: v0.8.0` — release-prep commit (version 0.8.0, footer
+  `V0.8 · AMALFI COAST`, CHANGELOG/README/STATE/QA/TASKS/RELEASES), merged to
+  `main` and tagged `v0.8.0`.
 
 ## What changed
 

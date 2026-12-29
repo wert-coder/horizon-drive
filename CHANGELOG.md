@@ -9,6 +9,104 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
+## [0.8.0] - 2026-12-29
+
+Live multiplayer and the Broadcast UI relaunch: W20–W23 ship same-origin
+Worker + Durable Object rooms with 2–8 player races on the Horizon Ring, on
+top of a Broadcast-style HUD, a real Amalfi Coast map with a shared 2048²
+relief, per-zone crash physiology and the v0.6.0/v0.7.0 single-player
+foundation (four-vehicle fleet, Horizon Ring Time Trial, live garage
+showroom, Endless Highway, Horizon Sprint).
+
+### Added
+
+- **Live multiplayer (W20–W23)**: Cloudflare Worker routes (`worker/index.ts`)
+  for same-origin `/ws` + `/api/health`; SQLite-backed `RaceRoom` and
+  `Matchmaker` Durable Objects (5-character room codes, quick race
+  matchmaking, 2–8 players, host migration, 15 s reconnect-token grace,
+  rate limits, 20 Hz snapshots); protocol v1 shared tuples; browser lobby
+  (quick race, create/join private room, vehicle/paint sync, host laps 2–5,
+  ready/start), 4 s countdown, 20 Hz input/state streaming with client
+  prediction, echo reconciliation and snapshot interpolation, remote
+  exterior cars, race HUD/standings/toasts, wreck beat + upstream respawn
+  with invulnerability, results/rematch, leave and reconnect. No pause in
+  multiplayer — `Esc` opens a leave confirm.
+- **Broadcast UI relaunch** (`src/ui/broadcast.css`, `src/ui/telemetry-overlay.ts`):
+  F1-style timing strip, centre-bottom telemetry dash (speed, gear, RPM,
+  ABS/TCS, HP, G), draggable heading-up radar, compact title/pause/settings/
+  garage, system font stacks (Google Fonts removed; no remote requests), and
+  product branding restored from the imported UI demo's "HORIZON GP" to
+  **HORIZON DRIVE**.
+- **Real Amalfi Coast map** (`src/navigation/gps.ts`, `src/ui/world-map.ts`,
+  `src/world/satellite-map.ts`, `src/world/amalfi.ts`): 17 GPS landmarks + 3
+  gallerie pins (20 total) with real names (Positano, Praiano, Amalfi,
+  Atrani, Ravello, Scala, Minori, Maiori, Cetara, Vietri sul Mare, Furore,
+  Conca dei Marini, Tramonti, Agerola, Monti Lattari and more), road shields
+  baked into the basemap (SS163 ×3, SS366, SP1, SP2, SP7, SP208), real biome
+  and HUD labels. Full-screen interactive map (`M`): pan/zoom 1–4.5×, pointer
+  and keyboard selection (`Tab` cycle, `Enter` route, `F` fast travel when
+  the mode allows, `X` clear, `R`/`0` reset, `C` centre, `M`/`Esc` close),
+  GPS route with distance/ETA, legend, scale bar, north arrow, live
+  coordinates and responsive phone layout.
+- **Shared 2048² relief basemap**: incremental `SatelliteReliefJob` (height
+  grid → open-sea flood fill so enclosed basins stay terraced valley → per-row
+  hillshade/colour → Positano rooftops/lighthouse → optional roads) baked in
+  ~5 ms per-frame slices while the title is up; the world map and driving
+  radar read the same canvas (radar keeps a 640² fallback for the first
+  frames). Sampling uses `WorldSampler.staticReliefAt` so endless/circuit
+  geometry never leaks into the static map.
+- **Per-zone crash damage** (`src/vehicle/car.ts`): engine damage cuts power,
+  top speed and boost and speeds the critical leak; front damage reduces
+  steering lock and brakes and adds pull; rear damage weakens brakes and rear
+  lateral grip; left/right side damage adds drag and pulls toward the damaged
+  flank. Zones clear on fresh runs and heals; `collisionProbe`/`debugContact`
+  is side-effect free for zones; QA hook `__HD__.setZoneDamage()`.
+- **Multiplayer and map HUD wiring**: `M` world map, `N` mute, `U` units;
+  title/pause legends updated; map owns the keyboard while open (`Esc` closes
+  the map without pausing or muting).
+
+### Changed
+
+- `src/core/input.ts` bindings: world map on `M`, mute moved from `M` to `N`,
+  units toggle `U`.
+- World expanded to the ±3060 m playable ring (`props.ts`, `terrain.ts`);
+  stunts disabled (`STUNT_SPECS = []`); 12 splines (4 loops + 8 two-way
+  connectors) and 16 junction records; Amalfi terrain palette (limestone,
+  olive/chestnut terraces, pale cliffs — no canyon desert/alpine slate).
+- Sprint finish state stays engaged (`SprintMode.isEngaged()`) so pause copy,
+  Game Over labels and `R`/`T` retry keep Sprint context after the finish
+  card; finish hint lists `T / R`.
+- Phone results fonts raised in `src/ui/ui.css` (8 rows fit 844×390 and
+  390×844); compact title fits all actions above the fold in portrait and
+  landscape; radar reflows off touch controls.
+- QA structural expectations updated for the new world/version:
+  `qa-aaa` boundary ring, `qa-roads` 12 splines/16 junctions, `qa-solid*`
+  colliders, `qa-handling` telemetry, `qa-circuit` title footer `V0.8`.
+  `qa-damage` extended to 48 checks (zone effects); `qa-sprint` extended with
+  post-finish pause context + `R` retry.
+
+### Fixed
+
+- W23-QA-02: Worker race alarm loop is kept strictly in the future, so a
+  reconnect while a tick alarm is pending never freezes snapshots or moves
+  the alarm backwards (`scripts/test-race-room-alarm.mjs`, 2/2).
+- W23-QA-01: menu focus is never stolen from a view that is already the
+  active view (third-driver roster/READY/remote-body checks stay stable).
+- Zone damage now actually affects driving and clears on restarts/heals
+  (previously only stage-level effects existed).
+- Saved-title landscape phone overflow above the fold; results readability
+  on phone portrait/landscape.
+- Enclosed low basins are no longer drawn as inland lakes (open-sea flood
+  fill); world map and radar no longer bake separate low-resolution reliefs.
+- Map fast-travel respects active timed/streamed modes and multiplayer.
+
+### Removed
+
+- Google Fonts / all third-party runtime requests and the visible
+  "HORIZON GP" branding from the imported UI demo.
+- Stunt ramps/gates (`STUNT_SPECS = []`) and invented arcade place labels
+  ("Red-Rock Canyon", "Eagle's Ridge Rally", etc.) from user-facing UI.
+
 ## [0.7.0] - 2026-12-26
 
 Horizon Ring circuit and Time Trial release: a standalone closed circuit with

@@ -1,9 +1,11 @@
 # Broadcast Relaunch — Realism, Map, Endings & Multiplayer Plan
 
-Status: active (branch `feat/broadcast-relaunch`). Base: the Browser GP Broadcast
-overlay imported from the external zip, merged onto the repository's W20–W23
-work (worker, multiplayer, QA, save rules). `main` is untouched until approval.
-Handoff: `docs/handoffs/broadcast-relaunch.md`.
+Status: **release prep for v0.8.0** (branch `feat/broadcast-relaunch`,
+released as v0.8.0 on 2026-12-29; see `docs/handoffs/v0.8.0.md` and
+`docs/handoffs/broadcast-relaunch.md`). Base: the Broadcast overlay imported
+from the external zip, merged onto the repository's W20–W23 work (worker,
+multiplayer, QA, save rules). `main` stays at the previous release until the
+approved merge.
 
 ## Goal
 
@@ -104,4 +106,6 @@ landmarks, no dead-end flows.
 - [x] Serial local QA matrix green on an idle machine (all `scripts/qa-*.mjs`).
 - [x] Desktop + phone visual evidence captured outside the repo.
 - [x] `docs/STATE.md`, `docs/TASKS.md`, handoff note updated; branch pushed.
-- [ ] Merge into `main` and deploy — awaiting explicit user approval.
+- [ ] Merge into `main` and deploy — **approved 2026-12-29**; landing in the
+      `release: v0.8.0` merge commit + deploy (live values recorded in the
+      post-release docs commit).

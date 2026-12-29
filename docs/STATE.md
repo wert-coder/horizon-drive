@@ -1,55 +1,33 @@
 # State — resume here
 
-**Phase:** **v0.7.0 released** on `main` and live; **W20 (Worker +
-Durable Object room skeleton) merged to `main`** (`a5147d9`); **driver
-windscreen view fix done** on `fix/driver-view` at `88a7b50`
-(`docs/handoffs/cockpit-view-fix.md`); **W21 (live multiplayer lobby +
-race sync) merged to `main`** (`248c34e`, branch `feat/v0.8-w21`,
-`docs/handoffs/W21.md`); **W22 (race rules, contact damage, upstream
-respawn, results/rematch) merged to `main`** (`03f7787`, branch
-`feat/v0.8-w22`, `docs/handoffs/W22.md`); **Speed FX rework merged to
-`main`** (`3692870`, branch `feat/speed-fx`, `docs/handoffs/speed-fx.md`);
-**fleet realism pass merged to `main`** (branch `feat/fleet-realism`,
-`docs/handoffs/fleet-realism.md` + four lane handoffs: rebuilt fleet +
-cockpits, camera framing, PBR materials/studio IBL, driving physics) — not
-deployed (production remains v0.7.0). W19
-(Horizon Ring circuit + solo Time Trial) and W19b (garage live showroom +
-rendering/performance pass) shipped 2026-12-26 (`f9c1853` code, `9b0dd73`
-wave docs, `8c94f03` release prep = release commit + annotated tag `v0.7.0`;
-post-release docs + live-QA harness latency fixes `4689859` on `main`).
-W20 adds the Worker `/ws` + `/api/health` routing, SQLite-backed RaceRoom +
-Matchmaker DO skeleton, protocol v1, reconnect-grace room client, Vite proxy
-and `qa:race` with the feature flag off, no UI exposure and no production
-deploy. Follow-up `fix/driver-view` (`88a7b50`) fixes the lingering driver
-windscreen blockage on GT/Muscle: driver eye moved forward
-(`driverEye` z 0.05/0.18/0.18/0.20), resting pitch 4.3° → 2.0°, thinner
-flush roof header/A-pillars, tucked visors, mirror off by default, all four
-cockpit GLBs rebuilt, fallback cockpit overhead slab removed, `qa:pov`
-106/106 + all 17 local suites green. W21 adds the multiplayer lobby/race UI
-and sync (quick/create/join, host laps 2–5, countdown lock, 20 Hz
-input/state streaming, echo reconciliation + snap, remote exterior cars,
-MP race HUD, no-pause Esc leave confirm, mobile layouts, `qa:race` 63/63
-incl. Chromium 3-client + mobile flows; full 16-suite serial matrix green).
-Last live release: **v0.7.0** (`8c94f03`), site
-https://horizon-drive.wert-coder.workers.dev — QA green locally and against
-production (0 console issues), live game bundle `assets/index-BsVTjM0d.js` +
-`assets/index-mhEZ1Ohd.css`, Worker version
-`bad093f9-7be2-4b6c-ab30-0605dbb51325`, boot/title footer `V0.7 · OPEN
-HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
-`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`, Worker version
-`94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
-`assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
-`676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Broadcast Relaunch** is complete on `feat/broadcast-relaunch` (branched
-from `main` `274af5d`, includes `fix/w23-qa-01-02`; `docs/plans/relaunch-
-realism.md`, `docs/handoffs/broadcast-relaunch.md`) — **not merged to `main`,
-not deployed, awaiting approval**. **Last updated:** 2026-12-29 (relaunch
-branch ready for review; W22, speed FX and fleet realism remain merged on
-`main`, not deployed; Surroundings Overhaul plan approved; HUD/UI/UX
-direction revised to "Pit Board" with rendered mockups pending sign-off;
-follow-up plans M8 Road Character & Air-Time, M9 Mobile Touch Controls &
-Maps, M10 Performance Optimization, M11 Rendering & Visuals Overhaul remain
-planning only).
+**Phase:** **v0.8.0 released** on `main` and live (2026-12-29) — live
+multiplayer (W20–W23) + **Broadcast Relaunch** (`feat/broadcast-relaunch`,
+branched from `main` `274af5d`, includes `fix/w23-qa-01-02`). Release:
+`release: v0.8.0` on `feat/broadcast-relaunch`, merged into `main` and
+tagged `v0.8.0`; deploy output and live QA counts are recorded in
+`docs/QA.md` and `docs/handoffs/v0.8.0.md`. **Last live release:** v0.8.0
+(date 2026-12-29), site https://horizon-drive.wert-coder.workers.dev;
+bundle `assets/index-BzJIOYiE.js` + `assets/index-D-nGPj0x.css`, boot/title
+footer `V0.8 · AMALFI COAST`; live Worker version in `docs/QA.md` § Release
+verification. Previous releases: **v0.7.0** (`8c94f03`, 2026-12-26, Horizon
+Ring Time Trial + garage live showroom + performance pass; Worker
+`bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle `assets/index-BsVTjM0d.js` +
+`assets/index-mhEZ1Ohd.css`), **v0.6.0** (`94e68f2`, bundle
+`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`), **v0.5.5**
+(`836bf4b`), **v0.5.0** (`e04bc37`). Merged onto `main` ahead of v0.8.0:
+W20 Worker/DO skeleton (`a5147d9`), cockpit windscreen fix (`88a7b50`), W21
+lobby/race sync (`248c34e`, `qa:race` 63/63), W22 race rules/damage/
+respawn/results (`03f7787`, `qa:race` 102/102), Speed FX rework (`3692870`),
+fleet realism (`718080e`), requirements/plans docs (`8067e33`). W23-QA-01/02
+fixed in code on `fix/w23-qa-01-02` (`e338d69` menu focus, `9b93b9d` worker
+alarm loop; `scripts/test-race-room-alarm.mjs` 2/2). Relaunch adds
+Broadcast UI (system fonts, no remote requests, HORIZON DRIVE branding),
+real Amalfi Coast map (20 pins, road shields, shared 2048² slice-baked
+relief for world map + radar, full-screen `M` map with GPS route/ETA,
+mode-gated fast travel, phone layout), per-zone crash damage, Sprint
+finish-state/retry fixes and phone results readability. Details:
+`docs/plans/relaunch-realism.md`, `docs/handoffs/broadcast-relaunch.md`,
+`docs/handoffs/v0.8.0.md`. **Last updated:** 2026-12-29.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -412,26 +390,25 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   cockpit interiors and persisted camera settings.
 - Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
   paint/glass tuned for the game's tone mapping.
-- **Broadcast Relaunch (`feat/broadcast-relaunch`, awaiting approval)**:
-  Broadcast UI base on the repository (zip design-system origin "Browser GP"
-  rebranded on screen to HORIZON DRIVE — title lockup and HUD timing strip;
-  system fonts, no remote requests, worker/wrangler/QA/saves kept, handling +
-  bridge constants
-  restored from `main`, stunts disabled, ±3060 boundary). Real Amalfi Coast
-  naming/cartography: 17 GPS landmarks + 3 gallerie pins (20), SS163 ×3 /
-  SS366 / SP1 / SP2 / SP7 / SP208 shields, real biome + HUD labels, rebuilt
-  full-screen map (`M`, pan/zoom 1–4.5×, Tab/Enter/F/X/R/0/C keyboard, GPS
-  route + ETA, mode-gated fast travel, legend, scale, north, live
-  coordinates) and a shared 2048² satellite-hillshade relief (incremental
-  slice-baked job on the title screen, open-sea flood fill, no inland lakes)
-  read by both the world map and the driving radar. Zone damage (engine/
-  front/rear/left/right) cuts power, top speed, steering lock, brakes, axle
-  grip and adds drag/pull, cleared on fresh runs; `qa-damage` 48 checks.
-  Endings audit: sprint `isEngaged()` finish-state context, `R`/`T` retry,
-  `M` map / `N` mute / `U` units (map owns keys while open), phone results
-  fonts raised and verified. `check`, `check:worker`, `test:worker` 2/2,
-  `build`, serial matrix and `qa:race` 102/102 green; `qa-race.mjs`
-  untouched. `main` and live production untouched.
+- **Broadcast Relaunch — released in v0.8.0 (`feat/broadcast-relaunch`)**:
+  Broadcast UI base (zip design-system origin "Browser GP" rebranded on
+  screen to HORIZON DRIVE — title lockup and HUD timing strip; system fonts,
+  no remote requests, worker/wrangler/QA/saves kept, handling + bridge
+  constants restored from `main`, stunts disabled, ±3060 boundary). Real
+  Amalfi Coast naming/cartography: 17 GPS landmarks + 3 gallerie pins (20),
+  SS163 ×3 / SS366 / SP1 / SP2 / SP7 / SP208 shields, real biome + HUD
+  labels, rebuilt full-screen map (`M`, pan/zoom 1–4.5×, Tab/Enter/F/X/R/0/C
+  keyboard, GPS route + ETA, mode-gated fast travel, legend, scale, north,
+  live coordinates) and a shared 2048² satellite-hillshade relief
+  (incremental slice-baked job on the title screen, open-sea flood fill, no
+  inland lakes) read by both the world map and the driving radar. Zone
+  damage (engine/front/rear/left/right) cuts power, top speed, steering
+  lock, brakes, axle grip and adds drag/pull, cleared on fresh runs;
+  `qa-damage` 48 checks. Endings audit: sprint `isEngaged()` finish-state
+  context, `R`/`T` retry, `M` map / `N` mute / `U` units (map owns keys while
+  open), phone results fonts raised and verified. `check`, `check:worker`,
+  `test:worker` 2/2, `build`, serial matrix and `qa:race` 102/102 green;
+  `qa-race.mjs` untouched. Released 2026-12-29 as v0.8.0.
 - World: 6.4 km square terrain (±3060 m playable boundary ring) with carved
   road beds, 12 splines — 3+3-lane highway
   (20 m) with raised median barrier and profile-driven guardrails, mountain
@@ -763,51 +740,25 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **Broadcast Relaunch is ready for review on `feat/broadcast-relaunch`**
-   (branched from `main` `274af5d`; includes `fix/w23-qa-01-02`):
-   Broadcast UI base, real Amalfi map + shared 2048² relief for world map and
-   radar, zone-damage crash physics, endings/sprint fixes, phone results/
-   layout fixes, working multiplayer — full serial local matrix + `qa:race`
-   102/102 green. `main` and production untouched; merge/deploy only after
-   explicit approval. Details: `docs/plans/relaunch-realism.md`,
-   `docs/handoffs/broadcast-relaunch.md`.
-1. **v0.7.0 is released** (tag `v0.7.0`, release commit `8c94f03`, Worker
-   version `bad093f9-7be2-4b6c-ab30-0605dbb51325`, live QA green; recorded in
-   `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.7.0.md`). Post-release
-   docs + live-QA harness latency fixes (`qa:garage` phone-landscape wait,
-   `qa:lanes` GLB attach wait) are on `main` at `4689859`; app bundle
-   unchanged. **W20 is done on `feat/v0.8-mp`** (commit `5312f43`,
-   `docs/handoffs/W20.md`, `qa:race` 31/31, full local matrix green via
-   Worker routes; DO eligibility confirmed). W20 is merged to `main` at
-   `a5147d9` (not yet deployed; production stays v0.7.0). **Cockpit
-   windscreen fix** is on `main` (`88a7b50`, `docs/handoffs/cockpit-view-
-   fix.md`): driver view on GT/Muscle now has an open windscreen.
-   **W21 is merged to `main`** (`248c34e`, from `feat/v0.8-w21`,
-   `docs/handoffs/W21.md`): live lobby + race sync + MP HUD + browser QA,
-   `qa:race` 63/63 and the full 16-suite local matrix green; not deployed
-   (production stays v0.7.0). **W22 is merged to `main`** (`03f7787`, from
-   `feat/v0.8-w22`, `docs/handoffs/W22.md`): `qa:race` 102/102, full
-   17-suite matrix green. **Speed FX rework** (user request 2026-12-27) is
-   merged to `main` from `feat/speed-fx` (`docs/handoffs/speed-fx.md`):
-   `SpeedBlurPass` depth-reprojected 12-tap background motion blur (car
-   shield, hood/driver near fade, fresh per-target `DepthTexture` fixing a
-   composer feedback-loop GL warning), rewritten 64-ribbon soft wind
-   streaks, duplicate `engine.render()` removed; 0 console issues and full
-   17-suite serial matrix green. **Fleet realism pass** is merged to `main`
-   from `feat/fleet-realism` (`docs/handoffs/fleet-realism.md` + four lane
-   handoffs): rebuilt fleet + cockpits, camera framing, PBR materials +
-   studio IBL (47 live-TT programs), two-axle driving physics; full
-   17-suite matrix green. Then W23 → v0.8.0.
-1. Verify gamepad on physical hardware (T32).
-2. Do a real-speaker listening pass on the procedural audio (incl. horn).
-3. Smooth junction texture seams; place unused speed/welcome sign rects.
-4. Extend endless dressing: exits/rest stops, overhead gantries, distant
+0. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
+   `main` and tagged `v0.8.0`; 2026-12-29) — live multiplayer W20–W23 +
+   Broadcast Relaunch: live values and pass counts in `docs/QA.md` §
+   Release verification — v0.8.0, scope in `docs/handoffs/v0.8.0.md` and
+   `docs/handoffs/broadcast-relaunch.md`. Continue improvements from the
+   updated `main` on a new feature branch (never develop directly on `main`).
+1. Release history: v0.7.0 (`8c94f03`, Horizon Ring Time Trial + garage live
+   showroom + performance pass), v0.6.0 (`94e68f2`), v0.5.5 (`836bf4b`),
+   v0.5.0 (`e04bc37`); see `docs/RELEASES.md` / `CHANGELOG.md`.
+2. Verify gamepad on physical hardware (T32).
+3. Do a real-speaker listening pass on the procedural audio (incl. horn).
+4. Smooth junction texture seams; place unused speed/welcome sign rects.
+5. Extend endless dressing: exits/rest stops, overhead gantries, distant
    landmarks; keep terrain colliders in reserve until off-road driving opens.
-5. Tune traffic density/LOD against low-end phones now that the 40-car
+6. Tune traffic density/LOD against low-end phones now that the 40-car
    endless fleet and bridges exist.
-6. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
+7. Pick backlog items from `docs/TASKS.md`: photo mode, weather, radio,
    ghost replay.
-7. **Future milestone plans** (docs only, no code yet; branch
+8. **Future milestone plans** (docs only, no code yet; branch
    `docs/surroundings-overhaul`):
    - `docs/plans/surroundings-overhaul.md` (PLAN M6) — **approved
      2026-12-27**: one shared deterministic environment system across every
@@ -901,19 +852,20 @@ integration, QA and commits.
 
 ## Known issues
 
-- Live production is still v0.7.0, which includes W18c cockpit geometry but
-  not the `fix/driver-view` windscreen fix (GT/Muscle header/visor/mirror
-  still intrude in the driver camera live until the fix branch is deployed).
-- Multiplayer W22 (merged to `main`, not deployed) adds authoritative
-  validation (cap/corridor/pose budget/sector/lap/finish/wrong-way),
-  contact damage arbitration (reported hits + overlap scan), wreck → 1.6 s
-  beat → upstream respawn (60% HP, 1.5 s invuln), results/rematch, HUD
-  overlays. Limits: no server physics (poses are client-reported within
-  budget); wall damage is report-driven; the browser client wires
-  `reportWallHit` but not `reportCarHit`, so live browser car-car damage
-  relies on the server's 30 Hz overlap scan; invulnerability is a flag +
-  HUD chip (no ghost material). Not deployed; production remains v0.7.0.
-  `qa:race` bootstraps local `wrangler@4` via npx on port 8787.
+- **v0.8.0 limits:** the Amalfi map is a stylized procedural island using
+  real names, road numbers and relative geography — not survey GIS or
+  photographic imagery (remote assets are forbidden). Shared 2048² relief
+  preheats in the background for ~11 s after the title appears; until then
+  the radar uses the 640² fallback and a first `M` press finishes any
+  remaining bake synchronously (~50 MB transient buffers released on
+  finish). Multiplayer: no server physics (client-reported poses within
+  cap/corridor/pose budget); wall damage is report-driven; the browser client
+  wires `reportWallHit` but not `reportCarHit`, so browser car-car damage
+  relies on the server's 30 Hz overlap scan; invulnerability is a flag + HUD
+  chip (no ghost material); remote cars are visual only. `qa:race`
+  bootstraps local `wrangler@4` via npx on port 8787; one full-matrix run
+  during relaunch QA hit a 15 s browser quick-race pairing timeout and two
+  clean reruns passed 102/102.
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune

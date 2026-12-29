@@ -87,11 +87,11 @@ const title = await page.evaluate(() => {
   };
 });
 check(
-  'title offers TIME TRIAL and v0.7 Horizon Ring copy',
+  'title offers TIME TRIAL and v0.8 Horizon Ring copy',
   title.trial &&
     title.label.includes('TIME TRIAL') &&
     title.label.includes('3 LAPS') &&
-    title.foot.includes('V0.7') &&
+    title.foot.includes('V0.8') &&
     title.meta.includes('HORIZON RING'),
   JSON.stringify({ label: title.label, foot: title.foot }),
 );

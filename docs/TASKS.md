@@ -362,12 +362,12 @@ Release train (2026-12-26):
 - [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
       race QA, release v0.8.0
 
-### Open pre-release QA issues (v0.8.0)
+### Pre-release QA issues (v0.8.0) — fixed before release
 
 Surfaced during the post-reconciliation-fix 20-run serial `qa:race` batch:
 3 of 20 runs failed in these unrelated checks; all three passed on isolated
 rerun (102/102). Both were fixed in code on `fix/w23-qa-01-02`, merged into
-`feat/broadcast-relaunch` (not yet on `main` / production).
+`feat/broadcast-relaunch` and released in v0.8.0.
 
 - [x] W23-QA-01 Driver name arrived as `QuickC` instead of `QuickCat` — run
       16 failed 3 browser checks (third-driver roster, READY broadcast,
@@ -380,11 +380,12 @@ rerun (102/102). Both were fixed in code on `fix/w23-qa-01-02`, merged into
       `feat/broadcast-relaunch` via `fix/w23-qa-01-02` (`9b93b9d`, worker
       alarm loop kept strictly in the future); `qa:race` 102/102.
 
-## Broadcast Relaunch — `feat/broadcast-relaunch` (awaiting approval)
+## Broadcast Relaunch — `feat/broadcast-relaunch` (v0.8.0 release)
 
 Plan: `docs/plans/relaunch-realism.md`. Handoff:
-`docs/handoffs/broadcast-relaunch.md`. Branch based on `main` `274af5d`;
-`main` and production untouched.
+`docs/handoffs/broadcast-relaunch.md` + `docs/handoffs/v0.8.0.md`. Branch
+based on `main` `274af5d`; approved for release 2026-12-29 (release commit
+`release: v0.8.0`, merged to `main`, tagged and deployed).
 
 - [x] RL-01 Import Browser GP Broadcast UI base; rebrand visible UI from the
       zip's "HORIZON GP" to HORIZON DRIVE (title lockup + HUD strip); remove
@@ -407,7 +408,9 @@ Plan: `docs/plans/relaunch-realism.md`. Handoff:
       serial local matrix (smoke, aaa, lanes, crash, damage 48, handling,
       endless, sprint, garage, circuit, pov, mobile, roads, solid, preview,
       visual) + `qa:race` 102/102 (`qa-race.mjs` untouched).
-- [ ] RL-08 Merge to `main` + deploy — awaiting explicit user approval.
+- [ ] RL-08 Merge to `main` + deploy — approved 2026-12-29; landing in the
+      `release: v0.8.0` merge + deploy, live record in the post-release docs
+      commit.
 
 ## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
 
