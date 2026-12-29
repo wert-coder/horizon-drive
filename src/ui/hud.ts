@@ -926,6 +926,13 @@ export class HUD {
   private readonly raceFinishBestEl: HTMLElement;
   private readonly raceFinishNoteEl: HTMLElement;
   private readonly raceModeEl: HTMLElement;
+  private readonly raceTrackEl: HTMLElement;
+  private readonly raceLapLabelEl: HTMLElement;
+  private readonly raceLapTimeLabelEl: HTMLElement;
+  private readonly raceTotalLabelEl: HTMLElement;
+  private readonly raceSubEl: HTMLElement;
+  private readonly raceFinishTotalLabelEl: HTMLElement;
+  private readonly raceFinishBestLabelEl: HTMLElement;
   private readonly raceNetEl: HTMLElement;
   private readonly racePosEl: HTMLElement;
   private readonly raceStandingsEl: HTMLElement;
@@ -1103,19 +1110,19 @@ export class HUD {
         </div>
         <div class="hd-race-grid">
           <div class="hd-race-cell">
-            <span class="hd-race-label">LAP</span>
+            <span class="hd-race-label" data-race-label="lap">LAP</span>
             <span class="hd-race-lap" data-race="lap">1/3</span>
           </div>
           <div class="hd-race-cell hd-race-time-cell">
-            <span class="hd-race-label">LAP TIME</span>
+            <span class="hd-race-label" data-race-label="laptime">LAP TIME</span>
             <span class="hd-race-time" data-race="laptime">0:00.000</span>
           </div>
           <div class="hd-race-cell">
-            <span class="hd-race-label">TOTAL</span>
+            <span class="hd-race-label" data-race-label="total">TOTAL</span>
             <span class="hd-race-total" data-race="total">0:00.000</span>
           </div>
         </div>
-        <div class="hd-race-sub">
+        <div class="hd-race-sub" data-race="sub">
           <span class="hd-race-stat">LAST <b data-race="last">--:--.---</b></span>
           <span class="hd-race-stat">BEST <b data-race="best">--:--.---</b></span>
           <span class="hd-race-sectors" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -1128,8 +1135,8 @@ export class HUD {
         <div class="hd-kicker" data-race="finish-kicker">HORIZON RING &middot; TIME TRIAL</div>
         <h3 data-race="finish-title">FINISHED</h3>
         <div class="hd-race-finish-rows">
-          <div><span>TOTAL TIME</span><b data-race="finish-total">0:00.000</b></div>
-          <div><span>BEST LAP</span><b data-race="finish-best">0:00.000</b></div>
+          <div><span data-race-label="finish-total">TOTAL TIME</span><b data-race="finish-total">0:00.000</b></div>
+          <div><span data-race-label="finish-best">BEST LAP</span><b data-race="finish-best">0:00.000</b></div>
         </div>
         <p class="hd-race-finish-note" data-race="finish-note"></p>
         <p class="hd-race-finish-hint" data-race="finish-hint"><kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE</p>
@@ -1241,6 +1248,13 @@ export class HUD {
     this.raceFinishBestEl = this.must<HTMLElement>('[data-race="finish-best"]');
     this.raceFinishNoteEl = this.must<HTMLElement>('[data-race="finish-note"]');
     this.raceModeEl = this.must<HTMLElement>('[data-race="mode"]');
+    this.raceTrackEl = this.must<HTMLElement>('.hd-race-track');
+    this.raceLapLabelEl = this.must<HTMLElement>('[data-race-label="lap"]');
+    this.raceLapTimeLabelEl = this.must<HTMLElement>('[data-race-label="laptime"]');
+    this.raceTotalLabelEl = this.must<HTMLElement>('[data-race-label="total"]');
+    this.raceSubEl = this.must<HTMLElement>('[data-race="sub"]');
+    this.raceFinishTotalLabelEl = this.must<HTMLElement>('[data-race-label="finish-total"]');
+    this.raceFinishBestLabelEl = this.must<HTMLElement>('[data-race-label="finish-best"]');
     this.raceNetEl = this.must<HTMLElement>('[data-mp-race="net"]');
     this.racePosEl = this.must<HTMLElement>('[data-mp-race="pos"]');
     this.raceStandingsEl = this.must<HTMLElement>('[data-mp-race="standings"]');
@@ -1531,13 +1545,25 @@ export class HUD {
       return;
     }
 
-    const modeKey = mp ? 'race' : 'time-trial';
+    const sprint = mp && race.track === 'highway';
+    const modeKey = sprint ? 'race-highway' : mp ? 'race' : 'time-trial';
     if (modeKey !== this.lastRaceModeKey) {
       this.lastRaceModeKey = modeKey;
-      this.raceModeEl.textContent = mp ? 'MULTIPLAYER' : 'TIME TRIAL';
-      this.raceFinishKickerEl.textContent = mp
-        ? 'HORIZON RING \u00b7 MULTIPLAYER RACE'
-        : 'HORIZON RING \u00b7 TIME TRIAL';
+      this.lastFinishKey = '';
+      this.raceEl.classList.toggle('hd-race-sprint', sprint);
+      this.raceTrackEl.textContent = sprint ? 'ENDLESS HIGHWAY' : 'HORIZON RING';
+      this.raceModeEl.textContent = mp ? (sprint ? 'MULTIPLAYER SPRINT' : 'MULTIPLAYER') : 'TIME TRIAL';
+      this.raceLapLabelEl.textContent = sprint ? 'DISTANCE' : 'LAP';
+      this.raceLapTimeLabelEl.textContent = sprint ? 'TIME' : 'LAP TIME';
+      this.raceTotalLabelEl.textContent = sprint ? 'TO GO' : 'TOTAL';
+      this.raceSubEl.hidden = sprint;
+      this.raceFinishTotalLabelEl.textContent = 'TOTAL TIME';
+      this.raceFinishBestLabelEl.textContent = sprint ? 'DISTANCE' : 'BEST LAP';
+      this.raceFinishKickerEl.textContent = sprint
+        ? 'ENDLESS HIGHWAY \u00b7 MULTIPLAYER SPRINT'
+        : mp
+          ? 'HORIZON RING \u00b7 MULTIPLAYER RACE'
+          : 'HORIZON RING \u00b7 TIME TRIAL';
       this.raceFinishHintEl.innerHTML = mp
         ? '<kbd>ESC</kbd> LEAVE RACE'
         : '<kbd>R</kbd> RESTART &middot; <kbd>ESC</kbd> PAUSE';
@@ -1563,7 +1589,7 @@ export class HUD {
         this.raceNetEl.classList.toggle('hd-net-warn', conn === 'reconnecting');
         this.raceNetEl.classList.toggle('hd-net-off', conn === 'offline');
       }
-      this.updateRaceStandings(race.standings, pos);
+      this.updateRaceStandings(race.standings, pos, sprint === true);
     } else if (this.lastStandingsKey !== '') {
       this.lastStandingsKey = '';
       for (let i = 0; i < this.raceStandingRows.length; i++) {
@@ -1575,10 +1601,16 @@ export class HUD {
 
     const total = Math.max(1, Math.round(finiteOr(race.totalLaps, 3)));
     const lap = Math.max(1, Math.min(total, Math.round(finiteOr(race.lap, 1))));
-    const lapKey = `${lap}/${total}`;
+    const sprintDistanceM = Math.max(1, finiteOr(race.distanceM, 3000));
+    const sprintProgressM = Math.min(sprintDistanceM, Math.max(0, finiteOr(race.progressM, 0)));
+    const lapKey = sprint
+      ? `s|${sprintProgressM.toFixed(1)}|${sprintDistanceM.toFixed(0)}`
+      : `${lap}/${total}`;
     if (lapKey !== this.lastRaceLapKey) {
       this.lastRaceLapKey = lapKey;
-      this.raceLapEl.textContent = lapKey;
+      this.raceLapEl.textContent = sprint
+        ? `${(sprintProgressM / 1000).toFixed(1)}/${(sprintDistanceM / 1000).toFixed(1)} KM`
+        : `${lap}/${total}`;
     }
 
     const lapT = formatRaceTime(race.lapTime);
@@ -1586,7 +1618,9 @@ export class HUD {
       this.lastRaceLapTime = lapT;
       this.raceLapTimeEl.textContent = lapT;
     }
-    const totalT = formatRaceTime(race.raceTime);
+    const totalT = sprint
+      ? `${(Math.max(0, sprintDistanceM - sprintProgressM) / 1000).toFixed(1)} KM`
+      : formatRaceTime(race.raceTime);
     if (totalT !== this.lastRaceTotal) {
       this.lastRaceTotal = totalT;
       this.raceTotalEl.textContent = totalT;
@@ -1614,7 +1648,9 @@ export class HUD {
 
     let recKey: string;
     if (mp) {
-      recKey = `GRID ${this.racePosEl.textContent ?? ''} \u00b7 ${race.totalLaps ?? total} LAPS`;
+      recKey = sprint
+        ? `SPRINT ${(sprintDistanceM / 1000).toFixed(1)} KM`
+        : `GRID ${this.racePosEl.textContent ?? ''} \u00b7 ${race.totalLaps ?? total} LAPS`;
       this.raceRecordEl.hidden = true;
     } else {
       const recLap =
@@ -1676,7 +1712,7 @@ export class HUD {
     if (fin) {
       let finKey: string;
       if (mp) {
-        finKey = `mp|${race.finishTime}|${race.bestLap ?? ''}|${race.position}|${race.totalRacers}`;
+        finKey = `mp|${sprint ? `s${sprintDistanceM}` : 'r'}|${race.finishTime}|${race.bestLap ?? ''}|${race.position}|${race.totalRacers}`;
       } else {
         const notes: string[] = [];
         if (race.newBestTotal) notes.push('NEW BEST TOTAL');
@@ -1692,10 +1728,15 @@ export class HUD {
           const totalRacers = Math.max(1, Math.round(finiteOr(race.totalRacers, 1)));
           const pos = Math.max(1, Math.min(totalRacers, Math.round(finiteOr(race.position, 1))));
           this.raceFinishTitleEl.textContent = `P${pos} OF ${totalRacers}`;
-          this.raceFinishNoteEl.textContent =
-            race.bestLap == null
-              ? 'RACE COMPLETE'
-              : `RACE COMPLETE \u00b7 BEST LAP ${formatRaceTime(race.bestLap)}`;
+          if (sprint) {
+            this.raceFinishNoteEl.textContent = `SPRINT COMPLETE \u00b7 ${(sprintDistanceM / 1000).toFixed(1)} KM`;
+            this.raceFinishBestEl.textContent = `${(sprintDistanceM / 1000).toFixed(1)} KM`;
+          } else {
+            this.raceFinishNoteEl.textContent =
+              race.bestLap == null
+                ? 'RACE COMPLETE'
+                : `RACE COMPLETE \u00b7 BEST LAP ${formatRaceTime(race.bestLap)}`;
+          }
         } else {
           const notes: string[] = [];
           if (race.newBestTotal) notes.push('NEW BEST TOTAL');
@@ -1718,11 +1759,12 @@ export class HUD {
   private updateRaceStandings(
     standings: readonly RaceStandingHud[] | undefined,
     localPos: number,
+    sprint = false,
   ): void {
     const list = standings ?? [];
     const rows = this.raceStandingRows;
     const n = Math.min(list.length, rows.length);
-    let key = String(n) + '|';
+    let key = (sprint ? 's|' : 'r|') + String(n) + '|';
     for (let i = 0; i < n; i++) {
       const s = list[i];
       key += `${s.position}:${s.lap}:${Math.round(s.gap ?? 0)}:${s.connected === false ? 0 : 1}:${s.isLocal ? 1 : 0}:${s.finished ? 1 : 0}:${Math.round(s.finishTime ?? 0)}:${s.name};`;
@@ -1756,7 +1798,7 @@ export class HUD {
       } else if (gap != null && gap > 0.5 && i > 0) {
         metaT = `+${Math.round(gap)} M`;
       } else {
-        metaT = `LAP ${lap}`;
+        metaT = sprint ? 'SPRINT' : `LAP ${lap}`;
       }
       if (r.meta.textContent !== metaT) r.meta.textContent = metaT;
       r.row.classList.toggle('hd-local', s.isLocal === true);

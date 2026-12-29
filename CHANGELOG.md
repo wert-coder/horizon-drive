@@ -9,6 +9,76 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
+## [Unreleased]
+
+v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (feature
+branch `feat/mp-v09-tracks-collisions-ui`; version/footer stay v0.8.0 until
+release prep).
+
+### Added
+
+- **Horizon Ring redesign**: new 41-point closed loop
+  (`src/shared/circuit-path.ts`), 2,738.08 m, 1,369 samples, min radius
+  31.36 m, continuous 1,370-capsule barrier chain (last odd sample wraps to
+  sample 0), 8 grid slots, 3 sectors and unchanged 2–5 lap rules.
+- **Shared track catalogue and Endless path**: `src/shared/track.ts` and
+  `src/shared/endless-path.ts` (canonical highway centreline/lanes/poses
+  shared by client, Worker and QA; `src/game/endless.ts` aliases it with
+  identical runtime behavior). `ring` stays a 2–5 lap loop; `highway` adds
+  a 3 km or 5 km point-to-point multiplayer sprint (default 3 km, 20 m
+  corridor, 16 negative-`s` grid slots).
+- **Endless Highway multiplayer sprint**: same lobby/ready/countdown/sync/
+  damage/respawn/results/rematch flow as the ring, traffic-free endless
+  world, shared highway minimap profile, sprint HUD variant (`ENDLESS
+  HIGHWAY`, `MULTIPLAYER SPRINT`, `DISTANCE`/`TIME`/`TO GO`, distance
+  cells and sprint finish card/standings).
+- **Car-car collision**: remote multiplayer cars are exposed as moving
+  colliders (`mp-remote-<id>`) through `queryNear`/`querySwept`, appended
+  to the local car collider world in multiplayer; contacts physically
+  block/shunt and are reported to the Worker as `hit kind:'car'`, which
+  validates and applies symmetric damage to both cars (server overlap scan
+  stays as fallback).
+- **Join/lobby UI redesign**: setup view split into `1 YOUR DRIVER` /
+  `2 HOW DO YOU WANT TO RACE?` with primary QUICK RACE, dedicated
+  `HAVE A ROOM CODE?` join card and `OR HOST YOUR OWN ROOM` + CREATE ROOM;
+  lobby config card with host track selector, ring lap row or highway
+  distance row (inactive row hidden), disabled guest controls, updated
+  host/guest copy and track-aware results kicker.
+- **Protocol v1 additions**: optional `track`/`distanceM` on `lobby` and
+  `start` client messages; `RoomConfig` emits `{laps, track, distanceM}`
+  (`distanceM: 0` on ring) while older configs still parse. Host-only
+  Worker coercion: highway forces `laps = 1` and snaps distance to
+  3/5 km; ring clamps laps 2–5 and clears distance; guest lobby updates
+  cannot change config.
+- **QA**: `qa:race` extended to 119 checks (7 raw v0.9 protocol checks,
+  highway 2-client browser flow, car-car collision browser flow, mobile
+  landscape highway-lobby fit); `qa:circuit` updated to the new ring
+  geometry (34/34).
+
+### Changed
+
+- `src/shared/race-rules.ts` progress/respawn/corridor helpers are
+  track-aware (`RacerProgress.track`/`distanceM`, linear sprint progress
+  to the finish distance); ring defaults keep existing signatures.
+- `RaceClient` exposes `currentTrack`/`currentDistanceM`/`currentLaps`,
+  `getLocalGridPose()`, track/distance in `getState()`/`getHudData()`, and
+  remote collider queries.
+- `src/main.ts` enters the endless world at the local highway grid pose
+  with traffic disabled for highway multiplayer, routes `mp-remote-*`
+  impacts to `reportCarHit`, and restores traffic/title on exit.
+- `car.reset()` samples ground height from `world.heightAt`.
+- `__HD__` multiplayer/debug hooks accept `track`/`distanceM` and report
+  them; `endless` snapshot reports `trafficDisabled`.
+- Planning/docs updated (`docs/plans/v0.9-mp-tracks-collisions-ui.md`,
+  `docs/STATE.md`, `docs/TASKS.md`, `docs/PLAN.md`, `docs/RELEASES.md`,
+  `docs/ARCHITECTURE.md`, `docs/QA.md`, `docs/handoffs/v0.9.0.md`).
+
+### Fixed
+
+- Multiplayer cars no longer phase through each other; contact is blocked
+  by the swept solver and damages both cars via the race room.
+- Horizon Ring barrier chain is continuous across the last odd sample.
+
 ## [0.8.0] - 2026-12-29
 
 Live multiplayer and the Broadcast UI relaunch: W20–W23 ship same-origin

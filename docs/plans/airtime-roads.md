@@ -1,5 +1,12 @@
 # Road Character and Air-Time Overhaul — future milestone plan
 
+> **v0.9 compatibility note (2026-12-29):** the Endless Highway now also
+> hosts a traffic-free multiplayer sprint (3/5 km on the canonical shared
+> `src/shared/endless-path.ts`). The sprint must stay flat like the Ring:
+> gate vertical Endless features off in multiplayer (or version the shared
+> path) without changing protocol/race rules. See
+> `docs/plans/v0.9-mp-tracks-collisions-ui.md` §5.
+
 Status: **planned 2026-12-27 from the user's request** ("make some roads like
 where the car can get some air time yk rn its too bland and plane and simple
 roads so fix that we need nore interesting and all; plan everything proper
@@ -270,7 +277,7 @@ response in `src/vehicle/car.ts`:
 | **Endless Highway** | Deterministic seeded feature deck on arc `s` | Bridge + flat cycles carry 1 guaranteed jump-grade slot + 1 optional slot (whoops/dip/roller/crest), first feature ≥ 900 m | One jump per 1,600 m bridge cycle guaranteed; typical spacing 480–800 m | 3+3 lanes, width, `roadCurvature`, bridge geometry, lane AI, traffic counts/speeds, streaming slice |
 | **Horizon Sprint** | Free Roam `highway` spline | Inherits highway crests/tabletops; QA guarantees one jump-grade feature launch + landing zone ≥ 45 m clear of every gate plane and between two gates | Jump mid-run, landing well before the next gate | Course id, 10 gates (derived from `length / 10`), corridor, capture, timers, arrows |
 | **Horizon Ring TT + MP** | Closed circuit | **None — stays flat** at `CIRCUIT_ASPHALT_ELEVATION = 0.06` | None | Everything, including records, barriers, sectors and W22 race rules |
-| **Multiplayer** | Ring only | None | None | Protocol, netcode, worker, race rules |
+| **Multiplayer** | Ring + Endless Highway sprint | None | None | Protocol, netcode, worker, race rules; horizontal highway unchanged, MP sprint stays flat |
 
 ### 4.1 Free Roam authored catalog (indicative layout, exact arcs fixed in RC-02)
 

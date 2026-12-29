@@ -1427,7 +1427,9 @@ export class CircuitWorld {
       const lat = sign * WALL_LAT;
       let n = 0;
       for (let i = 0; i < N; i += 2) {
-        const j = (i + 2) % N;
+        // Odd sample counts end on the last sample: close directly to s=0 so
+        // the chain wraps without a gap (even counts wrap i+2 -> 0).
+        const j = i + 2 >= N ? 0 : i + 2;
         const ax = SX[i] + SRX[i] * lat;
         const az = SZ[i] + SRZ[i] * lat;
         const bx = SX[j] + SRX[j] * lat;

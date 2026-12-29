@@ -134,9 +134,9 @@ Proposed defaults (tunable after the Phase 1 review):
 
 | Mode | Path space | Blend zone | Script character |
 |---|---|---|---|
-| Endless Highway | roadside distance `s` | 280 m | Start with `temperate` (0–800 m), then a deterministic seeded deck following adjacency rules; no immediate repeats; each environment holds ~1,200–2,400 m |
+| Endless Highway (solo + v0.9 multiplayer sprint) | roadside distance `s` (`src/shared/endless-path.ts`) | 280 m | Start with `temperate` (0–800 m), then a deterministic seeded deck following adjacency rules; no immediate repeats; each environment holds ~1,200–2,400 m |
 | Horizon Sprint | arc along `SPRINT_COURSE_ID` route | 140 m, kept between gates | 4–5 environments across the 10-gate course; boundaries fall between gate arches rather than on them |
-| Horizon Ring | closed-loop arc (2,795.89 m) | 120 m | 4 sections around the loop; start/finish keeps a circuit/paddock look |
+| Horizon Ring | closed-loop arc (2,738.08 m on the v0.9 redesign) | 120 m | 4 sections around the loop; start/finish keeps a circuit/paddock look |
 
 Endless "sensible order" adjacency rules (initial proposal):
 

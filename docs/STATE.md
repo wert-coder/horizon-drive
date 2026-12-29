@@ -30,7 +30,27 @@ relief for world map + radar, full-screen `M` map with GPS route/ETA,
 mode-gated fast travel, phone layout), per-zone crash damage, Sprint
 finish-state/retry fixes and phone results readability. Details:
 `docs/plans/relaunch-realism.md`, `docs/handoffs/broadcast-relaunch.md`,
-`docs/handoffs/v0.8.0.md`. **Last updated:** 2026-12-29.
+`docs/handoffs/v0.8.0.md`.
+
+**Active work — v0.9.0 on `feat/mp-v09-tracks-collisions-ui`** (branched
+from `main` at `d468a75`, the v0.8.0 post-release docs commit; **not
+merged, not tagged, not deployed; live stays v0.8.0**): redesigned Horizon
+Ring (2,738.08 m, 1,369 samples, continuous 1,370-capsule walls), shared
+track catalogue + canonical Endless path, Endless Highway 3/5 km
+multiplayer sprint with sprint HUD, protocol v1 track/distance config with
+host-only Worker coercion, physical remote-car colliders + `reportCarHit`
+symmetric damage, redesigned setup/lobby UI, updated later-milestone plan.
+`package.json` stays 0.8.0 and title footer stays `V0.8 · AMALFI COAST`
+until release prep. Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`,
+handoff `docs/handoffs/v0.9.0.md`, QA record in `docs/QA.md`. Branch local
+QA green: `qa:race` 119/119, `qa:circuit` 34/34, `qa:roads` 113/113,
+`qa:solid` 79/79, `qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview` 21/21,
+`qa:endless` 19/19, `qa:damage` 48/48, `qa:mobile` 20/20, `qa:lanes`
+27/27, `qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build
+pass. Awaiting approval to run release prep, full 17-suite matrix, merge,
+tag, deploy and live QA.
+
+**Last updated:** 2026-12-29.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -361,9 +381,47 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   budget), wall damage report-driven, browser `reportCarHit` not wired
   (live car-car damage relies on server overlap scan), invuln is a flag +
   HUD chip not a ghost material. Not deployed; production stays v0.7.0.
-- **v0.8.0** = W20–W23 multiplayer: W20 + W21 + W22 merged to `main`
-  (not deployed); Speed FX rework and fleet realism pass merged to `main`
-  (not deployed); W23 next → v0.8.0.
+- **v0.8.0 released** (2026-12-29): W20–W23 live multiplayer + Broadcast
+  Relaunch + fleet realism/speed FX, merged to `main` at `2237443` and
+  tagged `v0.8.0`; deployed (Worker
+  `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`, bundles
+  `assets/index-BzJIOYiE.js` + `assets/index-D-nGPj0x.css`); post-release
+  docs commit `d468a75`. Details in top paragraph, `docs/QA.md` and
+  `docs/handoffs/v0.8.0.md`.
+- **v0.9.0 implemented on `feat/mp-v09-tracks-collisions-ui`** (base
+  `d468a75`; awaiting approval, not released): Horizon Ring redesign (41
+  control points w1, `CIRCUIT_LENGTH = 2738.0805621712248`, 1,369 samples,
+  min radius 31.36 m, bounds x −400.03..446.42 / z −389.77..361.94;
+  `circuit.ts` barriers wrap last odd sample → 1,370 colliders, 685/side);
+  shared `src/shared/track.ts` catalogue + `src/shared/endless-path.ts`
+  canonical highway path (`endless.ts` aliases it, identical behavior);
+  highway sprint 3/5 km (default 3 km, 20 m corridor, 16 negative-`s` grid
+  slots, no NPC traffic); protocol v1 stays with optional
+  `track`/`distanceM` and `RoomConfig {laps,track,distanceM}` (old configs
+  parse); Worker host-only coercion (highway laps 1 + distance snap
+  3/5 km; ring laps 2–5 + distance 0; guest config ignored); shared
+  race-rules per-track progress/respawn/corridor (ring-default signatures
+  preserved); `RaceClient` remote-car colliders (`mp-remote-<id>`,
+  `queryNear`/`querySwept`) appended to `carColliders`, `onImpact` routes
+  remote ids to `reportCarHit` (server `hit`/`damage` symmetric, overlap
+  scan fallback), `car.reset` ground sampling; highway MP enters endless
+  world with traffic disabled at local grid pose, sprint HUD
+  `.hd-race-sprint` (`ENDLESS HIGHWAY`, `MULTIPLAYER SPRINT`,
+  `DISTANCE`/`TIME`/`TO GO`, `x.x/5.0 KM`, `SPRINT COMPLETE · n.n KM`);
+  setup/lobby UI redesign (numbered steps, QUICK RACE primary, room-code
+  join card, CREATE ROOM divider, host track selector + laps/distance row,
+  guest-disabled controls, results kicker) keeping all QA selectors and
+  mobile fit; title footer stays `V0.8`. QA: `qa:race` **119/119** (7 v0.9
+  raw protocol checks, highway 2-client browser flow, car-car collision
+  browser flow, mobile highway-lobby fit), `qa:circuit` 34/34, `qa:roads`
+  113/113, `qa:solid` 79/79, `qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview`
+  21/21, `qa:endless` 19/19, `qa:damage` 48/48, `qa:mobile` 20/20,
+  `qa:lanes` 27/27, `qa:smoke` PASS; `check`/`check:worker`/`test:worker`
+  2/2/build pass. Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`,
+  handoff `docs/handoffs/v0.9.0.md`. Not re-run on branch: `qa:garage`,
+  `qa:pov`, `qa:visual`, `qa:crash`, `qa:handling` (full 17-suite matrix
+  in release prep). Next: user approval → release prep (`0.9.0`, footer
+  `V0.9`) → merge/tag/deploy/live QA.
 
 ## How to resume in a fresh session
 
@@ -412,6 +470,15 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   open), phone results fonts raised and verified. `check`, `check:worker`,
   `test:worker` 2/2, `build`, serial matrix and `qa:race` 102/102 green;
   `qa-race.mjs` untouched. Released 2026-12-29 as v0.8.0.
+- **v0.9 multiplayer tracks, car-car collisions & lobby UI (feature branch
+  `feat/mp-v09-tracks-collisions-ui`, awaiting approval)**: redesigned
+  Horizon Ring (2,738.08 m), shared track catalogue/canonical Endless path,
+  Endless Highway 3/5 km multiplayer sprint with sprint HUD and traffic-free
+  endless world, physical remote-car colliders (`mp-remote-<id>`) with
+  `reportCarHit` symmetric server damage, redesigned setup/lobby UI
+  (quick race, room-code join card, host track/laps/distance controls),
+  title footer still `V0.8`; `qa:race` 119/119, `qa:circuit` 34/34, plus
+  regression suites green (record in `docs/QA.md`).
 - World: 6.4 km square terrain (±3060 m playable boundary ring) with carved
   road beds, 12 splines — 3+3-lane highway
   (20 m) with raised median barrier and profile-driven guardrails, mountain
@@ -743,12 +810,20 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
+0. **v0.9.0 on `feat/mp-v09-tracks-collisions-ui`** (base `d468a75`) is
+   feature-complete and locally verified (`qa:race` 119/119), awaiting
+   explicit approval — do not merge/tag/deploy yet. Plan
+   `docs/plans/v0.9-mp-tracks-collisions-ui.md` §5 holds the updated
+   "what's on later" roadmap; handoff `docs/handoffs/v0.9.0.md`. On
+   approval: release prep (`package.json` 0.9.0 + footer `V0.9` +
+   CHANGELOG `[0.9.0]` + full 17-suite serial matrix + commit
+   `release: v0.9.0`) → merge to `main` + annotated tag `v0.9.0` → deploy
+   + live QA → post-release docs.
+0b. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
    `main` and tagged `v0.8.0`; 2026-12-29) — live multiplayer W20–W23 +
    Broadcast Relaunch: live values and pass counts in `docs/QA.md` §
    Release verification — v0.8.0, scope in `docs/handoffs/v0.8.0.md` and
-   `docs/handoffs/broadcast-relaunch.md`. Continue improvements from the
-   updated `main` on a new feature branch (never develop directly on `main`).
+   `docs/handoffs/broadcast-relaunch.md`.
 1. Release history: v0.7.0 (`8c94f03`, Horizon Ring Time Trial + garage live
    showroom + performance pass), v0.6.0 (`94e68f2`), v0.5.5 (`836bf4b`),
    v0.5.0 (`e04bc37`); see `docs/RELEASES.md` / `CHANGELOG.md`.
@@ -846,12 +921,19 @@ integration, QA and commits.
      New `qa:render` + `scripts/render-budgets.mjs` + additive
      `__HD__.renderDebug()`; phases `RV-00…06` in `docs/TASKS.md`; qa:perf +
      qa:render gate every phase. Planning only.
-   - Recommended order after v0.8.0: **speed FX fix → PF-00 baseline → M8
-     core (RC-01…RC-03) → M6 Phase 1 → PF-01 tiers → RV-00 baseline →
-     PF-02 batching → RV-01…RV-06** (remaining M6 phases with M7/M9/PF
-     workstreams interleaved; SO-01 starts after M8 core so the unchanged-
-     road baseline is final; M9 MB-01/02 land with UIX-01/02; PF-03 aligns
-     with UIX-01/02).
+   - Recommended order after **v0.9.0 lands** (speed FX fix already shipped
+     pre-v0.8.0): **PF-00 baseline → M8 core (RC-01…RC-03) → M6 Phase 1 →
+     PF-01 tiers → RV-00 baseline → PF-02 batching → RV-01…RV-06** (remaining
+     M6 phases with M7/M9/PF workstreams interleaved; SO-01 starts after M8
+     core so the unchanged-road baseline is final; M9 MB-01/02 land with
+     UIX-01/02; PF-03 aligns with UIX-01/02). v0.9 compatibility: **M8 must
+     keep the Endless Highway multiplayer sprint flat** (gate vertical
+     Endless features off in MP or version the shared path without protocol
+     changes); **M6 environments/minimap key off canonical `s` in
+     `src/shared/endless-path.ts`** (shared by solo Endless + MP highway
+     sprint), and **SO-05 ring sections use the redesigned 2,738.08 m /
+     1,369-sample ring outline**. M10/M11 perf/render sweeps should include
+     the highway sprint multiplayer world.
 
 ## Known issues
 
@@ -861,14 +943,17 @@ integration, QA and commits.
   preheats in the background for ~11 s after the title appears; until then
   the radar uses the 640² fallback and a first `M` press finishes any
   remaining bake synchronously (~50 MB transient buffers released on
-  finish). Multiplayer: no server physics (client-reported poses within
-  cap/corridor/pose budget); wall damage is report-driven; the browser client
-  wires `reportWallHit` but not `reportCarHit`, so browser car-car damage
-  relies on the server's 30 Hz overlap scan; invulnerability is a flag + HUD
-  chip (no ghost material); remote cars are visual only. `qa:race`
-  bootstraps local `wrangler@4` via npx on port 8787; one full-matrix run
-  during relaunch QA hit a 15 s browser quick-race pairing timeout and two
-  clean reruns passed 102/102.
+  finish). Multiplayer (v0.9 branch): no server physics (client-reported
+  poses within cap/corridor/pose budget); wall and car-car damage are
+  report-driven with the server's 30 Hz overlap scan as fallback; the
+  browser now wires both `reportWallHit` and `reportCarHit` (remote cars
+  are physical `mp-remote-<id>` colliders since v0.9); invulnerability is
+  a flag + HUD chip (no ghost material); multiplayer highway sprint is
+  traffic-free; later M8 air-time must keep the MP highway sprint flat.
+  `qa:race` bootstraps local `wrangler@4` via npx on port 8787; one
+  full-matrix run during relaunch QA hit a 15 s browser quick-race pairing
+  timeout and two clean reruns passed 102/102 (v0.9 branch `qa:race`
+  119/119).
 - Gamepad path unverified on physical hardware.
 - Audio verified against a mocked WebAudio graph; needs a listening pass.
 - Sprint beacon blooms strongly within ~50 m of a gate at night; tune

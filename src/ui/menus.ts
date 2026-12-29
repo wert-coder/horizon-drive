@@ -16,6 +16,12 @@ import {
   type VehicleSpec,
 } from '../shared/vehicle-specs';
 import { normalizeRoomCode, sanitizeName, type RacerResult } from '../shared/protocol';
+import {
+  HIGHWAY_DEFAULT_DISTANCE,
+  clampHighwayDistance,
+  normalizeTrackId,
+  type TrackId,
+} from '../shared/track';
 
 /**
  * Horizon Drive — title, pause and settings menus.
@@ -662,6 +668,11 @@ const MENU_HTML = `
           </header>
           <div class="hd-mp-body">
             <section class="hd-mp-pane hd-mp-driver" aria-label="Driver setup">
+              <div class="hd-mp-step">
+                <span class="hd-mp-step-num">1</span>
+                <span class="hd-mp-step-title">YOUR DRIVER</span>
+                <span class="hd-mp-step-hint">NAME &middot; CAR &middot; PAINT</span>
+              </div>
               <div class="hd-mp-field">
                 <label class="hd-mp-label" for="hd-mp-name">DRIVER NAME</label>
                 <input class="hd-mp-input" id="hd-mp-name" data-mp="name" type="text" maxlength="14" placeholder="RACER" autocomplete="off" spellcheck="false" aria-label="Driver name">
@@ -677,33 +688,42 @@ const MENU_HTML = `
             </section>
             <section class="hd-mp-pane hd-mp-room" aria-label="Room">
               <div class="hd-mp-setup" data-mp="setup-actions">
-                <div class="hd-mp-join-row">
-                  <input class="hd-mp-input hd-mp-code" data-mp="code" type="text" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-label="Room code">
-                  <button type="button" class="hd-btn hd-mp-btn" data-action="mp-join">
-                    <span class="hd-btn-body">
-                      <span class="hd-btn-label">JOIN ROOM</span>
-                      <span class="hd-btn-sub">PRIVATE 5-CHAR CODE</span>
-                    </span>
-                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
-                  </button>
+                <div class="hd-mp-step">
+                  <span class="hd-mp-step-num">2</span>
+                  <span class="hd-mp-step-title">HOW DO YOU WANT TO RACE?</span>
                 </div>
-                <div class="hd-mp-actions-row">
-                  <button type="button" class="hd-btn hd-btn-primary hd-mp-btn" data-action="mp-quick">
-                    <span class="hd-btn-body">
-                      <span class="hd-btn-label">QUICK RACE</span>
-                      <span class="hd-btn-sub">AUTO-MATCH &middot; OPEN ROOMS</span>
-                    </span>
-                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
-                  </button>
-                  <button type="button" class="hd-btn hd-btn-mp hd-mp-btn" data-action="mp-create">
-                    <span class="hd-btn-body">
-                      <span class="hd-btn-label">CREATE ROOM</span>
-                      <span class="hd-btn-sub">PRIVATE CODE &middot; YOU HOST</span>
-                    </span>
-                    <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
-                  </button>
+                <button type="button" class="hd-btn hd-btn-primary hd-mp-btn hd-mp-quick" data-action="mp-quick">
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label">QUICK RACE</span>
+                    <span class="hd-btn-sub">AUTO-MATCH &middot; JUMP INTO AN OPEN ROOM</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+                <div class="hd-mp-join-box">
+                  <div class="hd-mp-join-head">
+                    <label class="hd-mp-label" for="hd-mp-code">HAVE A ROOM CODE?</label>
+                    <span class="hd-mp-join-hint">ASK THE HOST FOR THEIR 5-CHARACTER CODE</span>
+                  </div>
+                  <div class="hd-mp-join-row">
+                    <input class="hd-mp-input hd-mp-code" id="hd-mp-code" data-mp="code" type="text" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-label="Room code">
+                    <button type="button" class="hd-btn hd-mp-btn" data-action="mp-join">
+                      <span class="hd-btn-body">
+                        <span class="hd-btn-label">JOIN ROOM</span>
+                        <span class="hd-btn-sub">ENTER 5-CHAR CODE</span>
+                      </span>
+                      <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                    </button>
+                  </div>
                 </div>
-                <p class="hd-mp-note" data-mp="setup-note">HORIZON RING CIRCUIT &middot; 2&ndash;5 LAPS &middot; NO PAUSE IN MULTIPLAYER</p>
+                <div class="hd-mp-or" aria-hidden="true"><span>OR HOST YOUR OWN ROOM</span></div>
+                <button type="button" class="hd-btn hd-btn-mp hd-mp-btn" data-action="mp-create">
+                  <span class="hd-btn-body">
+                    <span class="hd-btn-label">CREATE ROOM</span>
+                    <span class="hd-btn-sub">PICK TRACK &amp; LAPS &middot; SHARE YOUR CODE</span>
+                  </span>
+                  <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+                </button>
+                <p class="hd-mp-note" data-mp="setup-note">HORIZON RING 2&ndash;5 LAPS &middot; ENDLESS HIGHWAY 3 OR 5 KM SPRINT &middot; NO PAUSE IN MULTIPLAYER</p>
               </div>
               <div class="hd-mp-lobby" data-mp="lobby" hidden>
                 <div class="hd-mp-roombar">
@@ -715,15 +735,36 @@ const MENU_HTML = `
                   <span class="hd-mp-count" data-mp="count">1/8</span>
                 </div>
                 <div class="hd-mp-roster" data-mp="roster" role="list" aria-label="Room roster"></div>
-                <div class="hd-mp-laps-row">
-                  <span class="hd-mp-label">LAPS</span>
-                  <div class="hd-mp-laps" data-mp="laps" role="group" aria-label="Race laps">
-                    <button type="button" data-action="mp-laps" data-laps="2">2</button>
-                    <button type="button" data-action="mp-laps" data-laps="3">3</button>
-                    <button type="button" data-action="mp-laps" data-laps="4">4</button>
-                    <button type="button" data-action="mp-laps" data-laps="5">5</button>
+                <div class="hd-mp-config" data-mp="config">
+                  <div class="hd-mp-config-row hd-mp-track-row">
+                    <span class="hd-mp-label">TRACK</span>
+                    <div class="hd-mp-track" data-mp="track" role="group" aria-label="Race track">
+                      <button type="button" data-action="mp-track" data-track="ring">
+                        <b>HORIZON RING</b><i>CIRCUIT &middot; 2&ndash;5 LAPS</i>
+                      </button>
+                      <button type="button" data-action="mp-track" data-track="highway">
+                        <b>ENDLESS HIGHWAY</b><i>SPRINT &middot; 3 OR 5 KM</i>
+                      </button>
+                    </div>
                   </div>
-                  <span class="hd-mp-laps-note" data-mp="laps-note">HOST SETS LAPS</span>
+                  <div class="hd-mp-config-row hd-mp-laps-row" data-mp="laps-row">
+                    <span class="hd-mp-label">LAPS</span>
+                    <div class="hd-mp-laps" data-mp="laps" role="group" aria-label="Race laps">
+                      <button type="button" data-action="mp-laps" data-laps="2">2</button>
+                      <button type="button" data-action="mp-laps" data-laps="3">3</button>
+                      <button type="button" data-action="mp-laps" data-laps="4">4</button>
+                      <button type="button" data-action="mp-laps" data-laps="5">5</button>
+                    </div>
+                    <span class="hd-mp-laps-note" data-mp="laps-note">HOST SETS LAPS</span>
+                  </div>
+                  <div class="hd-mp-config-row hd-mp-distance-row" data-mp="distance-row" hidden>
+                    <span class="hd-mp-label">DISTANCE</span>
+                    <div class="hd-mp-laps hd-mp-distance" data-mp="distance" role="group" aria-label="Sprint distance">
+                      <button type="button" data-action="mp-distance" data-distance="3000">3 KM</button>
+                      <button type="button" data-action="mp-distance" data-distance="5000">5 KM</button>
+                    </div>
+                    <span class="hd-mp-laps-note" data-mp="distance-note">HOST SETS DISTANCE</span>
+                  </div>
                 </div>
                 <div class="hd-mp-status" data-mp="status" role="status">WAITING IN LOBBY</div>
               </div>
@@ -762,7 +803,7 @@ const MENU_HTML = `
           </div>
           <footer class="hd-mp-foot">
             <span class="hd-mp-hint">NO PAUSE IN MULTIPLAYER &middot; <kbd>ESC</kbd> CLOSE / LEAVE</span>
-            <span class="hd-mp-foot-code">V0.8 &middot; HORIZON RING CIRCUIT</span>
+            <span class="hd-mp-foot-code">V0.9 &middot; HORIZON RING + ENDLESS HIGHWAY</span>
           </footer>
         </div>
       </div>
@@ -827,7 +868,7 @@ const MENU_HTML = `
         <div class="hd-results-card" role="document">
           <header class="hd-results-head">
             <div class="hd-results-title">
-              <div class="hd-kicker"><span class="hd-kicker-line"></span>HORIZON RING &middot; MULTIPLAYER</div>
+              <div class="hd-kicker"><span class="hd-kicker-line"></span><span data-results="kicker">HORIZON RING &middot; MULTIPLAYER</span></div>
               <h2>RACE RESULTS</h2>
             </div>
             <div class="hd-results-summary" data-results="summary">FINAL CLASSIFICATION</div>
@@ -863,7 +904,7 @@ const MENU_HTML = `
             </button>
           </div>
           <footer class="hd-results-foot">
-            <span class="hd-mp-foot-code">V0.8 &middot; HORIZON RING CIRCUIT</span>
+            <span class="hd-mp-foot-code">V0.9 &middot; HORIZON RING + ENDLESS HIGHWAY</span>
           </footer>
         </div>
       </div>
@@ -964,6 +1005,9 @@ export class Menus {
   private readonly mpCountEl: HTMLElement;
   private readonly mpRosterEl: HTMLElement;
   private readonly mpLapsNoteEl: HTMLElement;
+  private readonly mpDistanceNoteEl: HTMLElement;
+  private readonly mpLapsRowEl: HTMLElement;
+  private readonly mpDistanceRowEl: HTMLElement;
   private readonly mpStatusEl: HTMLElement;
   private readonly mpErrorEl: HTMLElement;
   private readonly mpConnEl: HTMLElement;
@@ -974,6 +1018,8 @@ export class Menus {
   private readonly mpStartSubEl: HTMLElement;
   private readonly mpRematchBtn: HTMLButtonElement;
   private readonly mpLapButtons: HTMLButtonElement[];
+  private readonly mpTrackButtons: HTMLButtonElement[];
+  private readonly mpDistanceButtons: HTMLButtonElement[];
   private readonly mpSetupButtons: HTMLButtonElement[];
   private readonly mpCopyBtn: HTMLButtonElement;
   private readonly mpLeaveBtn: HTMLButtonElement;
@@ -983,6 +1029,7 @@ export class Menus {
   private readonly resultsEmptyEl: HTMLElement;
   private readonly resultsNoteEl: HTMLElement;
   private readonly resultsSummaryEl: HTMLElement;
+  private readonly resultsKickerEl: HTMLElement;
   private readonly resultsRematchBtn: HTMLButtonElement;
   private readonly resultsRematchSubEl: HTMLElement;
   private resultsRows: StoredResultRow[] = [];
@@ -1001,6 +1048,8 @@ export class Menus {
   private mpPaint = specOf('gt').defaultPaint;
   private mpSwatchVehicle: VehicleId | null = null;
   private mpLaps = 3;
+  private mpTrack: TrackId = 'ring';
+  private mpDistanceM: number = HIGHWAY_DEFAULT_DISTANCE;
   private mpLocalReady = false;
   private mpConnected = false;
   private mpLobbyView: LobbyView | null = null;
@@ -1111,6 +1160,9 @@ export class Menus {
     this.mpCountEl = this.must<HTMLElement>('[data-mp="count"]');
     this.mpRosterEl = this.must<HTMLElement>('[data-mp="roster"]');
     this.mpLapsNoteEl = this.must<HTMLElement>('[data-mp="laps-note"]');
+    this.mpDistanceNoteEl = this.must<HTMLElement>('[data-mp="distance-note"]');
+    this.mpLapsRowEl = this.must<HTMLElement>('[data-mp="laps-row"]');
+    this.mpDistanceRowEl = this.must<HTMLElement>('[data-mp="distance-row"]');
     this.mpStatusEl = this.must<HTMLElement>('[data-mp="status"]');
     this.mpErrorEl = this.must<HTMLElement>('[data-mp="error"]');
     this.mpConnEl = this.must<HTMLElement>('[data-mp="conn"]');
@@ -1125,6 +1177,12 @@ export class Menus {
     );
     this.mpLapButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-action="mp-laps"]'),
+    );
+    this.mpTrackButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>('[data-action="mp-track"]'),
+    );
+    this.mpDistanceButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>('[data-action="mp-distance"]'),
     );
     this.mpSetupButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>(
@@ -1141,6 +1199,7 @@ export class Menus {
     this.resultsEmptyEl = this.must<HTMLElement>('[data-results="empty"]', this.views.results);
     this.resultsNoteEl = this.must<HTMLElement>('[data-results="note"]', this.views.results);
     this.resultsSummaryEl = this.must<HTMLElement>('[data-results="summary"]', this.views.results);
+    this.resultsKickerEl = this.must<HTMLElement>('[data-results="kicker"]', this.views.results);
     this.resultsRematchBtn = this.must<HTMLButtonElement>(
       '[data-action="mp-rematch"]',
       this.views.results,
@@ -1225,12 +1284,18 @@ export class Menus {
         case 'mp-laps':
           this.chooseMpLaps(button.dataset.laps);
           break;
+        case 'mp-track':
+          this.chooseMpTrack(button.dataset.track);
+          break;
+        case 'mp-distance':
+          this.chooseMpDistance(button.dataset.distance);
+          break;
         case 'mp-ready':
           this.toggleMpReady();
           break;
         case 'mp-start':
           if (this.mpLobbyView && this.isMpHost()) {
-            this.cb.onRaceStart?.(this.mpLaps);
+            this.cb.onRaceStart?.(this.mpEffectiveLaps(), this.mpTrack, this.mpDistanceM);
           }
           break;
         case 'mp-rematch':
@@ -1807,6 +1872,21 @@ export class Menus {
     return this.mpLaps;
   }
 
+  /** Selected room track in the lobby (Horizon Ring / Endless Highway). */
+  getMpTrack(): TrackId {
+    return this.mpTrack;
+  }
+
+  /** Selected Endless Highway sprint distance in metres (3000/5000). */
+  getMpDistance(): number {
+    return this.mpDistanceM;
+  }
+
+  /** Wire lap count: 1 for a sprint, the ring lap choice otherwise. */
+  private mpEffectiveLaps(): number {
+    return this.mpTrack === 'highway' ? 1 : this.mpLaps;
+  }
+
   getPlayerNameInput(): string {
     return sanitizeName(this.mpNameInput.value);
   }
@@ -1869,6 +1949,13 @@ export class Menus {
       name,
       vehicleId: this.mpVehicle,
       paint: this.mpPaint,
+      ...(mode === 'join'
+        ? {}
+        : {
+            laps: this.mpEffectiveLaps(),
+            track: this.mpTrack,
+            distanceM: this.mpDistanceM,
+          }),
     });
   }
 
@@ -1906,7 +1993,14 @@ export class Menus {
   private notifyMpPick(): void {
     const view = this.mpLobbyView;
     if (this.mpConnected && view && view.phase === 'lobby') {
-      this.cb.onRaceReady?.(this.mpLocalReady, this.mpVehicle, this.mpPaint);
+      this.cb.onRaceReady?.(
+        this.mpLocalReady,
+        this.mpVehicle,
+        this.mpPaint,
+        this.mpEffectiveLaps(),
+        this.mpTrack,
+        this.mpDistanceM,
+      );
     }
   }
 
@@ -1915,17 +2009,48 @@ export class Menus {
     if (!this.mpConnected || !view || view.phase !== 'lobby') return;
     this.mpLocalReady = !this.mpLocalReady;
     this.renderMultiplayer();
-    this.cb.onRaceReady?.(this.mpLocalReady, this.mpVehicle, this.mpPaint);
+    this.cb.onRaceReady?.(
+      this.mpLocalReady,
+      this.mpVehicle,
+      this.mpPaint,
+      this.mpEffectiveLaps(),
+      this.mpTrack,
+      this.mpDistanceM,
+    );
   }
 
   private chooseMpLaps(value: string | undefined): void {
     const view = this.mpLobbyView;
     if (!view || view.phase !== 'lobby' || !this.isMpHost()) return;
+    if (this.mpTrack === 'highway') return;
     const n = Number(value);
     if (!Number.isFinite(n)) return;
     const laps = Math.max(2, Math.min(5, Math.round(n)));
     if (laps === this.mpLaps) return;
     this.mpLaps = laps;
+    this.renderMultiplayer();
+    this.notifyMpPick();
+  }
+
+  private chooseMpTrack(value: string | undefined): void {
+    const view = this.mpLobbyView;
+    if (!view || view.phase !== 'lobby' || !this.isMpHost()) return;
+    const track = normalizeTrackId(value);
+    if (track === this.mpTrack) return;
+    this.mpTrack = track;
+    this.renderMultiplayer();
+    this.notifyMpPick();
+  }
+
+  private chooseMpDistance(value: string | undefined): void {
+    const view = this.mpLobbyView;
+    if (!view || view.phase !== 'lobby' || !this.isMpHost()) return;
+    if (this.mpTrack !== 'highway') return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    const distanceM = clampHighwayDistance(n);
+    if (distanceM === this.mpDistanceM) return;
+    this.mpDistanceM = distanceM;
     this.renderMultiplayer();
     this.notifyMpPick();
   }
@@ -2057,8 +2182,12 @@ export class Menus {
       }
     }
     if (foundLocal) this.mpLocalReady = localReady;
-    if (first) this.mpLaps = view.laps;
-    if (!this.isMpHost() && view.laps !== this.mpLaps) this.mpLaps = view.laps;
+    this.mpTrack = normalizeTrackId(view.track);
+    this.mpDistanceM = clampHighwayDistance(
+      view.distanceM > 0 ? view.distanceM : HIGHWAY_DEFAULT_DISTANCE,
+    );
+    if (this.mpTrack === 'ring' && view.laps !== this.mpLaps) this.mpLaps = view.laps;
+    if (first && this.mpTrack === 'ring') this.mpLaps = view.laps;
     if (this.mpErrorText) this.mpErrorText = '';
     this.renderMultiplayer();
   }
@@ -2144,6 +2273,15 @@ export class Menus {
   private renderResults(): void {
     const list = this.resultsListEl;
     list.textContent = '';
+    if (this.resultsKickerEl) {
+      const trackLabel =
+        normalizeTrackId(this.mpLobbyView?.track ?? this.mpTrack) === 'highway'
+          ? 'ENDLESS HIGHWAY \u00b7 MULTIPLAYER SPRINT'
+          : 'HORIZON RING \u00b7 MULTIPLAYER';
+      if (this.resultsKickerEl.textContent !== trackLabel) {
+        this.resultsKickerEl.textContent = trackLabel;
+      }
+    }
     const rows = this.resultsRows;
     const n = rows.length;
     for (let i = 0; i < n; i++) {
@@ -2377,8 +2515,21 @@ export class Menus {
       this.mpRosterEl.appendChild(row);
     }
 
-    // Lap selector: host edits 2..5 while in the lobby.
-    const canPickLaps = host && view.phase === 'lobby';
+    // Room settings: host picks track (ring / highway), laps (2..5) or
+    // sprint distance (3/5 km) while in the lobby.
+    const inLobby = view.phase === 'lobby';
+    const canConfigure = host && inLobby;
+    const track = this.mpTrack;
+    const isHighway = track === 'highway';
+    const km = Math.round(this.mpDistanceM / 100) / 10;
+    const canPickLaps = canConfigure && !isHighway;
+    const canPickDistance = canConfigure && isHighway;
+    for (const button of this.mpTrackButtons) {
+      const active = normalizeTrackId(button.dataset.track) === track;
+      button.classList.toggle('hd-selected', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      button.disabled = !canConfigure;
+    }
     for (const button of this.mpLapButtons) {
       const laps = Number(button.dataset.laps);
       const active = laps === this.mpLaps;
@@ -2386,16 +2537,36 @@ export class Menus {
       button.setAttribute('aria-pressed', active ? 'true' : 'false');
       button.disabled = !canPickLaps;
     }
+    for (const button of this.mpDistanceButtons) {
+      const distanceM = Number(button.dataset.distance);
+      const active = distanceM === this.mpDistanceM;
+      button.classList.toggle('hd-selected', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      button.disabled = !canPickDistance;
+    }
+    if (this.mpLapsRowEl.hidden !== isHighway) this.mpLapsRowEl.hidden = isHighway;
+    if (this.mpDistanceRowEl.hidden !== !isHighway) this.mpDistanceRowEl.hidden = !isHighway;
     const lapsNote = host
-      ? view.phase === 'lobby'
+      ? inLobby
         ? 'YOU CHOOSE 2–5 LAPS'
         : `${view.laps} LAPS THIS RACE`
       : `HOST SETS LAPS · ${view.laps}`;
     if (this.mpLapsNoteEl.textContent !== lapsNote) this.mpLapsNoteEl.textContent = lapsNote;
+    const distanceNote = host
+      ? inLobby
+        ? 'YOU CHOOSE 3 OR 5 KM'
+        : `${km} KM SPRINT THIS RACE`
+      : `HOST SETS DISTANCE · ${km} KM`;
+    if (this.mpDistanceNoteEl.textContent !== distanceNote) {
+      this.mpDistanceNoteEl.textContent = distanceNote;
+    }
+    const readyCount = view.players.filter((p) => p.ready && p.connected).length;
 
     let status = 'WAITING IN LOBBY';
     if (view.phase === 'lobby') {
-      status = host ? 'WAITING FOR DRIVERS · PRESS START' : 'WAITING FOR HOST TO START';
+      status = host
+        ? `WAITING FOR DRIVERS · ${readyCount}/${view.players.length} READY · PRESS START`
+        : 'WAITING FOR HOST TO START';
     } else if (view.phase === 'countdown') {
       status = `GRID LOCKED · STARTING IN ${Math.max(0, Math.ceil(view.countdown ?? 0))}`;
     } else if (view.phase === 'racing') {
@@ -2405,7 +2576,6 @@ export class Menus {
     }
     if (this.mpStatusEl.textContent !== status) this.mpStatusEl.textContent = status;
 
-    const inLobby = view.phase === 'lobby';
     this.mpReadyBtn.hidden = !inLobby;
     this.mpReadyBtn.disabled = !inLobby;
     const readyLabel = this.mpLocalReady ? 'CANCEL READY' : 'READY';
@@ -2419,7 +2589,9 @@ export class Menus {
 
     this.mpStartBtn.hidden = !(host && inLobby);
     this.mpStartBtn.disabled = !(host && inLobby);
-    const startSub = `LAUNCH COUNTDOWN · ${this.mpLaps} LAPS`;
+    const startSub = isHighway
+      ? `LAUNCH COUNTDOWN · ${km} KM SPRINT`
+      : `LAUNCH COUNTDOWN · ${this.mpLaps} LAPS`;
     if (this.mpStartSubEl.textContent !== startSub) this.mpStartSubEl.textContent = startSub;
 
     this.mpRematchBtn.hidden = !(host && view.phase === 'finished');

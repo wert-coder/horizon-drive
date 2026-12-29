@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import type {
   CarControls,
+  Collider,
   LobbyPlayerView,
   LobbyView,
   RaceConnectRequest,
@@ -50,12 +51,17 @@ import {
   type VehicleId,
 } from '../shared/protocol';
 import { RoomClient, type RoomConnectionStatus } from './room-client';
+import { CIRCUIT_SECTOR_COUNT } from '../shared/circuit-path';
+import { colliderPointDistance, segmentColliderDistance } from '../shared/collision';
 import {
-  CIRCUIT_ASPHALT_ELEVATION,
-  CIRCUIT_GRID_SLOTS,
-  CIRCUIT_SECTOR_COUNT,
-  offsetPose,
-} from '../shared/circuit-path';
+  HIGHWAY_DEFAULT_DISTANCE,
+  clampHighwayDistance,
+  normalizeTrackId,
+  trackGridSlot,
+  trackOffsetPose,
+  trackPoseAt,
+  type TrackId,
+} from '../shared/track';
 import {
   RACE_ARBITRATION,
   RACE_RULES,
@@ -264,6 +270,7 @@ export interface RaceLocalSample {
 export interface RaceGridPose {
   slot: number;
   x: number;
+  y: number;
   z: number;
   yaw: number;
   s: number;
@@ -419,6 +426,8 @@ interface RemoteCar {
   invulnerable: boolean;
   disconnected: boolean;
   invulnUntil: number;
+  /** Reusable moving collider exposed to the local car solver. */
+  collider: Collider;
 }
 
 export class RaceClient {
@@ -441,6 +450,10 @@ export class RaceClient {
   private selfVehicle: VehicleId = 'gt';
   private selfPaint = defaultPaintFor('gt');
   private localReady = false;
+  private requestedHostConfig = false;
+  private requestedLaps = DEFAULT_LAPS;
+  private requestedTrack: TrackId = 'ring';
+  private requestedDistanceM = HIGHWAY_DEFAULT_DISTANCE;
   private lastErrorCode: string | null = null;
   private lastErrorText: string | null = null;
 
@@ -608,6 +621,22 @@ export class RaceClient {
     return this.leaving;
   }
 
+  /** Active room track (defaults to Horizon Ring before a room config arrives). */
+  get currentTrack(): TrackId {
+    return normalizeTrackId(this.config?.track);
+  }
+
+  /** Sprint distance in metres for Endless Highway; 0 on the Horizon Ring loop. */
+  get currentDistanceM(): number {
+    return this.currentTrack === 'highway'
+      ? clampHighwayDistance(this.config?.distanceM ?? HIGHWAY_DEFAULT_DISTANCE)
+      : 0;
+  }
+
+  get currentLaps(): number {
+    return this.config?.laps ?? DEFAULT_LAPS;
+  }
+
   setWorldActive(active: boolean): void {
     this.worldActive = active;
     const show = active && this.isWorldPhase();
@@ -646,6 +675,11 @@ export class RaceClient {
     this.selfName = sanitizeName(request.name);
     this.localMaxHp = spec.maxHp;
     this.localHp = spec.maxHp;
+    this.requestedHostConfig = mode !== 'join';
+    this.requestedTrack = normalizeTrackId(request.track);
+    const requestedLaps = Number.isFinite(request.laps) ? Math.round(request.laps as number) : DEFAULT_LAPS;
+    this.requestedLaps = Math.max(2, Math.min(5, requestedLaps));
+    this.requestedDistanceM = clampHighwayDistance(request.distanceM);
 
     this.room = new RoomClient({
       onMessage: (message) => this.handleMessage(message),
@@ -660,19 +694,35 @@ export class RaceClient {
     return true;
   }
 
-  /** Update local lobby identity / ready state (also used for live vehicle swap). */
-  sendLobby(ready: boolean, vehicleId: string, paint: number, laps?: number): boolean {
+  /** Update local lobby identity / ready state (also used for live vehicle swap + host config). */
+  sendLobby(
+    ready: boolean,
+    vehicleId: string,
+    paint: number,
+    laps?: number,
+    track?: TrackId,
+    distanceM?: number,
+  ): boolean {
     const spec = specOf(clampVehicleId(vehicleId, this.selfVehicle));
     this.selfVehicle = spec.id;
     this.selfPaint = spec.paints.includes(paint) ? paint : spec.defaultPaint;
     this.localReady = ready;
     this.localMaxHp = spec.maxHp;
     if (this.phase !== 'racing' && this.phase !== 'finished') this.localHp = spec.maxHp;
-    return this.room?.sendLobby(ready, this.selfVehicle, this.selfPaint, laps) ?? false;
+    return (
+      this.room?.sendLobby(
+        ready,
+        this.selfVehicle,
+        this.selfPaint,
+        laps,
+        track,
+        distanceM,
+      ) ?? false
+    );
   }
 
-  sendStart(laps: number): boolean {
-    return this.room?.sendStart(laps) ?? false;
+  sendStart(laps: number, track?: TrackId, distanceM?: number): boolean {
+    return this.room?.sendStart(laps, track, distanceM) ?? false;
   }
 
   /** Host rematch / abort: only host and in countdown/racing/results (finished). */
@@ -836,12 +886,89 @@ export class RaceClient {
     this.remoteGroup.removeFromParent();
   }
 
+  /**
+   * Moving colliders for live remote cars (interpolated render poses).
+   * Mirrors `ColliderWorld.queryNear`; appends to `out` and is allocation-free.
+   * Excludes wrecked, disconnected, invulnerable and not-yet-posed remotes.
+   */
+  queryNear(x: number, z: number, radius: number, out: Collider[]): Collider[] {
+    if (!this.worldActive || !this.isWorldPhase()) return out;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius)) return out;
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.remoteList.length; i++) {
+      const rc = this.remoteList[i];
+      if (!this.remoteColliderActive(rc)) continue;
+      const c = rc.collider;
+      if (colliderPointDistance(x, z, c) <= reach && !out.includes(c)) out.push(c);
+    }
+    return out;
+  }
+
+  /** Swept broadphase for the local car's continuous solver (allocation-free). */
+  querySwept(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radius: number,
+    out: Collider[],
+  ): Collider[] {
+    if (!this.worldActive || !this.isWorldPhase()) return out;
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(z0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(z1) ||
+      !Number.isFinite(radius)
+    ) {
+      return out;
+    }
+    const reach = radius > 0 ? radius : 0;
+    for (let i = 0; i < this.remoteList.length; i++) {
+      const rc = this.remoteList[i];
+      if (!this.remoteColliderActive(rc)) continue;
+      const c = rc.collider;
+      if (segmentColliderDistance(x0, z0, x1, z1, c) <= reach && !out.includes(c)) {
+        out.push(c);
+      }
+    }
+    return out;
+  }
+
+  private remoteColliderActive(rc: RemoteCar): boolean {
+    if (!rc.hasPose || rc.wrecked || rc.disconnected || rc.invulnerable) return false;
+    if (rc.invulnUntil > this.serverNow()) return false;
+    return Number.isFinite(rc.x) && Number.isFinite(rc.z) && Number.isFinite(rc.yaw);
+  }
+
+  private syncRemoteCollider(rc: RemoteCar): void {
+    const c = rc.collider;
+    c.x = rc.x;
+    c.y = rc.y;
+    c.z = rc.z;
+    c.yaw = rc.yaw;
+    c.vx = rc.vx;
+    c.vz = rc.vz;
+  }
+
+  private configureRemoteCollider(rc: RemoteCar): void {
+    const spec = specOf(rc.vehicle);
+    const c = rc.collider;
+    c.id = `mp-remote-${rc.id}`;
+    c.kind = 'traffic';
+    c.height = 1.5;
+    c.halfLength = spec.bodyOffset + spec.bodyRadius;
+    c.halfWidth = Math.max(0.82, spec.bodyRadius);
+    c.radius = Math.hypot(c.halfLength, c.halfWidth);
+    c.mass = spec.mass;
+  }
+
   /** Local grid pose, indexed by the client's compact grid order. */
   getLocalGridPose(): RaceGridPose {
     let slot = this.playerId !== null ? this.grid.indexOf(this.playerId) : -1;
     if (slot < 0) slot = 0;
-    const g = CIRCUIT_GRID_SLOTS[slot % CIRCUIT_GRID_SLOTS.length];
-    return { slot, x: g.x, z: g.z, yaw: g.yaw, s: g.s };
+    const g = trackGridSlot(this.currentTrack, this.currentDistanceM, slot);
+    return { slot, x: g.x, y: g.y, z: g.z, yaw: g.yaw, s: g.s };
   }
 
   /** Seconds remaining on the start countdown (0 while racing). */
@@ -1234,6 +1361,9 @@ export class RaceClient {
         py = ex.y;
         pz = ex.z;
       }
+      const prevX = rc.x;
+      const prevZ = rc.z;
+      const prevYaw = rc.yaw;
       rc.x = px;
       rc.y = py;
       rc.z = pz;
@@ -1243,6 +1373,11 @@ export class RaceClient {
       rc.steer = psteer;
       rc.flags = pflags;
       rc.hasPose = true;
+      const col = rc.collider;
+      col.prevX = prevX;
+      col.prevZ = prevZ;
+      col.prevYaw = prevYaw;
+      this.syncRemoteCollider(rc);
       this.applyRemoteTransform(rc, step);
     }
   }
@@ -1355,7 +1490,22 @@ export class RaceClient {
           invulnerable: false,
           disconnected: !p.connected,
           invulnUntil: 0,
+          collider: {
+            id: `mp-remote-${p.id}`,
+            x: 0,
+            y: 0,
+            z: 0,
+            radius: 2.2,
+            height: 1.5,
+            kind: 'traffic',
+            halfLength: 2.2,
+            halfWidth: 1,
+            yaw: 0,
+            vx: 0,
+            vz: 0,
+          },
         };
+        this.configureRemoteCollider(rc);
         this.remotes.set(p.id, rc);
         this.remoteList.push(rc);
       } else {
@@ -1372,6 +1522,7 @@ export class RaceClient {
           rc.wrecked = false;
           rc.invulnerable = false;
           rc.invulnUntil = 0;
+          this.configureRemoteCollider(rc);
         }
         if (rc.paint !== p.paint) {
           rc.paint = p.paint;
@@ -1460,8 +1611,14 @@ export class RaceClient {
 
   private localProgressAtGrid(): RacerProgress {
     const pose = this.getLocalGridPose();
-    const laps = this.config?.laps ?? DEFAULT_LAPS;
-    return createRacerProgress(pose.s, laps, String(this.playerId ?? 0), this.localName());
+    return createRacerProgress(
+      pose.s,
+      this.currentLaps,
+      String(this.playerId ?? 0),
+      this.localName(),
+      this.currentTrack,
+      this.currentDistanceM,
+    );
   }
 
   private localName(): string {
@@ -1695,6 +1852,23 @@ export class RaceClient {
         this.ensureLocalProgress();
         this.localProgressNeedsResync = true;
       }
+      // Host creating / quick-matching a room: seed the room with the chosen
+      // track, distance and lap count instead of the server defaults.
+      if (this.requestedHostConfig && this.isLocalHost() && this.phase === 'lobby') {
+        const track = this.requestedTrack;
+        const laps = track === 'highway' ? 1 : this.requestedLaps;
+        const distanceM = track === 'highway' ? this.requestedDistanceM : 0;
+        this.config = { laps, track, distanceM };
+        this.requestedHostConfig = false;
+        void this.room?.sendLobby(
+          false,
+          this.selfVehicle,
+          this.selfPaint,
+          laps,
+          track,
+          track === 'highway' ? distanceM : HIGHWAY_DEFAULT_DISTANCE,
+        );
+      }
       this.callbacks.onPhase?.(this.phase);
     } else {
       // Reconnect inside the room: keep prediction/progress; settle phase.
@@ -1870,6 +2044,10 @@ export class RaceClient {
     this.raceStartedAt = 0;
     this.serverOffsetMs = 0;
     this.localReady = false;
+    this.requestedHostConfig = false;
+    this.requestedLaps = DEFAULT_LAPS;
+    this.requestedTrack = 'ring';
+    this.requestedDistanceM = HIGHWAY_DEFAULT_DISTANCE;
     this.lastErrorCode = null;
     this.lastErrorText = null;
     this.progress = null;
@@ -2198,8 +2376,8 @@ export class RaceClient {
       // A reloaded client reconnecting mid-wreck has no local pose at the
       // wreck site yet; place it from the event's s/lateral for the beat.
       if (this.localProgressNeedsResync) {
-        const pose = offsetPose(ev.s, ev.lateral);
-        this.callbacks.onSnap?.(pose.x, CIRCUIT_ASPHALT_ELEVATION, pose.z, pose.yaw);
+        const pose = trackOffsetPose(this.currentTrack, this.currentDistanceM, ev.s, ev.lateral);
+        this.callbacks.onSnap?.(pose.x, pose.y, pose.z, pose.yaw);
       }
       return;
     }
@@ -2348,8 +2526,14 @@ export class RaceClient {
 
   /** Rebuild local progress from an authoritative respawn/resync arc length. */
   private seedLocalProgress(s: number): void {
-    const laps = this.config?.laps ?? DEFAULT_LAPS;
-    const p = createRacerProgress(s, laps, String(this.playerId ?? 0), this.localName());
+    const p = createRacerProgress(
+      s,
+      this.currentLaps,
+      String(this.playerId ?? 0),
+      this.localName(),
+      this.currentTrack,
+      this.currentDistanceM,
+    );
     // `started` and accumulated distance are filled from the next snapshot
     // (index 13 distance): avoids inventing a lap-1 completion if reconnect
     // happens on the grid before the start line.
@@ -2475,11 +2659,14 @@ export class RaceClient {
         : this.phase === 'countdown'
           ? RACE_COUNTDOWN_MS / 1000
           : undefined;
+    const track = this.currentTrack;
     return {
       roomCode: this.roomCode,
       hostId,
       players,
-      laps: this.config?.laps ?? DEFAULT_LAPS,
+      laps: this.currentLaps,
+      track,
+      distanceM: this.currentDistanceM,
       phase: viewPhase,
       countdown,
       maxPlayers: MAX_PLAYERS,
@@ -2497,6 +2684,9 @@ export class RaceClient {
     h.phase = phase === 'countdown' ? 'countdown' : phase === 'finished' ? 'finished' : 'racing';
     h.lap = p.lap;
     h.totalLaps = p.totalLaps;
+    h.track = normalizeTrackId(p.track);
+    h.distanceM = p.distanceM;
+    h.progressM = p.distance;
     h.position = Math.max(1, this.localPosition);
     h.totalRacers = Math.max(1, this.standingsCount || (this.roster ? this.roster.length : 1));
     h.raceTime = this.raceTime;
@@ -2560,6 +2750,8 @@ export class RaceClient {
     serverOffsetMs: number;
     roomPhase: string;
     laps: number;
+    track: TrackId;
+    distanceM: number;
     localGridSlot: number;
     self: { name: string; vehicle: VehicleId; paint: number; ready: boolean };
     inputSeq: number;
@@ -2578,6 +2770,7 @@ export class RaceClient {
       position: number;
       totalRacers: number;
       distance: number;
+      distanceM: number;
       started: boolean;
       finished: boolean;
       raceTime: number;
@@ -2766,6 +2959,7 @@ export class RaceClient {
             position: Math.max(1, this.localPosition),
             totalRacers: Math.max(1, this.standingsCount),
             distance: +p.distance.toFixed(2),
+            distanceM: p.distanceM,
             started: p.started,
             finished: p.finished,
             raceTime: +this.raceTime.toFixed(3),
@@ -2800,7 +2994,9 @@ export class RaceClient {
       latencyMs: room?.latencyMs ?? 0,
       serverOffsetMs: Math.round(this.serverOffsetMs * 100) / 100,
       roomPhase: this.derivePhase(),
-      laps: this.config?.laps ?? DEFAULT_LAPS,
+      laps: this.currentLaps,
+      track: this.currentTrack,
+      distanceM: this.currentDistanceM,
       localGridSlot: this.getLocalGridPose().slot,
       self: {
         name: this.selfName,

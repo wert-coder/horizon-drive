@@ -45,6 +45,7 @@ import { SprintMode } from './game/sprint';
 import { EndlessDrive, ENDLESS_START_LATERAL } from './game/endless';
 import type { EndlessNpcStageResult } from './game/endless';
 import { CircuitWorld, type CircuitState } from './game/circuit';
+import { normalizeTrackId, trackOffsetPose, type TrackId } from './shared/track';
 import { RaceSession, type RaceState } from './game/race-session';
 import {
   RaceClient,
@@ -237,26 +238,42 @@ function advanceQaMover(dt: number): void {
   if (qaMoverYawRate !== 0) m.yaw = (m.yaw ?? 0) + qaMoverYawRate * dt;
 }
 
+// Declared before the car/collider facade so the Car constructor's initial
+// reset never reads these bindings in their temporal dead zone.
+let mpInWorld = false;
+let mpLeavePrompt = false;
+
 const carColliders: ColliderWorld = {
   queryNear(x, z, radius, out) {
-    if (circuit.active) return circuit.queryNear(x, z, radius, out);
-    if (endless.active) return endless.queryNear(x, z, radius, out);
-    props.queryNear(x, z, radius, out);
-    amalfi.queryNear(x, z, radius, out);
-    if (trafficEnabled) traffic.queryNear(x, z, radius, out);
-    wildlife.queryNear(x, z, radius, out);
+    if (circuit.active) {
+      circuit.queryNear(x, z, radius, out);
+    } else if (endless.active) {
+      endless.queryNear(x, z, radius, out);
+    } else {
+      props.queryNear(x, z, radius, out);
+      amalfi.queryNear(x, z, radius, out);
+      if (trafficEnabled) traffic.queryNear(x, z, radius, out);
+      wildlife.queryNear(x, z, radius, out);
+    }
+    // v0.9: live remote racers are moving colliders (both MP worlds).
+    if (mpInWorld) mp.queryNear(x, z, radius, out);
     if (qaMover && colliderPointDistance(x, z, qaMover) <= radius && !out.includes(qaMover)) {
       out.push(qaMover);
     }
     return out;
   },
   querySwept(x0, z0, x1, z1, radius, out) {
-    if (circuit.active) return circuit.querySwept(x0, z0, x1, z1, radius, out);
-    if (endless.active) return endless.querySwept(x0, z0, x1, z1, radius, out);
-    props.querySwept(x0, z0, x1, z1, radius, out);
-    amalfi.querySwept(x0, z0, x1, z1, radius, out);
-    if (trafficEnabled) traffic.querySwept(x0, z0, x1, z1, radius, out);
-    wildlife.querySwept(x0, z0, x1, z1, radius, out);
+    if (circuit.active) {
+      circuit.querySwept(x0, z0, x1, z1, radius, out);
+    } else if (endless.active) {
+      endless.querySwept(x0, z0, x1, z1, radius, out);
+    } else {
+      props.querySwept(x0, z0, x1, z1, radius, out);
+      amalfi.querySwept(x0, z0, x1, z1, radius, out);
+      if (trafficEnabled) traffic.querySwept(x0, z0, x1, z1, radius, out);
+      wildlife.querySwept(x0, z0, x1, z1, radius, out);
+    }
+    if (mpInWorld) mp.querySwept(x0, z0, x1, z1, radius, out);
     if (
       qaMover &&
       segmentColliderDistance(x0, z0, x1, z1, qaMover) <= radius &&
@@ -370,9 +387,14 @@ car.onImpact = (event) => {
   if (mpInWorld) {
     // W22 multiplayer: authoritative HP/damage arrives as server `damage`
     // events (-> hud.flashMultiplayerDamage), so local impacts only report
-    // wall contacts and keep the physical crash audio/shake.
+    // wall contacts / remote-car contacts and keep physical audio/shake.
     if (event.kind === 'wall') {
       mp.reportWallHit(event.closingSpeed, event.nx, event.nz, event.x, event.z);
+    } else if (event.colliderId && event.colliderId.startsWith('mp-remote-')) {
+      const targetId = Number.parseInt(event.colliderId.slice('mp-remote-'.length), 10);
+      if (Number.isFinite(targetId)) {
+        mp.reportCarHit(targetId, event.closingSpeed, event.nx, event.nz, event.x, event.z);
+      }
     }
     audio.crash(event.intensity, String(event.kind), event.hpLoss);
     return;
@@ -416,8 +438,9 @@ const menus = new Menus(
     onLeaveRace: () => leaveMultiplayer(),
     onRaceLeave: () => leaveMultiplayer(),
     onRaceConnect: (request) => connectMultiplayer(request),
-    onRaceReady: (ready, vehicleId, paint) => onMultiplayerReady(ready, vehicleId, paint),
-    onRaceStart: (laps) => onMultiplayerStart(laps),
+    onRaceReady: (ready, vehicleId, paint, laps, track, distanceM) =>
+      onMultiplayerReady(ready, vehicleId, paint, laps, track, distanceM),
+    onRaceStart: (laps, track, distanceM) => onMultiplayerStart(laps, track, distanceM),
     onRaceRematch: () => {
       mp.sendReturnLobby();
     },
@@ -446,7 +469,7 @@ const mp = new RaceClient(scene, {
       menus.setMultiplayerNotice(message);
     }
   },
-  onSnap: (x, _y, z, yaw) => snapMultiplayerLocal(x, z, yaw),
+  onSnap: (x, y, z, yaw) => snapMultiplayerLocal(x, y, z, yaw),
   onEvent: (ev) => onMultiplayerEvent(ev),
   onRespawn: (info) => {
     if (!info.isLocal) return;
@@ -480,12 +503,14 @@ function onMultiplayerEvent(ev: RaceClientEvent): void {
       }
       break;
     case 'lap':
-      if (isLocal) {
+      // Sprint finish emits a completion split alongside `finish`; only the
+      // lap circuit shows the lap-count toast.
+      if (isLocal && mp.currentTrack !== 'highway') {
         hud.notifyMultiplayerEvent({
           type: 'lap',
           isLocal: true,
           lap: ev.lap,
-          totalLaps: menus.getMpLaps(),
+          totalLaps: mp.currentLaps,
         });
       }
       break;
@@ -529,8 +554,6 @@ const mpSample: RaceLocalSample = {
 };
 /** Mirrors car.ts STATIC_SAG (GRAVITY / 75) for ground-contact elevation. */
 const MP_STATIC_SAG = 9.81 / 75;
-let mpInWorld = false;
-let mpLeavePrompt = false;
 
 type Mode = 'title' | 'playing' | 'paused' | 'gameover';
 let mode: Mode = 'title';
@@ -718,6 +741,7 @@ function enterEndless(
 ): void {
   if (circuit.active) exitCircuit();
   setStaticWorldVisible(false);
+  endless.setTrafficEnabled(trafficEnabled);
   const pose = endless.start(atS, lateral, anchor);
   // Hand the HUD an explicit highway profile (20 m, 3+3 lanes, median
   // barrier) so the endless minimap ribbon matches the driven road.
@@ -734,6 +758,8 @@ function enterEndless(
 function exitEndless(): void {
   if (!endless.active) return;
   endless.stop();
+  // Restore NPC traffic to the persisted/QA toggle (MP highway disables it).
+  endless.setTrafficEnabled(trafficEnabled);
   hud.setEndlessMap(null);
   setStaticWorldVisible(true);
 }
@@ -780,9 +806,23 @@ function connectMultiplayer(request: RaceConnectRequest): void {
   menus.setMultiplayerConnection('connecting');
 }
 
-/** Lobby: ready toggle or live vehicle/paint change. */
-function onMultiplayerReady(ready: boolean, vehicleId: string, paint: number): void {
-  mp.sendLobby(ready, vehicleId, paint, menus.getMpLaps());
+/** Lobby: ready toggle or live vehicle/paint/config change. */
+function onMultiplayerReady(
+  ready: boolean,
+  vehicleId: string,
+  paint: number,
+  laps?: number,
+  track?: TrackId,
+  distanceM?: number,
+): void {
+  mp.sendLobby(
+    ready,
+    vehicleId,
+    paint,
+    laps ?? menus.getMpLaps(),
+    track ?? mp.currentTrack,
+    distanceM ?? mp.currentDistanceM,
+  );
   const id = clampVehicleId(vehicleId, garageVehicle);
   const spec = specOf(id);
   const nextPaint = spec.paints.includes(paint) ? paint : spec.defaultPaint;
@@ -793,9 +833,9 @@ function onMultiplayerReady(ready: boolean, vehicleId: string, paint: number): v
   }
 }
 
-/** Lobby: host presses START RACE with the chosen lap count (2..5). */
-function onMultiplayerStart(laps: number): void {
-  mp.sendStart(laps);
+/** Lobby: host presses START RACE with the chosen track / distance / laps. */
+function onMultiplayerStart(laps: number, track?: TrackId, distanceM?: number): void {
+  mp.sendStart(laps, track ?? mp.currentTrack, distanceM ?? mp.currentDistanceM);
 }
 
 /** Race client connection status -> lobby chip / inline errors. */
@@ -830,30 +870,47 @@ function onMultiplayerPhase(phase: MultiplayerPhase): void {
 /** Enter the Horizon Ring circuit for a multiplayer countdown / race. */
 function enterMultiplayerWorld(): void {
   if (mpInWorld || !mp.isWorldPhase()) return;
+  const track = normalizeTrackId(mp.currentTrack);
+  const pose = mp.getLocalGridPose();
   mpLeavePrompt = false;
   sprint.stop();
-  exitEndless();
-  if (circuit.active) race.stop();
-  else {
+  if (track === 'highway') {
+    // Endless Highway sprint: reuse the streaming highway world with NPC
+    // traffic disabled; the shared MP lobby/countdown/sync/damage pipeline
+    // runs unchanged on top of it.
+    if (circuit.active) exitCircuit();
     setStaticWorldVisible(false);
-    circuit.start(0);
+    endless.setTrafficEnabled(false);
+    // Stream the highway around the highway grid (behind the start line).
+    endless.start(pose.s, ENDLESS_START_LATERAL, null);
+    hud.setEndlessMap({
+      fillMapPolyline: (out, range) => endless.fillMapPolyline(out, range),
+      fillMapTraffic: (out) => endless.fillMapTraffic(out),
+      profile: profileFor('highway', 20),
+    });
+  } else {
+    exitEndless();
+    if (circuit.active) race.stop();
+    else {
+      setStaticWorldVisible(false);
+      circuit.start(0);
+    }
+    hud.setEndlessMap({
+      fillMapPolyline: (out) => circuit.fillMapPolyline(out, 0),
+      fillMapTraffic: (out) => circuit.fillMapTraffic(out),
+      fillMapOutline: (out) => circuit.fillMapOutline(out),
+      fillMapGates: (out) => circuit.fillMapGates(out),
+      closedLoop: true,
+      label: 'HORIZON RING',
+    });
   }
-  hud.setEndlessMap({
-    fillMapPolyline: (out) => circuit.fillMapPolyline(out, 0),
-    fillMapTraffic: (out) => circuit.fillMapTraffic(out),
-    fillMapOutline: (out) => circuit.fillMapOutline(out),
-    fillMapGates: (out) => circuit.fillMapGates(out),
-    closedLoop: true,
-    label: 'HORIZON RING',
-  });
   const vehicleId = clampVehicleId(mp.selfVehicleId, garageVehicle);
   const spec = specOf(vehicleId);
   const paint = spec.paints.includes(mp.selfPaintColor) ? mp.selfPaintColor : spec.defaultPaint;
   car.setVehicle(vehicleId, paint);
   syncVehicleRefs();
   car.setServerDamageAuthority(true);
-  const pose = mp.getLocalGridPose();
-  car.restoreForNewRun(new THREE.Vector3(pose.x, 0, pose.z), pose.yaw);
+  car.restoreForNewRun(new THREE.Vector3(pose.x, pose.y, pose.z), pose.yaw);
   mpInWorld = true;
   mp.setWorldActive(true);
   stats = { distanceKm: 0, topSpeedKph: 0, driftScore: 0 };
@@ -867,7 +924,11 @@ function enterMultiplayerWorld(): void {
     telemetryHud.setVisible(true);
   }
   chase.snap();
-  hud.toast('HORIZON RING \u00b7 MULTIPLAYER');
+  hud.toast(
+    track === 'highway'
+      ? `ENDLESS HIGHWAY \u00b7 ${Math.round(mp.currentDistanceM / 100) / 10} KM SPRINT`
+      : 'HORIZON RING \u00b7 MULTIPLAYER',
+  );
 }
 
 /** Step out of the MP circuit world back to the title backdrop. */
@@ -878,6 +939,7 @@ function exitMultiplayerWorld(): void {
   car.setServerDamageAuthority(false);
   menus.hideMultiplayerResults();
   if (circuit.active) exitCircuit();
+  if (endless.active) exitEndless();
   car.setVehicle(garageVehicle, garagePaint);
   syncVehicleRefs();
   car.restoreForNewRun(spawn.position, spawn.yaw);
@@ -937,8 +999,9 @@ function handleResumeRequest(): void {
 
 /** Reused HUD payload router for the circuit HUD (MP race or solo TT). */
 function currentRaceHud(): RaceHudData | null {
+  if (mpInWorld) return mp.getHudData();
   if (!circuit.active) return null;
-  return mpInWorld ? mp.getHudData() : race.getHudData();
+  return race.getHudData();
 }
 
 /** Feed the race client a fresh local sample and advance prediction/interp. */
@@ -964,8 +1027,8 @@ function updateMultiplayerClient(dt: number, playing: boolean): void {
 }
 
 /** Reconciliation snap: teleport the local car to the authoritative pose. */
-function snapMultiplayerLocal(x: number, z: number, yaw: number): void {
-  car.reset(new THREE.Vector3(x, 0, z), yaw);
+function snapMultiplayerLocal(x: number, y: number, z: number, yaw: number): void {
+  car.reset(new THREE.Vector3(x, y, z), yaw);
   chase.snap();
 }
 
@@ -1435,8 +1498,9 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
   // Multiplayer uses the synchronized start clock instead of RaceSession.
   const locked =
     playing &&
-    circuit.active &&
-    (mpInWorld ? mp.controlsLocked() : race.controlsLocked());
+    (mpInWorld
+      ? (circuit.active || endless.active) && mp.controlsLocked()
+      : circuit.active && race.controlsLocked());
   const applied = locked ? neutralControls : controls;
   if (mpInWorld) {
     // W22: authoritative server HP + respawn invulnerability drive the local
@@ -1687,8 +1751,15 @@ declare global {
       multiplayerHud(): RaceHudData | null;
       multiplayerSnapError(dx: number, dz: number): void;
       multiplayerLeave(): boolean;
-      multiplayerStart(laps: number): boolean;
-      multiplayerSendLobby(ready: boolean, vehicleId: string, paint: number): boolean;
+      multiplayerStart(laps: number, track?: TrackId, distanceM?: number): boolean;
+      multiplayerSendLobby(
+        ready: boolean,
+        vehicleId: string,
+        paint: number,
+        laps?: number,
+        track?: TrackId,
+        distanceM?: number,
+      ): boolean;
       multiplayerRematch(): boolean;
       circuitState(): CircuitState;
       circuitPose(s: number, lateral?: number): { x: number; y: number; z: number; yaw: number; s: number };
@@ -2144,6 +2215,8 @@ window.__HD__ = {
       roomCode: mp.currentRoomCode,
       connected: mp.isConnected,
       inWorld: mpInWorld,
+      track: mp.currentTrack,
+      distanceM: mp.currentDistanceM,
       leavePrompt: mpLeavePrompt,
       playerName: mp.selfDisplayName,
       vehicleId: mp.selfVehicleId,
@@ -2239,7 +2312,10 @@ window.__HD__ = {
   setTrafficEnabled: (enabled) => {
     trafficEnabled = !!enabled;
     traffic.group.visible = trafficEnabled && !endless.active && !circuit.active;
-    endless.setTrafficEnabled(trafficEnabled);
+    // Multiplayer Endless Highway always runs traffic-free.
+    endless.setTrafficEnabled(
+      trafficEnabled && !(mpInWorld && mp.currentTrack === 'highway'),
+    );
     return trafficEnabled;
   },
   endlessRoad: (range = 800) => {
@@ -2296,8 +2372,9 @@ window.__HD__ = {
     leaveMultiplayer();
     return true;
   },
-  multiplayerStart: (laps) => mp.sendStart(laps),
-  multiplayerSendLobby: (ready, vehicleId, paint) => mp.sendLobby(ready, vehicleId, paint),
+  multiplayerStart: (laps, track, distanceM) => mp.sendStart(laps, track, distanceM),
+  multiplayerSendLobby: (ready, vehicleId, paint, laps, track, distanceM) =>
+    mp.sendLobby(ready, vehicleId, paint, laps, track, distanceM),
   multiplayerRematch: () => mp.sendReturnLobby(),
   circuitState: () => circuit.getState(),
   circuitPose: (s, lateral = 0) => {

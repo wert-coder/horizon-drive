@@ -19,13 +19,15 @@ src/
     road-profile.ts     road profiles, lane centres, paint/barrier/bridge specs
     lanes.ts            lane-state machine (LaneState/stepLane), blind-spot clearances, recovery, recycle helpers
     collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
-    circuit-path.ts     Horizon Ring centerline, gates, grid, progress queries
-    race-rules.ts       sector/lap progression, standings, wrong-way, respawn pose; W22 arbitration (pose budget, two-circle car gap, contact/wall damage, upstream respawn selection)
-    protocol.ts         (W20/W21) multiplayer wire types, 14-number snapshot tuples, car flags, countdown/asphalt constants, room code/name/config validation
+    circuit-path.ts     Horizon Ring centerline (v0.9 w1 redesign: 41 control points, 1,369 samples, 2,738.08 m), gates, grid, progress queries
+    endless-path.ts     (v0.9) canonical Endless Highway path: 3 m centreline, lanes, pose/progress queries shared by runtime, Worker and QA
+    track.ts            (v0.9) track catalogue + adapters: ring loop / highway point-to-point sprint, grid slots, distance clamp, pose/progress dispatch
+    race-rules.ts       sector/lap + linear sprint progression, standings, wrong-way, track-aware respawn/corridor; W22 arbitration (pose budget, two-circle car gap, contact/wall damage, upstream respawn selection)
+    protocol.ts         (W20/W21) multiplayer wire types, 14-number snapshot tuples, car flags, countdown/asphalt constants, room code/name/config validation; v0.9 optional track/distanceM + RoomConfig {laps,track,distanceM}
   net/
     protocol.ts         (W20) browser encode/decode helpers + hello builder
     room-client.ts      (W20/W21) WebSocket transport, reconnect token grace, ping/latency, optional raw-byte hook; feature flag ON (W21)
-    race-client.ts      (W21/W22) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data; W22 event ring, wreck hold, respawn dedupe/resync, authoritative HP/flags, results/rematch
+    race-client.ts      (W21/W22) lobby/race state glue: 20 Hz input/state streaming, prediction history + snap reconciliation, snapshot ring interpolation, remote exterior cars, HUD data; W22 event ring, wreck hold, respawn dedupe/resync, authoritative HP/flags, results/rematch; v0.9 track/distance state, local grid pose, remote-car collider queries (queryNear/querySwept) + reportCarHit
   core/
     engine.ts           renderer, camera, composer (bloom + depth-aware speed pass), RAF loop
     input.ts            keyboard + gamepad → CarControls
@@ -57,13 +59,13 @@ src/
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
   index.ts              fetch entry: /ws upgrade (room/quick) -> RaceRoom, /api/health, else ASSETS
-  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, lobby laps, start/countdown/GO, validated input/state + acks, server progress, 30 Hz tick + 20 Hz snapshots; W22 cap/corridor/pose budget, contact-damage arbitration + overlap scan, wreck beat/respawn/resends, finish/results/timeout, returnLobby/rematch
+  race-room.ts          RaceRoom DO: hibernatable WebSockets, join/roster/token grace/host migration, lobby track/laps/distance config (v0.9 host-only coercion), start/countdown/GO, validated input/state + acks, server progress, 30 Hz tick + 20 Hz snapshots; W22 cap/corridor/pose budget, contact-damage arbitration + overlap scan, wreck beat/respawn/resends, finish/results/timeout, returnLobby/rematch; v0.9 per-track grid/corridor/sprint finish
   matchmaker.ts         Matchmaker singleton DO: quick-race open room list/allocation
   types.d.ts            minimal ambient Cloudflare runtime declarations (no workers-types dependency)
   tsconfig.json         strict worker + src/shared typecheck (`npm run check:worker`)
 scripts/qa-race.mjs     W20/W21/W22 raw WebSocket QA + browser-client QA (qa-race-browser.mjs) + raw W22 WS QA (qa-race-w22-raw.mjs)
 scripts/qa-race-browser.mjs W21 Chromium 3–4 client lobby/countdown/sync/HUD/leave flow + mobile layout checks + W22 damage/wreck/respawn flow
-scripts/qa-race-w22-raw.mjs W22 raw WS arbitration, respawn, results, reconnect and rematch checks
+scripts/qa-race-w22-raw.mjs W22 raw WS arbitration, respawn, results, reconnect and rematch checks + v0.9 multi-track config/grid/sprint/rematch checks
 tools/blender/          build_fleet.py + fleet_lib.py + fleet_cars.py + fleet_kit.py + fleet_interior.py: 4-car fleet → public/models/*.glb
                         build_car.py + car_lib.py: legacy v0.5 coupe builder/helpers
 ```
@@ -1058,3 +1060,75 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
 - **Endings**: `SprintMode.isEngaged()` (`running || finished`) keeps pause
   copy, Game Over label and `R`/`T` retry in Sprint context after the finish
   card; `isActive()` still locks fast travel for live timed runs.
+
+## v0.9 multiplayer tracks, car-car collisions & join/lobby UI (feature branch, awaiting approval)
+
+Implemented on `feat/mp-v09-tracks-collisions-ui` (base `d468a75`); not
+released (package 0.8.0, footer `V0.8`, production v0.8.0). Plan
+`docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
+`docs/handoffs/v0.9.0.md`.
+
+- **Track catalogue** (`src/shared/track.ts`): `TrackId = 'ring' |
+  'highway'`, `TRACK_NAMES`, `trackPoseAt`, `trackOffsetPose`,
+  `trackProgressAtInto`, `trackForwardDelta`, `trackGridSlot`,
+  `RING_GRID_SLOTS`/`HIGHWAY_GRID_SLOTS`, `HIGHWAY_DISTANCES`
+  `[3000, 5000]`, `HIGHWAY_DEFAULT_DISTANCE` 3000,
+  `clampHighwayDistance`, `normalizeTrackId`, `isLoopTrack`. Ring grid
+  keeps 8 slots; highway has 16 slots at negative `s`
+  (`s = −8 − row·7.5 − col·2.5`, alternating lanes A/B).
+- **Horizon Ring redesign** (`src/shared/circuit-path.ts`): w1 41-point
+  loop, `CIRCUIT_LENGTH = 2738.0805621712248`, 1,369 samples
+  (~2.0000588 m), min radius 31.36 m, bounds x −400.03..446.42 /
+  z −389.77..361.94. `src/game/circuit.ts` `buildWallColliders` closes the
+  barrier chain by wrapping the last odd sample to sample 0 (1,370
+  colliders, 685/side).
+- **Canonical Endless path** (`src/shared/endless-path.ts`): pure
+  deterministic curvature-integrated centreline at 3 m steps
+  (`ENDLESS_STEP`), `ENDLESS_LANES` (2.0833 / 5.25 / 8.4167 m),
+  `ENDLESS_START_LATERAL` 2.0833, `endlessPoseAtInto`,
+  `endlessRoadPoseAtInto`, `endlessProgressAtInto`. `src/game/endless.ts`
+  imports/aliases these (same runtime exports/behavior);
+  `setTrafficEnabled(enabled)` hides cars + `trafficDisabled` so highway
+  multiplayer runs traffic-free.
+- **Rules** (`src/shared/race-rules.ts`): `RacerProgress` gains `track`,
+  `distanceM`; `createRacerProgress(track, laps, distanceM?, startS?)`,
+  `advanceRacerProgress` dispatches loop vs `advanceSprintProgress`
+  (linear arc length, forward distance, finish at `distance >= distanceM`,
+  single-lap finish times), `applyRacerRespawn` handles sprints,
+  `selectRespawnPose(wreckS, others, track?, distanceM?)` and
+  `withinRaceCorridor(x, z, track?, distanceM?, hintS?)` default to the
+  ring so existing `race-session.ts`/raw QA signatures stay valid.
+- **Protocol + Worker** (`src/shared/protocol.ts`,
+  `worker/race-room.ts`): protocol v1 unchanged; `lobby`/`start` accept
+  optional `track`/`distanceM`; `RoomConfig` always emits `{laps, track,
+  distanceM}` (`distanceM: 0` for ring); parser tolerates older configs.
+  Worker host-owned coercion: highway forces `laps = 1` and snaps distance
+  to 3000/5000; ring clamps laps 2–5 and clears distance; guest config is
+  ignored. Grid seeding uses `trackGridSlot` with `CIRCUIT_ASPHALT_ELEVATION`
+  / shared highway road `y`; progress/corridor/respawn/finish are
+  per-track; `returnLobby` preserves config for rematches.
+- **Client + world** (`src/net/race-client.ts`, `src/main.ts`,
+  `src/net/room-client.ts`): lobby/start send track/distance/laps; RaceClient
+  exposes `currentTrack`/`currentDistanceM`/`currentLaps`,
+  `getLocalGridPose()`, track/distance in state/HUD; remote cars export
+  moving colliders (`kind:'traffic'`, id `mp-remote-<id>`) through
+  allocation-free `queryNear`/`querySwept` (excluding wrecked, disconnected,
+  invulnerable, unposed remotes). `main.ts` appends them to `carColliders`
+  while a multiplayer world is active; `onImpact` routes `mp-remote-*` to
+  `mp.reportCarHit(targetId, closingSpeed, nx, nz, x, z)` (walls keep
+  `reportWallHit`); server damage authority keeps HP server-owned while
+  physical push/momentum remains; `car.reset` samples `world.heightAt`.
+  Highway multiplayer enters endless world with traffic disabled at the
+  local grid arc length, installs the highway minimap profile; leaving
+  restores traffic and title.
+- **UI** (`src/ui/menus.ts`, `src/ui/hud.ts`, `src/ui/ui.css`): setup view
+  steps (`1 YOUR DRIVER`, `2 HOW DO YOU WANT TO RACE?`), primary QUICK
+  RACE, `HAVE A ROOM CODE?` join card, `OR HOST YOUR OWN ROOM` + CREATE
+  ROOM; lobby track selector (`data-action="mp-track"` `data-track`),
+  ring laps row (`data-mp="laps-row"`) or highway distance row
+  (`data-mp="distance-row"`, `data-action="mp-distance"`), host/guest copy
+  and disabled guest controls, results kicker `[data-results="kicker"]`.
+  HUD sprint variant `.hd-race-sprint` (`ENDLESS HIGHWAY`,
+  `MULTIPLAYER SPRINT`, `DISTANCE`/`TIME`/`TO GO`, `x.x/5.0 KM`,
+  `SPRINT COMPLETE · n.n KM`, `SPRINT`/`+N M` standings); ring HUD
+  unchanged. Title footer stays `V0.8 · AMALFI COAST` until release prep.

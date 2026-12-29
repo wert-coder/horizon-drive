@@ -13,6 +13,7 @@ import {
   type RoomConfig,
   type RosterPlayer,
   type ServerMessage,
+  type TrackId,
   type VehicleId,
 } from './protocol';
 import { decodeServerMessage, encodeClientMessage } from './protocol';
@@ -149,16 +150,26 @@ export class RoomClient {
     }
   }
 
-  sendLobby(ready: boolean, vehicle: VehicleId, paint: number, laps?: number): boolean {
-    return this.send(
-      typeof laps === 'number'
-        ? { t: 'lobby', ready, vehicle, paint, laps }
-        : { t: 'lobby', ready, vehicle, paint },
-    );
+  sendLobby(
+    ready: boolean,
+    vehicle: VehicleId,
+    paint: number,
+    laps?: number,
+    track?: TrackId,
+    distanceM?: number,
+  ): boolean {
+    const msg: Extract<ClientMessage, { t: 'lobby' }> = { t: 'lobby', ready, vehicle, paint };
+    if (typeof laps === 'number') msg.laps = laps;
+    if (track !== undefined) msg.track = track;
+    if (typeof distanceM === 'number') msg.distanceM = distanceM;
+    return this.send(msg);
   }
 
-  sendStart(laps: number): boolean {
-    return this.send({ t: 'start', laps });
+  sendStart(laps: number, track?: TrackId, distanceM?: number): boolean {
+    const msg: Extract<ClientMessage, { t: 'start' }> = { t: 'start', laps };
+    if (track !== undefined) msg.track = track;
+    if (typeof distanceM === 'number') msg.distanceM = distanceM;
+    return this.send(msg);
   }
 
   sendReturnLobby(): boolean {

@@ -21,6 +21,14 @@ foundation (4 vehicles + garage, damage 2.0 + Game Over, driver-eye POV,
 Horizon Ring Time Trial, live 3D showroom, endless streaming, Horizon
 Sprint).
 
+**In development (not deployed):** v0.9.0 on
+`feat/mp-v09-tracks-collisions-ui` — redesigned 2,738.08 m Horizon Ring,
+Endless Highway 3 km / 5 km multiplayer sprint on the same lobby/race/
+results flow, physical car-car collisions with server-authoritative
+symmetric damage, redesigned join/lobby UI with track/laps/distance
+controls, and an updated roadmap. Local `qa:race` 119/119. Plan:
+[`docs/plans/v0.9-mp-tracks-collisions-ui.md`](docs/plans/v0.9-mp-tracks-collisions-ui.md).
+
 ![Title screen](docs/screenshots/title.jpg)
 
 | Endless Highway | Horizon Sprint | Town |
@@ -99,16 +107,20 @@ version numbering and the full checklist live in `docs/RELEASES.md`.
   viaducts, piers, lamps and a deterministic resume from any saved point.
 - **Horizon Sprint** — timed run through 10 glowing gates on the highway loop
   with a live timer, next-gate arrow, finish card and persistent best time.
-- **Horizon Ring Time Trial** — standalone closed circuit (2,795.89 m, 14 m
-  asphalt, runoff, solid barrier walls, start/finish + 2 sector gates) with a 4 s countdown,
+- **Horizon Ring Time Trial** — standalone closed circuit (2,738.08 m on
+  the v0.9 redesign; 2,795.89 m in v0.8, 14 m asphalt, runoff, solid barrier
+  walls, start/finish + 2 sector gates) with a 4 s countdown,
   3 timed laps, sector splits, best lap/total records and its own closed-loop
   minimap; `R` restarts with a fresh car.
-- **Multiplayer Race** — live 2–8 player races on the Horizon Ring: quick
-  matchmaking or private 5-character room codes, vehicle/paint sync, host
-  lap selection (2–5), ready/start, 4 s countdown, 20 Hz netcode with
-  prediction/reconciliation/interpolation, server-authoritative progress,
-  contact/wall damage, wreck → upstream respawn with invulnerability, results,
-  rematch and reconnect grace. No pause in multiplayer (`Esc` leave confirm).
+- **Multiplayer Race** — live 2–8 player races on the Horizon Ring (host
+  laps 2–5) or the traffic-free Endless Highway sprint (3 or 5 km, v0.9
+  branch): redesigned setup with primary quick race and a room-code join
+  card, or private 5-character room codes, vehicle/paint sync, host
+  track/lap/distance selection, ready/start, 4 s countdown, 20 Hz netcode
+  with prediction/reconciliation/interpolation, server-authoritative
+  progress, physical car-car collisions + contact/wall damage, wreck →
+  upstream respawn with invulnerability, results, rematch and reconnect
+  grace. No pause in multiplayer (`Esc` leave confirm).
 - **Garage** — choose among four vehicles (`Pulse Hatch`, `Horizon GT`,
   `Ridgeback GT`, `Trailhawk 4x4`), each with its own speed cap, mass, power,
   handling, durability, cockpit eye and paints; selection persists in save v2

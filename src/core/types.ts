@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { TrackId } from '../shared/track';
 
 /** Surface types used for grip, particles and audio. */
 export type SurfaceType = 'asphalt' | 'dirt' | 'grass' | 'sand';
@@ -374,6 +375,10 @@ export interface RaceHudData {
   latencyMs?: number;
   /** Additive v0.8 multiplayer race: 5-char room code for the HUD chip. */
   roomCode?: string;
+  /** Additive v0.9 multiplayer: active track id and distance/progress. */
+  track?: TrackId;
+  distanceM?: number;
+  progressM?: number;
 }
 
 export interface GameSettings {
@@ -424,10 +429,17 @@ export interface MenuCallbacks {
   onCameraModeChange?(mode: CameraMode): void;
   /** Additive v0.7 multiplayer: quick/create/join request from the lobby UI. */
   onRaceConnect?(request: RaceConnectRequest): void;
-  /** Additive v0.7 multiplayer: local ready state / vehicle / paint changed in lobby. */
-  onRaceReady?(ready: boolean, vehicleId: string, paint: number): void;
-  /** Additive v0.7 multiplayer: host starts the race with selected laps. */
-  onRaceStart?(laps: number): void;
+  /** Additive v0.7 multiplayer: local ready state / vehicle / paint (and host room config) changed in lobby. */
+  onRaceReady?(
+    ready: boolean,
+    vehicleId: string,
+    paint: number,
+    laps?: number,
+    track?: TrackId,
+    distanceM?: number,
+  ): void;
+  /** Additive v0.7 multiplayer: host starts the race with selected laps (v0.9 track/distance). */
+  onRaceStart?(laps: number, track?: TrackId, distanceM?: number): void;
   /** Additive v0.7 multiplayer: rematch from results (host). */
   onRaceRematch?(): void;
   /** Additive v0.7 multiplayer: leave room / disconnect from lobby or race. */
@@ -442,6 +454,10 @@ export interface RaceConnectRequest {
   name: string;
   vehicleId: string;
   paint: number;
+  /** Host preferences for create/quick (ignored when joining an existing room). */
+  laps?: number;
+  track?: TrackId;
+  distanceM?: number;
 }
 
 export interface LobbyPlayerView {
@@ -459,6 +475,9 @@ export interface LobbyView {
   hostId: string | null;
   players: readonly LobbyPlayerView[];
   laps: number;
+  /** v0.9 multi-track room config. */
+  track: TrackId;
+  distanceM: number;
   phase: 'lobby' | 'countdown' | 'racing' | 'finished';
   /** Seconds remaining on countdown when phase === 'countdown'. */
   countdown?: number;

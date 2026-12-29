@@ -10,6 +10,7 @@
  */
 
 import {
+  CIRCUIT_ASPHALT_ELEVATION,
   CIRCUIT_CORRIDOR_HALF_WIDTH,
   CIRCUIT_LENGTH,
   CIRCUIT_MAX_GRID,
@@ -27,15 +28,31 @@ import {
 
 import type { CircuitPose, CircuitProgress } from './circuit-path';
 import {
+  highwayLaneCandidates,
+  isLoopTrack,
+  normalizeTrackId,
+  trackForwardDelta,
+  trackLength,
+  trackOffsetPoseInto,
+  trackPoseAtInto,
+  trackProgressAtInto,
+  trackSectorAt,
+  trackWithinCorridor,
+  type TrackId,
+  type TrackPose,
+  type TrackProgress,
+} from './track';
+import {
   computeImpactDamage,
   directionFromLocalContact,
   type ImpactDirection,
 } from './damage-rules';
 
 /* Reusable scratch targets: hot-path progress/heading updates stay allocation-free. */
-const scratchProgress: CircuitProgress = {
+const scratchProgress: TrackProgress = {
   s: 0,
   x: 0,
+  y: 0,
   z: 0,
   yaw: 0,
   tangentX: 0,
@@ -45,9 +62,21 @@ const scratchProgress: CircuitProgress = {
   lateral: 0,
   distance: 0,
 };
-const scratchPose: CircuitPose = {
+const scratchPose: TrackPose = {
   s: 0,
   x: 0,
+  y: 0,
+  z: 0,
+  yaw: 0,
+  tangentX: 0,
+  tangentZ: 1,
+  rightX: 1,
+  rightZ: 0,
+};
+const scratchRespawnPose: TrackPose = {
+  s: 0,
+  x: 0,
+  y: 0,
   z: 0,
   yaw: 0,
   tangentX: 0,
@@ -119,8 +148,12 @@ export const RACE_GATE_S: readonly number[] = [
 export type RaceEventType = 'start' | 'sector' | 'lap' | 'finish' | 'invalid' | 'round';
 
 export interface RacerProgress {
+  /** Track this progress machine runs on (v0.9 multi-track). */
+  track: TrackId;
+  /** Sprint distance in metres for point-to-point tracks (0 on loops). */
+  distanceM: number;
   totalLaps: number;
-  /** Current wrapped arc length (m). */
+  /** Current arc length (m; wrapped for loops, raw for sprints). */
   s: number;
   /** Previous accepted arc length for crossing tests. */
   prevS: number;
@@ -162,15 +195,22 @@ export function createRacerProgress(
   totalLaps: number,
   id = '',
   name = '',
+  track: TrackId = 'ring',
+  distanceM = 0,
 ): RacerProgress {
-  const sWrapped = wrapCircuitS(s);
+  const trackId = normalizeTrackId(track);
+  const loop = isLoopTrack(trackId);
+  const startS = Number.isFinite(s) ? (loop ? wrapCircuitS(s) : s) : 0;
+  const sprintM = loop ? 0 : trackLength(trackId, distanceM);
   return {
-    totalLaps: clampLaps(totalLaps),
-    s: sWrapped,
-    prevS: sWrapped,
+    track: trackId,
+    distanceM: sprintM,
+    totalLaps: loop ? clampLaps(totalLaps) : 1,
+    s: startS,
+    prevS: startS,
     lap: 1,
     nextGate: 0,
-    sector: sectorAt(sWrapped),
+    sector: trackSectorAt(trackId, sprintM, startS),
     distance: 0,
     started: false,
     finished: false,
@@ -213,10 +253,12 @@ export function advanceRacerProgress(
   p.lastEventLapTime = 0;
   if (p.finished) return p;
 
-  const pr = progressAtInto(poseX, poseZ, scratchProgress);
+  const track = normalizeTrackId(p.track);
+  const loop = isLoopTrack(track);
+  const pr = trackProgressAtInto(track, p.distanceM, poseX, poseZ, p.prevS, scratchProgress);
   const sNew = pr.s;
-  p.sector = sectorAt(sNew);
-  const delta = forwardDelta(p.prevS, sNew);
+  p.sector = trackSectorAt(track, p.distanceM, sNew);
+  const delta = trackForwardDelta(track, p.prevS, sNew, p.distanceM);
   const prev = p.prevS;
 
   if (delta > RACE_RULES.maxForwardStepMeters || delta < -RACE_RULES.maxForwardStepMeters) {
@@ -226,6 +268,8 @@ export function advanceRacerProgress(
     // be laundered into a later crossing.
     return p;
   }
+
+  if (!loop) return advanceSprintProgress(p, sNew, delta, now, ev);
 
   p.s = sNew;
   p.prevS = sNew;
@@ -289,10 +333,77 @@ export function advanceRacerProgress(
 }
 
 /**
+ * Point-to-point sprint progress (Endless Highway): linear arc length, start
+ * line at s=0, finish when the covered distance reaches `distanceM`.
+ */
+function advanceSprintProgress(
+  p: RacerProgress,
+  sNew: number,
+  delta: number,
+  now: number,
+  ev: RaceEventType[],
+): RacerProgress {
+  if (!p.started) {
+    // Before the start line the grid sits at negative s; crossing s=0 starts
+    // the clock. A racer already at/after s=0 (e.g. respawned on the line)
+    // starts on their next forward move.
+    const crossedStart = delta > 0 && (p.prevS >= 0 || sNew >= 0);
+    p.s = sNew;
+    p.prevS = sNew;
+    if (crossedStart) {
+      p.started = true;
+      p.lap = 1;
+      p.lapStartTime = now;
+      p.nextGate = 0;
+      p.distance = Math.max(0, sNew);
+      ev.push('start');
+      p.lapTimes.length = 0;
+    }
+    return p;
+  }
+
+  const length = p.distanceM;
+  p.s = sNew;
+  p.prevS = sNew;
+  if (delta > 0) p.distance += delta;
+  else if (delta < 0) p.distance = Math.max(0, p.distance + delta);
+
+  if (p.distance >= length) {
+    p.distance = length;
+    p.sector = 2;
+    const lapTime = Math.max(0, now - p.lapStartTime);
+    p.lastLap = lapTime;
+    p.lastEventLapTime = lapTime;
+    if (p.bestLap === null || lapTime < p.bestLap) p.bestLap = lapTime;
+    p.lapTimes.push(lapTime);
+    p.finished = true;
+    p.finishTime = now;
+    ev.push('lap');
+    ev.push('finish');
+  }
+  return p;
+}
+
+/**
  * Handle a multiplayer upstream respawn: move the racer back without granting
  * lap/sector progress and keep the race clock running.
  */
 export function applyRacerRespawn(p: RacerProgress, newS: number, now: number): void {
+  const track = normalizeTrackId(p.track);
+  if (!isLoopTrack(track)) {
+    const sNext = Math.max(0, newS);
+    const back = Math.max(0, p.s - sNext);
+    p.s = sNext;
+    p.prevS = sNext;
+    p.sector = trackSectorAt(track, p.distanceM, sNext);
+    p.distance = Math.max(0, p.distance - back);
+    p.respawnCount++;
+    p.wrongWay = false;
+    p.wrongWayTimer = 0;
+    p.events.length = 0;
+    void now;
+    return;
+  }
   const sWrapped = wrapCircuitS(newS);
   const back = forwardDelta(sWrapped, p.s);
   p.s = sWrapped;
@@ -313,7 +424,7 @@ export function updateWrongWay(
   forwardZ: number,
   now: number,
 ): boolean {
-  const pose = poseAtInto(p.s, scratchPose);
+  const pose = trackPoseAtInto(normalizeTrackId(p.track), p.distanceM, p.s, scratchPose);
   const len = Math.hypot(forwardX, forwardZ);
   const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
   if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
@@ -333,7 +444,7 @@ export function updateWrongWayDt(
   forwardZ: number,
   dt: number,
 ): boolean {
-  const pose = poseAtInto(p.s, scratchPose);
+  const pose = trackPoseAtInto(normalizeTrackId(p.track), p.distanceM, p.s, scratchPose);
   const len = Math.hypot(forwardX, forwardZ);
   const dot = len > 1e-5 ? (forwardX * pose.tangentX + forwardZ * pose.tangentZ) / len : 1;
   if (p.started && !p.finished && dot < RACE_RULES.wrongWayDot) {
@@ -349,6 +460,8 @@ export interface RespawnPose {
   s: number;
   lateral: number;
   x: number;
+  /** Drive-surface elevation (present for multi-track safety; ring = asphalt lift). */
+  y: number;
   z: number;
   yaw: number;
   sector: number;
@@ -356,14 +469,54 @@ export interface RespawnPose {
 
 /**
  * Multiplayer wreck respawn: ~14 m upstream along the track, clamped so it
- * never lands before the current sector start + margin, heading along the
- * track tangent, in the free lane furthest from nearby racers. Always strictly
- * behind the wreck unless the wreck is exactly on a sector boundary.
+ * never lands before the current sector start + margin (loops) or before the
+ * start line (sprints), heading along the track tangent, in the free lane
+ * furthest from nearby racers. Always strictly behind the wreck unless the
+ * wreck is exactly on a sector boundary / start line.
  */
 export function selectRespawnPose(
   wreckS: number,
   otherRacers: readonly { s: number; lateral: number }[] = [],
+  track: TrackId = 'ring',
+  distanceM = 0,
 ): RespawnPose {
+  const trackId = normalizeTrackId(track);
+  if (!isLoopTrack(trackId)) {
+    const D = trackLength(trackId, distanceM);
+    const clampedWreck = Math.max(0, Math.min(D, Number.isFinite(wreckS) ? wreckS : 0));
+    const minBehind = Math.min(2, clampedWreck * 0.5);
+    const s = Math.max(0, Math.min(clampedWreck - minBehind, clampedWreck - RACE_RULES.respawnBackMeters));
+    const candidates = highwayLaneCandidates();
+    let lateral = candidates[0] ?? 0;
+    let bestClearance = -Infinity;
+    for (let c = 0; c < candidates.length; c++) {
+      const cand = candidates[c];
+      let clearance = Infinity;
+      for (let i = 0; i < otherRacers.length; i++) {
+        const o = otherRacers[i];
+        if (Math.abs(o.s - s) > 9) continue;
+        const gap = Math.abs(cand - o.lateral);
+        if (gap < clearance) clearance = gap;
+      }
+      if (clearance === Infinity) clearance = 6;
+      const score = clearance + (c === 0 ? 0.001 : 0);
+      if (score > bestClearance) {
+        bestClearance = score;
+        lateral = cand;
+      }
+    }
+    const pose = trackOffsetPoseInto(trackId, D, s, lateral, scratchRespawnPose);
+    return {
+      s,
+      lateral,
+      x: pose.x,
+      y: pose.y,
+      z: pose.z,
+      yaw: pose.yaw,
+      sector: trackSectorAt(trackId, D, s),
+    };
+  }
+  void distanceM;
   const L = CIRCUIT_LENGTH;
   const sector = sectorAt(wreckS);
   const start = sectorStartS(sector);
@@ -406,6 +559,7 @@ export function selectRespawnPose(
     s,
     lateral,
     x: pose.x,
+    y: CIRCUIT_ASPHALT_ELEVATION,
     z: pose.z,
     yaw: pose.yaw,
     sector,
@@ -416,6 +570,18 @@ export function selectRespawnPose(
 export function withinRaceCorridor(x: number, z: number, padding = RACE_RULES.corridorPadding): boolean {
   const pr = progressAtInto(x, z, scratchProgress);
   return pr.distance <= CIRCUIT_CORRIDOR_HALF_WIDTH + CIRCUIT_RUNOFF_WIDTH + padding;
+}
+
+/** Track-aware corridor check (ring loop or highway sprint; hint bounds the endless scan). */
+export function withinTrackCorridor(
+  track: TrackId,
+  distanceM: number,
+  x: number,
+  z: number,
+  hintS = 0,
+  padding = RACE_RULES.corridorPadding,
+): boolean {
+  return trackWithinCorridor(track, distanceM, x, z, hintS, padding);
 }
 
 export interface RacerStanding {

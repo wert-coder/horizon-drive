@@ -39,6 +39,8 @@ export async function runBrowserQa({ baseUrl, check, fmt, sleep }) {
   try {
     await runDesktop(browser, { baseUrl, check, fmt, sleep });
     await runW22Browser(browser, { baseUrl, check, fmt, sleep });
+    await runHighwayBrowser(browser, { baseUrl, check, fmt, sleep });
+    await runCarCarBrowser(browser, { baseUrl, check, fmt, sleep });
     await runMobile(browser, { baseUrl, check, fmt, sleep });
   } finally {
     await browser.close().catch(() => {});
@@ -997,6 +999,516 @@ async function runDesktop(browser, { baseUrl, check, fmt, sleep }) {
   }
 }
 
+function mpConfigDom(c) {
+  return c.page.evaluate(() => {
+    const view = document.querySelector('[data-view="multiplayer"]');
+    const q = (sel) => view.querySelector(sel);
+    const shown = (el) => !!el && !el.hidden && el.offsetParent !== null;
+    const trackBtn = q('[data-action="mp-track"]');
+    const distanceBtn = q('[data-action="mp-distance"]');
+    return {
+      track: q('[data-action="mp-track"].hd-selected')?.dataset.track ?? '',
+      distance: q('[data-action="mp-distance"].hd-selected')?.dataset.distance ?? '',
+      lapsRowShown: shown(q('[data-mp="laps-row"]')),
+      distanceRowShown: shown(q('[data-mp="distance-row"]')),
+      lapsNote: (q('[data-mp="laps-note"]')?.textContent ?? '').trim(),
+      distanceNote: (q('[data-mp="distance-note"]')?.textContent ?? '').trim(),
+      startSub: (q('[data-mp="start-sub"]')?.textContent ?? '').trim(),
+      trackDisabled: trackBtn ? trackBtn.disabled : null,
+      distanceDisabled: distanceBtn ? distanceBtn.disabled : null,
+    };
+  });
+}
+
+/**
+ * v0.9 browser checks: Endless Highway multiplayer sprint. Two real browser
+ * clients sync the host's track + distance choice, launch a 5 km sprint on
+ * the canonical endless highway (negative-s grid, traffic disabled, sprint
+ * HUD) and leave back to a clean title.
+ */
+async function runHighwayBrowser(browser, { baseUrl, check, fmt, sleep }) {
+  const A = await openBrowser(browser, baseUrl, 'HWA');
+  const B = await openBrowser(browser, baseUrl, 'HWB');
+  try {
+    await openMpView(A, 'ApexSprint', 'muscle', 1);
+    await openMpView(B, 'BoltSprint', 'hatch', 0);
+    await A.page.locator('[data-action="mp-create"]:visible').click();
+    await waitLobby(A, 1);
+    const roomCode = (await mpState(A)).roomCode;
+    await B.page.locator('[data-mp="code"]').fill(roomCode);
+    await B.page.locator('[data-action="mp-join"]:visible').click();
+    await waitLobby(B, 2);
+    await waitLobby(A, 2);
+
+    // Host picks Endless Highway and the 5 km sprint distance.
+    await A.page.locator('[data-action="mp-track"][data-track="highway"]').click();
+    await A.page.waitForFunction(
+      () => window.__HD__?.multiplayer().track === 'highway',
+      null,
+      { timeout: 5000 },
+    );
+    await A.page.locator('[data-action="mp-distance"][data-distance="5000"]').click();
+    await A.page.waitForFunction(
+      () => window.__HD__?.multiplayer().distanceM === 5000,
+      null,
+      { timeout: 5000 },
+    );
+    await B.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return !!s && s.track === 'highway' && s.distanceM === 5000 && s.laps === 1;
+      },
+      null,
+      { timeout: 5000 },
+    );
+    await sleep(120);
+    const aCfg = await mpConfigDom(A);
+    const bCfg = await mpConfigDom(B);
+    const aState = await mpState(A);
+    const bState = await mpState(B);
+    check(
+      'highway browser: host track + distance selector syncs a 5 km sprint lobby to both clients',
+      aState.track === 'highway' &&
+        aState.distanceM === 5000 &&
+        aState.laps === 1 &&
+        bState.track === 'highway' &&
+        bState.distanceM === 5000 &&
+        bState.laps === 1 &&
+        aCfg.track === 'highway' &&
+        aCfg.distance === '5000' &&
+        aCfg.lapsRowShown === false &&
+        aCfg.distanceRowShown === true &&
+        aCfg.distanceNote === 'YOU CHOOSE 3 OR 5 KM' &&
+        aCfg.startSub === 'LAUNCH COUNTDOWN · 5 KM SPRINT' &&
+        aCfg.trackDisabled === false &&
+        aCfg.distanceDisabled === false &&
+        bCfg.track === 'highway' &&
+        bCfg.distance === '5000' &&
+        bCfg.lapsRowShown === false &&
+        bCfg.distanceRowShown === true &&
+        bCfg.lapsNote === 'HOST SETS LAPS · 1' &&
+        bCfg.distanceNote === 'HOST SETS DISTANCE · 5 KM' &&
+        bCfg.startSub === 'LAUNCH COUNTDOWN · 5 KM SPRINT' &&
+        bCfg.trackDisabled === true &&
+        bCfg.distanceDisabled === true,
+      fmt({ a: aCfg, b: bCfg, aMp: `${aState.track}/${aState.distanceM}/${aState.laps}`, bMp: `${bState.track}/${bState.distanceM}/${bState.laps}` }),
+    );
+
+    await A.page.locator('[data-action="mp-start"]:visible').click();
+    const racingReady = () => {
+      const s = window.__HD__?.multiplayer();
+      const hud = window.__HD__?.multiplayerHud();
+      const snap = window.__HD__.snapshot();
+      return (
+        !!s &&
+        s.phase === 'racing' &&
+        s.track === 'highway' &&
+        s.local !== null &&
+        s.local.wrecked === false &&
+        s.remotes.length === 1 &&
+        hud?.track === 'highway' &&
+        hud?.distanceM === 5000 &&
+        hud?.progressM === 0 &&
+        snap.controlsLocked === false &&
+        snap.world === 'endless' &&
+        snap.endless?.active === true &&
+        snap.endless?.visibleCars === 0 &&
+        document.querySelector('.hd-race-track')?.textContent === 'ENDLESS HIGHWAY' &&
+        document.querySelector('.hd-race-mode')?.textContent === 'MULTIPLAYER SPRINT' &&
+        document.querySelector('[data-race="lap"]')?.textContent === '0.0/5.0 KM'
+      );
+    };
+    await Promise.all([
+      A.page.waitForFunction(racingReady, null, { timeout: 15000 }),
+      B.page.waitForFunction(racingReady, null, { timeout: 15000 }),
+    ]);
+    const raceInfo = async (c) =>
+      c.page.evaluate(() => {
+        const st = window.__HD__.multiplayer();
+        const snap = window.__HD__.snapshot();
+        const hud = window.__HD__.multiplayerHud();
+        const label = (k) => document.querySelector(`[data-race-label="${k}"]`)?.textContent ?? '';
+        return {
+          track: st.track,
+          distanceM: st.distanceM,
+          laps: st.laps,
+          gridSlot: st.localGridSlot,
+          s: +st.local.s.toFixed(2),
+          hp: st.local.hp,
+          world: snap.world,
+          endlessActive: snap.endless?.active === true,
+          visibleCars: snap.endless?.visibleCars ?? null,
+          traffic: window.__HD__.trafficCars(true).filter((t) => t.visible).length,
+          raceActive: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+          sprintClass: document.querySelector('.hd-race')?.classList.contains('hd-race-sprint') ?? false,
+          subHidden: document.querySelector('[data-race="sub"]')?.hidden ?? false,
+          hudTrack: document.querySelector('.hd-race-track')?.textContent ?? '',
+          mode: document.querySelector('.hd-race-mode')?.textContent ?? '',
+          labels: [label('lap'), label('laptime'), label('total')],
+          lapText: document.querySelector('[data-race="lap"]')?.textContent ?? '',
+          totalText: document.querySelector('[data-race="total"]')?.textContent ?? '',
+          hud: hud ? { track: hud.track, distanceM: hud.distanceM, progressM: hud.progressM, lap: hud.lap, totalLaps: hud.totalLaps } : null,
+          roster: st.standings.map((p) => `${p.name}:${p.position}`),
+        };
+      });
+    const aRace = await raceInfo(A);
+    const bRace = await raceInfo(B);
+    const gridOk = (r, slot, s) =>
+      r.track === 'highway' &&
+      r.distanceM === 5000 &&
+      r.laps === 1 &&
+      r.gridSlot === slot &&
+      Math.abs(r.s - s) <= 0.2 &&
+      r.world === 'endless' &&
+      r.endlessActive === true &&
+      r.visibleCars === 0 &&
+      r.traffic === 0 &&
+      r.raceActive === true &&
+      r.sprintClass === true &&
+      r.subHidden === true &&
+      r.hudTrack === 'ENDLESS HIGHWAY' &&
+      r.mode === 'MULTIPLAYER SPRINT' &&
+      r.labels.join('|') === 'DISTANCE|TIME|TO GO' &&
+      r.lapText === '0.0/5.0 KM' &&
+      r.totalText === '5.0 KM' &&
+      r.hud?.track === 'highway' &&
+      r.hud?.distanceM === 5000 &&
+      r.hud?.progressM === 0 &&
+      r.hud?.lap === 1 &&
+      r.roster.length === 2;
+    check(
+      'highway browser: both clients start a traffic-free 5 km sprint on the negative-s highway grid with sprint HUD',
+      gridOk(aRace, 0, -8) && gridOk(bRace, 1, -10.5),
+      fmt({ a: aRace, b: bRace }),
+    );
+
+    // Host accelerates with real keyboard input; progress + standings sync.
+    await A.page.keyboard.down('KeyW');
+    await A.page.waitForFunction(
+      () => {
+        const hud = window.__HD__?.multiplayerHud();
+        const snap = window.__HD__?.snapshot();
+        return !!hud && hud.progressM > 3 && snap.speedKph > 12;
+      },
+      null,
+      { timeout: 6000 },
+    );
+    await A.page.keyboard.up('KeyW');
+    await B.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        const local = s?.standings.find((p) => p.isLocal);
+        const leader = s?.standings.find((p) => p.position === 1);
+        return !!s && !!local && !!leader && local.position === 2 && local.gap > 0.5 && leader.name === 'ApexSprint';
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const aDrive = await A.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const hud = window.__HD__.multiplayerHud();
+      const snap = window.__HD__.snapshot();
+      return {
+        s: +st.local.s.toFixed(2),
+        progressM: +(hud?.progressM ?? 0).toFixed(1),
+        lapText: document.querySelector('[data-race="lap"]')?.textContent ?? '',
+        toGoText: document.querySelector('[data-race="total"]')?.textContent ?? '',
+        speed: snap.speedKph,
+        timeText: document.querySelector('[data-race="laptime"]')?.textContent ?? '',
+      };
+    });
+    const bDrive = await B.page.evaluate(() => {
+      const s = window.__HD__.multiplayer();
+      return {
+        standings: s.standings.map((p) => `${p.name}:P${p.position}:${p.gap}`),
+        localPos: s.local.position,
+        remoteX: +s.remotes[0].x.toFixed(2),
+        remoteZ: +s.remotes[0].z.toFixed(2),
+      };
+    });
+    check(
+      'highway browser: host drive advances sprint progress and HUD while the peer sees the standings gap',
+      aDrive.s > -4.5 &&
+        aDrive.progressM > 3 &&
+        aDrive.lapText === `${(aDrive.progressM / 1000).toFixed(1)}/5.0 KM` &&
+        aDrive.toGoText === `${((5000 - aDrive.progressM) / 1000).toFixed(1)} KM` &&
+        aDrive.speed > 12 &&
+        /^\d+:\d{2}\.\d{3}$/.test(aDrive.timeText) &&
+        bDrive.localPos === 2 &&
+        bDrive.standings.length === 2,
+      fmt({ a: aDrive, b: bDrive }),
+    );
+
+    // Leave both clients: clean title + endless world torn down.
+    await A.page.evaluate(() => window.__HD__.multiplayerLeave());
+    await B.page.evaluate(() => window.__HD__.multiplayerLeave());
+    await Promise.all([
+      A.page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title' && window.__HD__.snapshot().world === 'static', null, { timeout: 8000 }),
+      B.page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title' && window.__HD__.snapshot().world === 'static', null, { timeout: 8000 }),
+    ]);
+    const left = await A.page.evaluate(() => {
+      const snap = window.__HD__.snapshot();
+      return {
+        mode: snap.mode,
+        world: snap.world,
+        endless: snap.endless?.active === true,
+        phase: snap.multiplayer.phase,
+        inWorld: snap.multiplayer.inWorld,
+        raceHud: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
+      };
+    });
+    check(
+      'highway browser: leaving the sprint tears down the endless world and restores the title',
+      left.mode === 'title' &&
+        left.world === 'static' &&
+        left.endless === false &&
+        left.phase === 'idle' &&
+        left.inWorld === false &&
+        left.raceHud === false,
+      fmt(left),
+    );
+    const issues = [...A.issues.map((i) => `A: ${i}`), ...B.issues.map((i) => `B: ${i}`)];
+    check(
+      'highway browser: no console errors or page errors during the sprint',
+      issues.length === 0,
+      issues.length === 0 ? 'clean' : issues.slice(0, 5).join(' | '),
+    );
+  } finally {
+    await A.context.close().catch(() => {});
+    await B.context.close().catch(() => {});
+  }
+}
+
+/**
+ * v0.9 browser checks: car-car collision. A real browser host drives into a
+ * raw rival parked directly ahead on the grid straight; the remote car must
+ * block the local car physically (no phasing through) and the contact must
+ * reach the server as a car hit that damages both cars.
+ */
+async function runCarCarBrowser(browser, { baseUrl, check, fmt, sleep }) {
+  const wsBase = baseUrl.replace(/^http/, 'ws');
+  const H = await openBrowser(browser, baseUrl, 'CC');
+  let R = null;
+  let streamer = null;
+  try {
+    await openMpView(H, 'Bumper', 'muscle', 1);
+    await H.page.locator('[data-action="mp-create"]:visible').click();
+    await waitLobby(H, 1);
+    const roomCode = (await mpState(H)).roomCode;
+
+    R = await new RawSocket('CC-Rex').connect(`${wsBase}ws?room=${roomCode}`);
+    R.send({ t: 'hello', v: 1, name: 'Rex', vehicle: 'muscle', paint: 0xd9dde2 });
+    const welcome = await R.waitFor((m) => m.t === 'welcome', 'Rex welcome');
+    const rId = welcome.playerId;
+    R.send({ t: 'lobby', ready: true, vehicle: 'muscle', paint: 0xd9dde2 });
+    await H.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return !!s && s.roster.length === 2 && s.roster.some((p) => p.name === 'Rex' && p.ready === true);
+      },
+      null,
+      { timeout: 8000 },
+    );
+
+    await H.page.locator('[data-action="mp-start"]:visible').click();
+    await R.waitFor((m) => m.t === 'go', 'Rex go', 10000);
+    await H.page.waitForFunction(
+      () => {
+        const s = window.__HD__?.multiplayer();
+        return (
+          !!s &&
+          s.phase === 'racing' &&
+          s.local !== null &&
+          s.local.wrecked === false &&
+          window.__HD__.snapshot().controlsLocked === false
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await sleep(450);
+
+    const pre = await H.page.evaluate(() => {
+      const st = window.__HD__.multiplayer();
+      const phys = window.__HD__.physics();
+      return {
+        wId: st.playerId,
+        hp: st.local.hp,
+        x: phys.x,
+        z: phys.z,
+        yaw: phys.yaw,
+        s: st.local.s,
+        remotes: st.remotes.length,
+        track: st.track,
+      };
+    });
+    // Park the rival 7.5 m directly ahead of the browser car along its yaw.
+    const fx = Math.sin(pre.yaw);
+    const fz = Math.cos(pre.yaw);
+    const rx = +(pre.x + fx * 7.5).toFixed(3);
+    const rz = +(pre.z + fz * 7.5).toFixed(3);
+    let rexSeq = 0;
+    const sendRexPose = () => {
+      const seq = ++rexSeq;
+      R.send({
+        t: 'state',
+        seq,
+        x: rx,
+        y: 0.06,
+        z: rz,
+        yaw: pre.yaw,
+        vx: 0,
+        vz: 0,
+        steer: 0,
+        flags: 0,
+      });
+      return seq;
+    };
+    const firstSeq = sendRexPose();
+    await R.waitFor(
+      (m) => m.t === 'snapshot' && m.ackSeq >= firstSeq && m.cars?.some((c) => c[0] === rId && c[1] === firstSeq),
+      'Rex parked pose ack',
+      6000,
+    );
+    await H.page.waitForFunction(
+      ([id, x, z]) => {
+        const r = window.__HD__?.multiplayer().remotes.find((q) => q.id === id);
+        return !!r && Math.hypot(r.x - x, r.z - z) < 0.6;
+      },
+      [rId, rx, rz],
+      { timeout: 6000 },
+    );
+    streamer = setInterval(() => {
+      try {
+        sendRexPose();
+      } catch {
+        /* socket closed */
+      }
+    }, 80);
+    await H.page.evaluate(() => window.__HD__.clearImpactLog());
+
+    // Hold throttle and watch the car run into the parked rival.
+    await H.page.keyboard.down('KeyW');
+    await H.page.waitForFunction(
+      () => window.__HD__.impactLog().some((e) => String(e.colliderId ?? '').startsWith('mp-remote-')),
+      null,
+      { timeout: 8000 },
+    );
+    await H.page.waitForFunction(
+      (id) => {
+        const st = window.__HD__?.multiplayer();
+        return !!st && st.local.hp < 119 && st.remotes.some((r) => r.id === id && r.hp < 119);
+      },
+      rId,
+      { timeout: 6000 },
+    );
+    await sleep(700);
+    const mid = await H.page.evaluate((id) => {
+      const p = window.__HD__.physics();
+      const st = window.__HD__.multiplayer();
+      const snap = window.__HD__.snapshot();
+      return {
+        x: p.x,
+        z: p.z,
+        speedKph: snap.speedKph,
+        hp: st.local.hp,
+        remoteHp: st.remotes.find((r) => r.id === id)?.hp ?? null,
+        remoteWrecked: st.remotes.find((r) => r.id === id)?.wrecked ?? null,
+      };
+    }, rId);
+    await H.page.keyboard.up('KeyW');
+    clearInterval(streamer);
+    streamer = null;
+
+    const impacts = await H.page.evaluate(() => {
+      const log = window.__HD__.impactLog();
+      const remote = log.filter((e) => String(e.colliderId ?? '').startsWith('mp-remote-'));
+      return {
+        total: log.length,
+        remoteCount: remote.length,
+        ids: [...new Set(remote.map((e) => e.colliderId))],
+        maxClosing: remote.reduce((m, e) => Math.max(m, e.closingSpeed), 0),
+        kinds: [...new Set(remote.map((e) => e.kind))],
+      };
+    });
+    const srvHit = await R.waitFor(
+      (m) =>
+        m.t === 'event' &&
+        m.type === 'hit' &&
+        m.kind === 'car' &&
+        m.attacker === pre.wId &&
+        m.target === rId,
+      'server car hit event',
+      4000,
+    );
+    const srvDamage = R.messages.filter(
+      (m) => m.t === 'event' && m.type === 'damage' && (m.id === pre.wId || m.id === rId),
+    );
+    const gapStart = Math.hypot(pre.x - rx, pre.z - rz);
+    const movedForward = Math.hypot(mid.x - pre.x, mid.z - pre.z);
+    const gapEnd = Math.hypot(rx - mid.x, rz - mid.z);
+    check(
+      'car-car collision: driving into a remote car is physically blocked instead of phasing through',
+      pre.remotes === 1 &&
+        movedForward > 1.5 &&
+        gapEnd >= 3.7 &&
+        mid.speedKph < 2.5 &&
+        impacts.remoteCount > 0 &&
+        impacts.ids.includes(`mp-remote-${rId}`) &&
+        impacts.kinds.join(',') === 'traffic' &&
+        impacts.maxClosing > 1,
+      fmt({
+        startGap: +gapStart.toFixed(2),
+        movedForward: +movedForward.toFixed(2),
+        endGap: +gapEnd.toFixed(2),
+        endSpeed: +mid.speedKph.toFixed(1),
+        impacts,
+      }),
+    );
+    check(
+      'car-car collision: contact report reaches the server as a car hit and damages both cars',
+      srvHit.attacker === pre.wId &&
+        srvHit.target === rId &&
+        srvHit.closingSpeed > 1 &&
+        srvDamage.some((m) => m.id === pre.wId && m.by === rId && m.kind === 'car') &&
+        srvDamage.some((m) => m.id === rId && m.by === pre.wId && m.kind === 'car') &&
+        mid.hp < pre.hp &&
+        mid.remoteHp !== null &&
+        mid.remoteHp < 119 &&
+        mid.remoteWrecked === false,
+      fmt({
+        hp: `${pre.hp}->${+mid.hp.toFixed(2)}`,
+        remoteHp: mid.remoteHp,
+        serverHit: { attacker: srvHit.attacker, target: srvHit.target, closing: srvHit.closingSpeed },
+        damage: srvDamage.map((m) => `${m.id}<-${m.by}:${+m.amount.toFixed(2)}`),
+      }),
+    );
+
+    await H.page.evaluate(() => window.__HD__.multiplayerLeave());
+    await H.page.waitForFunction(
+      () => window.__HD__?.snapshot().mode === 'title' && window.__HD__.snapshot().world === 'static',
+      null,
+      { timeout: 8000 },
+    );
+    check(
+      'car-car collision: no console errors or page errors during contact flow',
+      H.issues.length === 0,
+      H.issues.length === 0 ? 'clean' : H.issues.slice(0, 5).join(' | '),
+    );
+  } finally {
+    if (streamer) clearInterval(streamer);
+    if (R) {
+      try {
+        R.send({ t: 'leave' });
+      } catch {
+        /* already closed */
+      }
+      R.close();
+    }
+    await H.context.close().catch(() => {});
+  }
+}
+
 async function settle(page) {
   await page
     .waitForFunction(
@@ -1078,6 +1590,37 @@ async function runMobile(browser, { baseUrl, check, fmt, sleep }) {
           off: lobby.off,
           overlaps: lobby.overlaps,
           docW: lobby.docW,
+        }),
+      );
+
+      await m.page.locator('[data-action="mp-track"][data-track="highway"]:visible').tap();
+      await m.page.waitForFunction(
+        () => window.__HD__?.multiplayer().track === 'highway',
+        null,
+        { timeout: 5000 },
+      );
+      await sleep(120);
+      await settle(m.page);
+      const lobbyHw = await measureLayout(m.page, '[data-view="multiplayer"]');
+      const hwCfg = await mpConfigDom(m);
+      check(
+        'mobile landscape: highway sprint lobby fits with >=38px touch targets and no overlap',
+        lobbyHw.count >= 8 &&
+          lobbyHw.small.length === 0 &&
+          lobbyHw.off.length === 0 &&
+          lobbyHw.overlaps.length === 0 &&
+          lobbyHw.docW <= lobbyHw.vw &&
+          hwCfg.track === 'highway' &&
+          hwCfg.lapsRowShown === false &&
+          hwCfg.distanceRowShown === true &&
+          hwCfg.startSub === 'LAUNCH COUNTDOWN · 3 KM SPRINT',
+        fmt({
+          count: lobbyHw.count,
+          small: lobbyHw.small,
+          off: lobbyHw.off,
+          overlaps: lobbyHw.overlaps,
+          docW: lobbyHw.docW,
+          cfg: { track: hwCfg.track, startSub: hwCfg.startSub },
         }),
       );
 
@@ -1169,7 +1712,7 @@ async function runMobile(browser, { baseUrl, check, fmt, sleep }) {
   }
 }
 
-const CIRCUIT_LENGTH_M = 2795.891116675792;
+const CIRCUIT_LENGTH_M = 2738.0805621712248;
 const CAR_FLAG_WRECKED = 16;
 const CAR_FLAG_INVULN = 32;
 

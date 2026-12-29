@@ -644,10 +644,70 @@ at `e81652c`, merged to `main`; not deployed — production stays v0.7.0.
 - [ ] FR-07 Deploy fleet realism + live QA (part of the v0.8.0 release;
       production stays v0.7.0)
 
+## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (implemented; awaiting approval)
+
+Plan: `docs/plans/v0.9-mp-tracks-collisions-ui.md`; handoff:
+`docs/handoffs/v0.9.0.md`. Branch `feat/mp-v09-tracks-collisions-ui` from
+`main` at `d468a75` (post-v0.8.0 docs). Not released: `package.json` stays
+0.8.0, title footer stays `V0.8`, production stays v0.8.0 until approval.
+
+- [x] V09-01 Shared track catalogue + track rules (`src/shared/track.ts`,
+      `src/shared/race-rules.ts`, `src/shared/protocol.ts`): `ring` loop
+      and `highway` point-to-point sprint, 3/5 km distance options, 16
+      negative-`s` grid slots, 20 m corridor, track-aware progress /
+      respawn / corridor with ring-default signatures preserved
+- [x] V09-02 Horizon Ring redesign (`src/shared/circuit-path.ts`,
+      `src/game/circuit.ts`, `scripts/qa-circuit.mjs`): 41-point w1 loop,
+      2,738.0805621712248 m, 1,369 samples, min radius 31.36 m, bounds
+      x −400.03..446.42 / z −389.77..361.94, continuous 1,370-capsule
+      barrier chain (685/side)
+- [x] V09-03 Canonical Endless path (`src/shared/endless-path.ts`,
+      `src/game/endless.ts`): pure shared centreline / lanes / poses /
+      progress; runtime aliases shared module with identical behavior;
+      `setTrafficEnabled(false)` hides traffic for MP sprint;
+      `qa:endless` 19/19, `qa:lanes` 27/27
+- [x] V09-04 Worker + client multi-track multiplayer
+      (`worker/race-room.ts`, `src/net/room-client.ts`,
+      `src/net/race-client.ts`): protocol v1 optional `track`/`distanceM`;
+      host-only coercion (ring laps 2–5 / distance clear; highway laps 1 /
+      distance snap 3/5 km); guest lobby config ignored; per-track grid,
+      progress, finish, respawn, results, `returnLobby` keeps config
+- [x] V09-05 Car-car collision (`src/net/race-client.ts`,
+      `src/main.ts`): remote cars as moving `mp-remote-<id>` colliders via
+      `queryNear`/`querySwept`, `onImpact` → `reportCarHit`, ground-height
+      `car.reset`, server hit/damage symmetric, overlap-scan fallback
+- [x] V09-06 Endless Highway MP sprint world + sprint HUD
+      (`src/main.ts`, `src/ui/hud.ts`, `src/ui/ui.css`): traffic-free
+      endless world at local grid pose, highway minimap profile,
+      `.hd-race-sprint` labels/cells/finish/standings, leave restores
+      traffic/title
+- [x] V09-07 Lobby/join UI redesign (`src/ui/menus.ts`, `src/ui/ui.css`):
+      numbered setup steps, QUICK RACE primary, room-code join card,
+      CREATE ROOM divider; host track selector, ring laps row/highway
+      distance row, guest-disabled controls, updated copy, results kicker;
+      all QA selectors + mobile fit preserved
+- [x] V09-08 QA: `qa:race` 119/119 (v0.9 raw protocol, highway 2-client
+      browser flow, car-car collision browser flow, mobile highway-lobby
+      fit); `qa:circuit` 34/34; `qa:roads` 113/113; `qa:solid` 79/79;
+      `qa:aaa` 22/22; `qa:sprint` PASS; `qa:preview` 21/21; `qa:endless`
+      19/19; `qa:damage` 48/48; `qa:mobile` 20/20; `qa:lanes` 27/27;
+      `qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build pass
+- [x] V09-09 Later-plan update: v0.9 plan + STATE/TASKS/PLAN/RELEASES/
+      ARCHITECTURE/CHANGELOG/QA/handoff; M6/M8/M7/M9/M10/M11 notes updated
+- [ ] V09-10 Release prep (`release: v0.9.0`): version/footer bump,
+      CHANGELOG `[0.9.0]`, full 17-suite serial local matrix on release
+      build — pending approval
+- [ ] V09-11 Merge to `main`, tag `v0.9.0`, deploy + live QA — pending
+      explicit approval (main untouched until then)
+
 ## Future milestone — Surroundings Overhaul (approved 2026-12-27)
 
 Plan: `docs/plans/surroundings-overhaul.md` (PLAN M6). Approved 2026-12-27
 with decisions recorded in plan §7; Phase 1 may start on a feature branch.
+v0.9 note: Endless environments key off canonical `s` in
+`src/shared/endless-path.ts` (shared by solo Endless and the multiplayer
+highway sprint); SO-05 ring sections use the redesigned 2,738.08 m /
+1,369-sample ring outline.
 Each code phase runs `npm run check`, `npm run check:worker`,
 `npm run build`, the listed QA suites, then the full serial local QA matrix
 before merge approval, and updates `docs/QA.md`, `docs/STATE.md`,
@@ -753,7 +813,11 @@ then the full serial local QA matrix before merge approval.
 Plan: `docs/plans/airtime-roads.md` (PLAN M8). Vertical road character only:
 roads in Surroundings Overhaul (M6) stay frozen; this milestone owns
 elevation. Horizon Ring (TT + multiplayer) stays flat — no `worker/*`,
-`src/net/*`, `src/shared/race-rules.ts` or protocol changes. Each code
+`src/net/*`, `src/shared/race-rules.ts` or protocol changes.
+v0.9 note: the Endless Highway multiplayer sprint (3/5 km, shared
+`src/shared/endless-path.ts`) must also stay flat — gate vertical Endless
+features off in multiplayer (or version the shared path) without touching
+the protocol. Each code
 phase runs `npm run check`, `npm run check:worker`, `npm run build`,
 `qa:airtime` + listed suites, then the full serial local QA matrix before
 merge approval, and updates docs + handoff. New `qa:airtime` suite (pure

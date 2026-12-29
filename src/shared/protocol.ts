@@ -9,9 +9,10 @@
 
 import { VEHICLES, VEHICLE_IDS, VEHICLE_PAINTS, isVehicleId } from './vehicle-specs';
 import type { VehicleId } from './vehicle-specs';
+import { isTrackId, type TrackId } from './track';
 
 export { VEHICLES, VEHICLE_IDS, VEHICLE_PAINTS, isVehicleId };
-export type { VehicleId };
+export type { VehicleId, TrackId };
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_PLAYERS = 8;
@@ -116,6 +117,10 @@ export type RacerStatus = 'lobby' | 'countdown' | 'racing' | 'finished' | 'aband
 
 export interface RoomConfig {
   laps: number;
+  /** v0.9 multi-track: 'ring' (default, lap circuit) or 'highway' (sprint). */
+  track: TrackId;
+  /** Endless Highway sprint distance in metres (0 for the ring loop). */
+  distanceM: number;
 }
 
 export interface RosterPlayer {
@@ -187,8 +192,16 @@ export type ClientMessage =
       room?: string;
       quick?: boolean;
     }
-  | { t: 'lobby'; ready: boolean; vehicle: VehicleId; paint: number; laps?: number }
-  | { t: 'start'; laps: number }
+  | {
+      t: 'lobby';
+      ready: boolean;
+      vehicle: VehicleId;
+      paint: number;
+      laps?: number;
+      track?: TrackId;
+      distanceM?: number;
+    }
+  | { t: 'start'; laps: number; track?: TrackId; distanceM?: number }
   | { t: 'returnLobby' }
   | {
       t: 'input';
@@ -337,6 +350,15 @@ function booleanValue(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
 
+function isValidRoomConfig(value: unknown): value is RoomConfig {
+  if (!isRecord(value) || typeof value.laps !== 'number' || !Number.isFinite(value.laps)) return false;
+  if (value.track !== undefined && !isTrackId(value.track)) return false;
+  if (value.distanceM !== undefined && (typeof value.distanceM !== 'number' || !Number.isFinite(value.distanceM))) {
+    return false;
+  }
+  return true;
+}
+
 export function isRosterPlayer(value: unknown): value is RosterPlayer {
   if (!isRecord(value)) return false;
   return (
@@ -384,16 +406,42 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const ready = booleanValue(data.ready);
       const paint = finiteNumber(data.paint);
       if (ready === null || !isVehicleId(data.vehicle) || paint === null) return null;
+      const msg: Extract<ClientMessage, { t: 'lobby' }> = {
+        t: 'lobby',
+        ready,
+        vehicle: data.vehicle,
+        paint,
+      };
       if (data.laps !== undefined) {
         const laps = finiteNumber(data.laps);
         if (laps === null) return null;
-        return { t: 'lobby', ready, vehicle: data.vehicle, paint, laps };
+        msg.laps = laps;
       }
-      return { t: 'lobby', ready, vehicle: data.vehicle, paint };
+      if (data.track !== undefined) {
+        if (!isTrackId(data.track)) return null;
+        msg.track = data.track;
+      }
+      if (data.distanceM !== undefined) {
+        const distanceM = finiteNumber(data.distanceM);
+        if (distanceM === null) return null;
+        msg.distanceM = distanceM;
+      }
+      return msg;
     }
     case 'start': {
       const laps = finiteNumber(data.laps);
-      return laps === null ? null : { t: 'start', laps };
+      if (laps === null) return null;
+      const msg: Extract<ClientMessage, { t: 'start' }> = { t: 'start', laps };
+      if (data.track !== undefined) {
+        if (!isTrackId(data.track)) return null;
+        msg.track = data.track;
+      }
+      if (data.distanceM !== undefined) {
+        const distanceM = finiteNumber(data.distanceM);
+        if (distanceM === null) return null;
+        msg.distanceM = distanceM;
+      }
+      return msg;
     }
     case 'returnLobby':
       return { t: 'returnLobby' };
@@ -475,8 +523,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         typeof data.playerId !== 'number' ||
         typeof data.token !== 'string' ||
         typeof data.room !== 'string' ||
-        !isRecord(data.config) ||
-        typeof data.config.laps !== 'number' ||
+        !isValidRoomConfig(data.config) ||
         !Array.isArray(data.grid) ||
         !Array.isArray(data.roster) ||
         !data.roster.every(isRosterPlayer) ||
@@ -487,7 +534,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return data as unknown as ServerMessage;
     }
     case 'lobby': {
-      if (!Array.isArray(data.roster) || !data.roster.every(isRosterPlayer) || !isRecord(data.config) || typeof data.config.laps !== 'number') {
+      if (!Array.isArray(data.roster) || !data.roster.every(isRosterPlayer) || !isValidRoomConfig(data.config)) {
         return null;
       }
       return data as unknown as ServerMessage;

@@ -52,12 +52,38 @@ import type { Terrain } from '../world/terrain';
  * from the same centreline samples, so wheels never float or sink.
  */
 
+import {
+  BRIDGE_HALF_SPAN,
+  ENDLESS_LANES as LANES,
+  ENDLESS_PROFILE,
+  ENDLESS_ROAD_HALF as ROAD_HALF,
+  ENDLESS_ROAD_LIFT as ROAD_LIFT,
+  ENDLESS_ROAD_WIDTH as ROAD_WIDTH,
+  ENDLESS_START_LATERAL,
+  ENDLESS_STEP as STEP,
+  bridgeDip,
+  bridgeLift,
+  canonicalSample,
+  clamp,
+  finite,
+  hash3,
+  landHeight,
+  lerp,
+  roadCurvature,
+  smoothstep,
+  valueNoise,
+  wrapAngle,
+  type EndlessAnchor,
+  type EndlessCenterSample as CenterSample,
+  type EndlessPoseSample as SampleOut,
+  type EndlessProgress,
+} from '../shared/endless-path';
+
+export { ENDLESS_START_LATERAL } from '../shared/endless-path';
+export type { EndlessAnchor, EndlessProgress } from '../shared/endless-path';
+
 // ------------------------------------------------------------------ constants
 
-const STEP = 3;
-const ROAD_WIDTH = 20;
-const ROAD_HALF = ROAD_WIDTH * 0.5;
-const ROAD_LIFT = 0.06;
 const SHOULDER_LIFT = 0.045;
 const SHOULDER_OUTER = ROAD_HALF + 1.9;
 /** Vertical drop of the outer shoulder skirt sealing the pavement edge. */
@@ -100,9 +126,6 @@ const SKIRT_SECTOR_SEGS = SKIRT_SEGMENTS / SKIRT_SECTORS;
 const SKIRT_SECTORS_PER_FRAME = 4;
 /** Spare tile slots double-buffering per-tile rebuilds beside the wanted ring. */
 const TILE_SPARES = 2;
-
-const MAX_GRADE = 0.055;
-const ROAD_SMOOTH = 0.045;
 
 /** Arc window that can contain the nearest road point for the car / camera. */
 const ROAD_QUERY_METERS = 170;
@@ -246,15 +269,7 @@ function pushCircleCollider(
 /* Elevated bridge sections: smooth ramps up to a concrete viaduct deck.
  * Every value is a pure function of arc length so streaming / saving / QA
  * jumps rebuild identical bridges anywhere. */
-const BRIDGE_PERIOD = 1600;
-const BRIDGE_PHASE = 760;
-const BRIDGE_RAMP = 210;
-const BRIDGE_DECK = 260;
-const BRIDGE_SPAN = BRIDGE_RAMP * 2 + BRIDGE_DECK;
-const BRIDGE_HEIGHT = 13;
 const BRIDGE_DEPTH = 1.75;
-const BRIDGE_HALF_SPAN = ROAD_HALF + 2.35;
-const BRIDGE_DIP = 4.6;
 const PIER_SPACING = 34;
 const PIER_CAPACITY = 36;
 
@@ -284,114 +299,6 @@ const CARVE_REACH = 2600;
 const TILE_CARVE_RANGE = TILE_SIZE * 0.71 + STRIP_HALF + 140;
 const TILE_HINT_SPAN = Math.ceil((TILE_SIZE * 0.71 + STRIP_HALF + 80) / STEP);
 
-/** Canonical endless highway profile (3 lanes each way at ±1.583/4.75/7.917). */
-const ENDLESS_PROFILE: RoadProfile = profileFor('highway', ROAD_WIDTH);
-/**
- * Lane centres for the 3-lanes-each-way highway, from the shared road profile
- * so the fleet matches paint identically. Positive lateral is the right side
- * of travel for dir=+1 (fixed tangent right vector); oncoming traffic uses
- * negated offsets.
- */
-const LANES: readonly number[] = ENDLESS_PROFILE.laneCentersByDir;
-/** Default player lane: inner lane next to the centreline, matching paint. */
-export const ENDLESS_START_LATERAL = LANES[0];
-
-const clamp = (v: number, lo: number, hi: number): number =>
-  v < lo ? lo : v > hi ? hi : v;
-const finite = (v: number, fallback = 0): number =>
-  Number.isFinite(v) ? v : fallback;
-const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
-const wrapAngle = (a: number): number => {
-  let x = a;
-  while (x > Math.PI) x -= Math.PI * 2;
-  while (x < -Math.PI) x += Math.PI * 2;
-  return x;
-};
-const smoothstep = (a: number, b: number, x: number): number => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
-
-/** Deterministic 0..1 hash for scenery placement. */
-function hash2(ix: number, iz: number): number {
-  let h = Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-function hash3(ix: number, iz: number, k: number): number {
-  return hash2(ix + Math.imul(k, 1013), iz - Math.imul(k, 3571));
-}
-
-function valueNoise(x: number, z: number): number {
-  const ix = Math.floor(x);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fz = z - iz;
-  const u = fx * fx * (3 - 2 * fx);
-  const v = fz * fz * (3 - 2 * fz);
-  const a = hash2(ix, iz);
-  const b = hash2(ix + 1, iz);
-  const c = hash2(ix, iz + 1);
-  const d = hash2(ix + 1, iz + 1);
-  const top = a + (b - a) * u;
-  const bot = c + (d - c) * u;
-  return top + (bot - top) * v;
-}
-
-function fbm(x: number, z: number, octaves: number): number {
-  let amp = 0.5;
-  let freq = 1;
-  let sum = 0;
-  let norm = 0;
-  for (let i = 0; i < octaves; i++) {
-    sum += (valueNoise(x * freq, z * freq) * 2 - 1) * amp;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.03;
-  }
-  return norm > 0 ? sum / norm : 0;
-}
-
-/** Rolling hills, a little ridge lift and fine surface detail. */
-function landHeight(x: number, z: number): number {
-  const broad = fbm(x * 0.00105 + 13.7, z * 0.00105 - 7.3, 4);
-  const mid = fbm(x * 0.0042 - 4.1, z * 0.0042 + 9.2, 3);
-  const fine = fbm(x * 0.017 + 2.2, z * 0.017 - 1.8, 2);
-  const ridge = 1 - Math.abs(fbm(x * 0.0016 + 31.1, z * 0.0016 - 17.7, 3));
-  const lift = Math.max(0, ridge - 0.62);
-  return broad * 24 + mid * 6 + fine * 0.9 + lift * lift * 260;
-}
-
-/** Curvature (1/m) as a function of arc length. Long straights + sweepers. */
-function roadCurvature(s: number): number {
-  const straight = 0.28 + 0.72 * smoothstep(-0.25, 0.35, Math.sin(s * 0.00083 + 1.7));
-  return (
-    (0.00085 * Math.sin(s * 0.00052 + 0.4) +
-      0.0005 * Math.sin(s * 0.00145 + 2.1) +
-      0.00028 * Math.sin(s * 0.0046 + 4.3)) *
-    straight
-  );
-}
-
-/** Signed bridge lift (meters above the grounded centreline) at arc length s. */
-function bridgeLift(s: number): number {
-  const d = (((s - BRIDGE_PHASE) % BRIDGE_PERIOD) + BRIDGE_PERIOD) % BRIDGE_PERIOD;
-  if (d >= BRIDGE_SPAN) return 0;
-  if (d < BRIDGE_RAMP) return BRIDGE_HEIGHT * smoothstep(0, BRIDGE_RAMP, d);
-  if (d < BRIDGE_RAMP + BRIDGE_DECK) return BRIDGE_HEIGHT;
-  return BRIDGE_HEIGHT * (1 - smoothstep(BRIDGE_RAMP + BRIDGE_DECK, BRIDGE_SPAN, d));
-}
-
-/** Valley pressed into the terrain strip beneath a bridge deck. */
-function bridgeDip(s: number, lateral: number): number {
-  const lift = bridgeLift(s);
-  if (lift <= 0.1) return 0;
-  const depth = BRIDGE_DIP * smoothstep(0, 5.5, lift);
-  const fade = 1 - smoothstep(26, 92, lateral);
-  return depth * fade;
-}
-
 // ------------------------------------------------------------------- palette
 
 const GRASS_DARK = new THREE.Color(0x33512a);
@@ -402,109 +309,6 @@ const DIRT_LIGHT = new THREE.Color(0xa89068);
 const ROCK_DARK = new THREE.Color(0x5d5a54);
 const ROCK_LIGHT = new THREE.Color(0x9a958a);
 const SNOW = new THREE.Color(0xe8eef4);
-
-interface CenterSample {
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  s: number;
-}
-
-interface SampleOut {
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  s: number;
-  tx: number;
-  tz: number;
-  rx: number;
-  rz: number;
-}
-
-/**
- * Canonical centreline pages. The road is integrated from the fixed origin
- * (s = 0) in deterministic pages of `CANON_PAGE` samples, so the pose at a
- * given arc length never depends on the save anchor or resume point. Pages
- * are cached module-wide and the streamed sample window shares the records
- * read-only (never mutate them).
- */
-const CANON_PAGE = 512;
-const canonicalPages = new Map<number, CenterSample[]>();
-
-function stepCenterForward(cur: CenterSample): CenterSample {
-  const s = cur.s + STEP;
-  const heading = cur.heading + roadCurvature(s - STEP * 0.5) * STEP;
-  const x = cur.x + Math.sin(heading) * STEP;
-  const z = cur.z + Math.cos(heading) * STEP;
-  const target = landHeight(x, z);
-  let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
-  y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
-  return { x, y, z, heading, s };
-}
-
-function stepCenterBackward(cur: CenterSample): CenterSample {
-  const s = cur.s - STEP;
-  const heading = cur.heading - roadCurvature(s + STEP * 0.5) * STEP;
-  const x = cur.x - Math.sin(heading) * STEP;
-  const z = cur.z - Math.cos(heading) * STEP;
-  const target = landHeight(x, z);
-  let y = cur.y + (target - cur.y) * ROAD_SMOOTH;
-  y = clamp(y, cur.y - MAX_GRADE * STEP, cur.y + MAX_GRADE * STEP);
-  return { x, y, z, heading, s };
-}
-
-function canonicalPage(page: number): CenterSample[] {
-  const cached = canonicalPages.get(page);
-  if (cached) return cached;
-  const out: CenterSample[] = new Array(CANON_PAGE);
-  if (page === 0) {
-    let cur: CenterSample = { x: 0, y: landHeight(0, 0), z: 0, heading: 0, s: 0 };
-    out[0] = cur;
-    for (let i = 1; i < CANON_PAGE; i++) {
-      cur = stepCenterForward(cur);
-      out[i] = cur;
-    }
-  } else if (page > 0) {
-    const prev = canonicalPage(page - 1);
-    let cur = prev[CANON_PAGE - 1];
-    for (let i = 0; i < CANON_PAGE; i++) {
-      cur = stepCenterForward(cur);
-      out[i] = cur;
-    }
-  } else {
-    const next = canonicalPage(page + 1);
-    let cur = next[0];
-    for (let i = CANON_PAGE - 1; i >= 0; i--) {
-      cur = stepCenterBackward(cur);
-      out[i] = cur;
-    }
-  }
-  canonicalPages.set(page, out);
-  return out;
-}
-
-/** Canonical sample at grid index (arc length `index * STEP`). */
-function canonicalSample(index: number): CenterSample {
-  const page = Math.floor(index / CANON_PAGE);
-  return canonicalPage(page)[index - page * CANON_PAGE];
-}
-
-/** Save anchor: a centreline sample the next session can weld onto. */
-export interface EndlessAnchor {
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  s: number;
-}
-
-export interface EndlessProgress {
-  s: number;
-  lateral: number;
-  anchor: EndlessAnchor;
-}
 
 /** Lateral offsets from the centreline; dense near the road, coarse far out. */
 const LATERALS: number[] = (() => {

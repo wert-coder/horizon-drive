@@ -17,15 +17,24 @@
  */
 
 import {
-  CIRCUIT_ASPHALT_ELEVATION,
-  CIRCUIT_GRID_SLOTS,
   CIRCUIT_TRACK_WIDTH,
-  offsetPose,
-  progressAt,
-  sectorAt,
-  wrapCircuitS,
-  type CircuitGridSlot,
 } from '../src/shared/circuit-path';
+import {
+  ENDLESS_ROAD_HALF,
+} from '../src/shared/endless-path';
+import {
+  HIGHWAY_DEFAULT_DISTANCE,
+  clampHighwayDistance,
+  normalizeTrackId,
+  trackOffsetPose,
+  trackProgressAt,
+  trackSectorAt,
+  trackGridSlot,
+  type TrackGridSlot,
+  type TrackId,
+  type TrackPose,
+  type TrackProgress,
+} from '../src/shared/track';
 import {
   RACE_ARBITRATION,
   RACE_RULES,
@@ -42,7 +51,7 @@ import {
   spendPoseBudget,
   updateWrongWayDt,
   wallContactDamage,
-  withinRaceCorridor,
+  withinTrackCorridor,
   type CarDamageSpec,
   type CarBodyPose,
   type PoseBudget,
@@ -212,6 +221,9 @@ interface StoredRoom {
   code: string;
   phase: RoomPhase;
   laps: number;
+  /** v0.9 multi-track: selected track + highway sprint distance (m). */
+  track: TrackId;
+  distanceM: number;
   tick: number;
   nextPlayerId: number;
   /** Server epoch ms when the countdown ends (phase === 'countdown'). */
@@ -247,11 +259,39 @@ const scratchBodies: CarBodyPose[] = Array.from({ length: MAX_PLAYERS }, () => (
   bodyRadius: 0,
 }));
 
+/** Reused track progress/pose scratch (single-threaded DO; never held across awaits). */
+const workerProgressScratch: TrackProgress = {
+  s: 0,
+  x: 0,
+  y: 0,
+  z: 0,
+  yaw: 0,
+  tangentX: 0,
+  tangentZ: 1,
+  rightX: 1,
+  rightZ: 0,
+  lateral: 0,
+  distance: 0,
+};
+const workerPoseScratch: TrackPose = {
+  s: 0,
+  x: 0,
+  y: 0,
+  z: 0,
+  yaw: 0,
+  tangentX: 0,
+  tangentZ: 1,
+  rightX: 1,
+  rightZ: 0,
+};
+
 function freshRoom(code: string): StoredRoom {
   return {
     code,
     phase: 'lobby',
     laps: DEFAULT_LAPS,
+    track: 'ring',
+    distanceM: HIGHWAY_DEFAULT_DISTANCE,
     tick: 0,
     nextPlayerId: 1,
     countdownEndsAt: 0,
@@ -461,6 +501,13 @@ function createRoomPlayer(
 
 /** Fill fields added after W20/W21 when rehydrating an older stored room. */
 function normalizeStoredRoom(room: StoredRoom): void {
+  room.track = normalizeTrackId(room.track);
+  room.distanceM =
+    room.track === 'highway'
+      ? clampHighwayDistance(room.distanceM)
+      : HIGHWAY_DEFAULT_DISTANCE;
+  if (room.track === 'highway') room.laps = 1;
+  else room.laps = clampLaps(room.laps);
   if (!Number.isFinite(room.countdownEndsAt)) room.countdownEndsAt = 0;
   if (!Number.isFinite(room.raceStartedAt)) room.raceStartedAt = 0;
   if (!Number.isFinite(room.firstFinishAt)) room.firstFinishAt = 0;
@@ -806,6 +853,21 @@ export class RaceRoom implements DurableObject {
     }
   }
 
+  /** Project a pose on the room's selected track (hint bounds the endless scan). */
+  private progressOf(x: number, z: number, hintS: number): TrackProgress {
+    return trackProgressAt(this.room.track, this.room.distanceM, x, z, hintS, workerProgressScratch);
+  }
+
+  private clampLateral(lateral: number): number {
+    return this.room.track === 'highway'
+      ? clampNumber(lateral, -ENDLESS_ROAD_HALF, ENDLESS_ROAD_HALF)
+      : clampNumber(lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH);
+  }
+
+  private poseAt(s: number, lateral: number): TrackPose {
+    return trackOffsetPose(this.room.track, this.room.distanceM, s, lateral, workerPoseScratch);
+  }
+
   private async handleHello(
     ws: WebSocket,
     attachment: SocketAttachment,
@@ -921,12 +983,12 @@ export class RaceRoom implements DurableObject {
             // and HP in the `respawn` shape (not a new wreck/respawn; respawn
             // count and boost are untouched).
             const pState = player.state;
-            const pr = progressAt(pState.x, pState.z);
+            const pr = this.progressOf(pState.x, pState.z, player.progress?.s ?? 0);
             this.send(ws, {
               t: 'respawn',
               id: player.id,
               s: pr.s,
-              lateral: clampNumber(pr.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH),
+              lateral: this.clampLateral(pr.lateral),
               x: pState.x,
               y: pState.y,
               z: pState.z,
@@ -952,10 +1014,29 @@ export class RaceRoom implements DurableObject {
     if (isVehicleId(msg.vehicle)) player.vehicle = msg.vehicle;
     if (isValidPaint(msg.paint)) player.paint = msg.paint;
     player.hp = maxHpFor(player.vehicle);
-    // Host owns the lap count (2..5); broadcast the updated room config.
-    if (player.host && typeof msg.laps === 'number') this.room.laps = clampLaps(msg.laps);
+    // Host owns the room config: track, sprint distance and lap count (2..5).
+    if (player.host) {
+      this.applyHostConfig(msg.track, msg.laps, msg.distanceM);
+    }
     await this.persist();
     this.broadcastLobby();
+  }
+
+  /** Apply host-owned room config with per-track coercion (ring laps 2..5, highway sprint 3/5 km). */
+  private applyHostConfig(track?: TrackId, laps?: number, distanceM?: number): void {
+    const prevTrack = this.room.track;
+    const nextTrack = track !== undefined ? normalizeTrackId(track) : prevTrack;
+    if (nextTrack === 'highway') {
+      this.room.track = 'highway';
+      this.room.laps = 1;
+      this.room.distanceM = clampHighwayDistance(distanceM ?? this.room.distanceM);
+    } else {
+      this.room.track = 'ring';
+      const fallbackLaps = prevTrack === 'ring' ? this.room.laps : DEFAULT_LAPS;
+      if (typeof laps === 'number' && Number.isFinite(laps)) this.room.laps = clampLaps(laps);
+      else if (prevTrack !== 'ring') this.room.laps = clampLaps(fallbackLaps);
+      this.room.distanceM = HIGHWAY_DEFAULT_DISTANCE;
+    }
   }
 
   private async handleStart(ws: WebSocket, player: RoomPlayer, msg: Extract<ClientMessage, { t: 'start' }>): Promise<void> {
@@ -968,7 +1049,7 @@ export class RaceRoom implements DurableObject {
       return;
     }
     const now = Date.now();
-    this.room.laps = clampLaps(msg.laps);
+    this.applyHostConfig(msg.track, msg.laps, msg.distanceM);
     this.room.phase = 'countdown';
     this.room.countdownEndsAt = now + RACE_COUNTDOWN_MS;
     this.room.raceStartedAt = 0;
@@ -1036,17 +1117,19 @@ export class RaceRoom implements DurableObject {
     const now = Date.now();
     const spec = specOf(player.vehicle);
     const maxSpeed = maxPlausibleSpeedMs(spec.boostSpeedKph);
-    const x = clampNumber(msg.x, -700, 700);
-    const y = clampNumber(msg.y, -5, 40);
-    const z = clampNumber(msg.z, -700, 700);
+    const highway = this.room.track === 'highway';
+    const x = clampNumber(msg.x, highway ? -25000 : -700, highway ? 25000 : 700);
+    const y = clampNumber(msg.y, highway ? -80 : -5, highway ? 140 : 40);
+    const z = clampNumber(msg.z, highway ? -25000 : -700, highway ? 25000 : 700);
     const prev = player.state;
+    const hintS = player.progress ? player.progress.s : 0;
 
     // Pose budget: refill for elapsed server time (capped per-message burst).
     refillPoseBudget(player.poseBudget, now, maxSpeed);
 
     // Corridor bounds: reject out-of-corridor poses, keep last valid pose/progress,
     // still ack the advancing seq so the client does not stall.
-    if (!withinRaceCorridor(x, z)) {
+    if (!withinTrackCorridor(this.room.track, this.room.distanceM, x, z, hintS)) {
       player.rejectedStates++;
       if (seq > player.ackSeq) player.ackSeq = seq;
       return;
@@ -1164,7 +1247,15 @@ export class RaceRoom implements DurableObject {
     }
     const state = player.state;
     if (!state) return false;
-    if (!withinRaceCorridor(state.x, state.z)) {
+    if (
+      !withinTrackCorridor(
+        this.room.track,
+        this.room.distanceM,
+        state.x,
+        state.z,
+        player.progress ? player.progress.s : 0,
+      )
+    ) {
       player.rejectedHits++;
       return false;
     }
@@ -1365,14 +1456,17 @@ export class RaceRoom implements DurableObject {
       return false;
     }
     if (!player.state) {
-      const fallback = offsetPose(
-        wrapCircuitS(msg.s),
-        clampNumber(msg.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH),
+      const hint = Number.isFinite(msg.s) ? msg.s : 0;
+      const fallback = this.poseAt(
+        this.room.track === 'highway'
+          ? clampNumber(hint, 0, this.room.distanceM)
+          : hint,
+        this.clampLateral(msg.lateral),
       );
       player.state = {
         seq: 0,
         x: fallback.x,
-        y: CIRCUIT_ASPHALT_ELEVATION,
+        y: fallback.y,
         z: fallback.z,
         yaw: fallback.yaw,
         vx: 0,
@@ -1402,11 +1496,15 @@ export class RaceRoom implements DurableObject {
   private wreckPlayer(target: RoomPlayer, now: number, cause: WreckCause): void {
     if (target.wrecked || target.status !== 'racing') return;
     const state = target.state;
-    const pr = progressAt(state ? state.x : 0, state ? state.z : 0);
+    const pr = this.progressOf(
+      state ? state.x : 0,
+      state ? state.z : 0,
+      target.progress ? target.progress.s : 0,
+    );
     target.hp = 0;
     target.wrecked = true;
     target.wreckS = pr.s;
-    target.wreckLateral = clampNumber(pr.lateral, -CIRCUIT_TRACK_WIDTH, CIRCUIT_TRACK_WIDTH);
+    target.wreckLateral = this.clampLateral(pr.lateral);
     target.wreckedAt = now;
     target.respawnAt = now + Math.round(RACE_RULES.wreckBeatSeconds * 1000);
     target.invulnUntil = 0;
@@ -1453,17 +1551,17 @@ export class RaceRoom implements DurableObject {
     for (const q of this.room.players) {
       if (q.id === p.id || !q.state) continue;
       if (q.status !== 'racing' && q.status !== 'finished') continue;
-      const qp = progressAt(q.state.x, q.state.z);
-      others.push({ s: qp.s, lateral: clampNumber(qp.lateral, -CIRCUIT_TRACK_WIDTH * 0.5, CIRCUIT_TRACK_WIDTH * 0.5) });
+      const qp = this.progressOf(q.state.x, q.state.z, q.progress ? q.progress.s : 0);
+      others.push({ s: qp.s, lateral: qp.lateral });
     }
-    const pose = selectRespawnPose(p.wreckS, others);
+    const pose = selectRespawnPose(p.wreckS, others, this.room.track, this.room.distanceM);
     const hp = clampNumber(Math.max(1, Math.round(spec.maxHp * RACE_RULES.respawnHpFraction)), 1, spec.maxHp);
     const invulnUntil = now + Math.round(RACE_RULES.respawnInvulnSeconds * 1000);
     const prevSeq = p.state ? p.state.seq : 0;
     p.state = {
       seq: prevSeq,
       x: pose.x,
-      y: CIRCUIT_ASPHALT_ELEVATION,
+      y: pose.y,
       z: pose.z,
       yaw: pose.yaw,
       vx: 0,
@@ -1492,7 +1590,7 @@ export class RaceRoom implements DurableObject {
       s: pose.s,
       lateral: pose.lateral,
       x: pose.x,
-      y: CIRCUIT_ASPHALT_ELEVATION,
+      y: pose.y,
       z: pose.z,
       yaw: pose.yaw,
       hp,
@@ -1807,7 +1905,7 @@ export class RaceRoom implements DurableObject {
         p.state = {
           seq: 0,
           x: grid.x,
-          y: CIRCUIT_ASPHALT_ELEVATION,
+          y: grid.y,
           z: grid.z,
           yaw: grid.yaw,
           vx: 0,
@@ -1816,7 +1914,14 @@ export class RaceRoom implements DurableObject {
           flags: 0,
         };
       }
-      p.progress = createRacerProgress(grid.s, this.room.laps, String(p.id), p.name);
+      p.progress = createRacerProgress(
+        grid.s,
+        this.room.laps,
+        String(p.id),
+        p.name,
+        this.room.track,
+        this.room.distanceM,
+      );
       p.status = 'racing';
       p.hp = maxHpFor(p.vehicle);
       p.wrecked = false;
@@ -1894,9 +1999,9 @@ export class RaceRoom implements DurableObject {
    * Grid slot is the player's compact rank by seat slot, matching the
    * `welcome.grid` order and the client's local grid index even after leaves.
    */
-  private gridSlot(player: RoomPlayer): CircuitGridSlot {
+  private gridSlot(player: RoomPlayer): TrackGridSlot {
     const rank = Math.max(0, this.gridOrder().indexOf(player.id));
-    return CIRCUIT_GRID_SLOTS[rank % CIRCUIT_GRID_SLOTS.length];
+    return trackGridSlot(this.room.track, this.room.distanceM, rank);
   }
 
   private status(): {
@@ -1921,7 +2026,11 @@ export class RaceRoom implements DurableObject {
   }
 
   private config(): RoomConfig {
-    return { laps: this.room.laps };
+    return {
+      laps: this.room.laps,
+      track: this.room.track,
+      distanceM: this.room.track === 'highway' ? this.room.distanceM : 0,
+    };
   }
 
   private roster(): RosterPlayer[] {
@@ -1978,7 +2087,7 @@ export class RaceRoom implements DurableObject {
         id: p.id,
         seq: state ? state.seq : 0,
         x: state ? state.x : grid.x,
-        y: state ? state.y : CIRCUIT_ASPHALT_ELEVATION,
+        y: state ? state.y : grid.y,
         z: state ? state.z : grid.z,
         yaw: state ? state.yaw : grid.yaw,
         vx: state ? state.vx : 0,
@@ -1987,7 +2096,7 @@ export class RaceRoom implements DurableObject {
         flags,
         hp: showRaceCars ? clampNumber(p.hp, 0, spec.maxHp) : spec.maxHp,
         lap: prog ? clampNumber(prog.lap, 1, Math.max(1, prog.totalLaps)) : 1,
-        sector: prog ? prog.sector : sectorAt(grid.s),
+        sector: prog ? prog.sector : trackSectorAt(this.room.track, this.room.distanceM, grid.s),
         progress: prog ? prog.distance : 0,
       };
       cars.push(toSnapshotTuple(car));

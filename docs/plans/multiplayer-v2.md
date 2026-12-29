@@ -1,5 +1,14 @@
 # Horizon Drive v0.6 → v0.7 master plan — vehicles, damage, driver-eye POV, solid world, lanes, circuit, live multiplayer
 
+> **v0.9 addendum (2026-12-29):** the "Endless/other worlds stay
+> single-player" deferral below was superseded for the Endless Highway by
+> the v0.9 multiplayer sprint (3/5 km on the canonical shared path) and the
+> "multiple tracks" deferral was partially superseded by the shared track
+> catalogue (`ring` loop + `highway` point-to-point). See
+> [`docs/plans/v0.9-mp-tracks-collisions-ui.md`](v0.9-mp-tracks-collisions-ui.md)
+> and its §5 "What's on later" roadmap. The v0.6–v0.8 scope below is kept as
+> the historical record.
+
 Status: **proposal v2 — awaiting approval**. Planning only; no runtime code
 has been written. Branch: `plan/multiplayer-v2` (not merged; `main` stays at
 `47df423`, v0.5.5). Supersedes plan v1 (`e981313`).

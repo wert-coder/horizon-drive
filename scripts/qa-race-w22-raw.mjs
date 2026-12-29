@@ -12,6 +12,7 @@ async function loadSharedRules(root) {
     "export * from './src/shared/race-rules.ts';",
     "export * from './src/shared/damage-rules.ts';",
     "export * from './src/shared/circuit-path.ts';",
+    "export * from './src/shared/track.ts';",
     "export * from './src/shared/vehicle-specs.ts';",
     "export * from './src/shared/protocol.ts';",
   ].join('\n');
@@ -77,6 +78,9 @@ export async function runW22RawQa(ctx) {
     selectRespawnPose,
     CIRCUIT_GRID_SLOTS,
     CIRCUIT_ASPHALT_ELEVATION,
+    trackGridSlot,
+    trackOffsetPose,
+    HIGHWAY_DEFAULT_DISTANCE,
     RACE_RULES,
     RACE_COUNTDOWN_MS,
     CAR_FLAG_WRECKED,
@@ -1201,5 +1205,329 @@ export async function runW22RawQa(ctx) {
       cdF1.startAt - Date.now() > 2000 &&
       cdF1.startAt - Date.now() <= RACE_COUNTDOWN_MS + 100,
     fmt({ roster: lobFromResults1.roster.map((p) => `${p.name}:${p.status}`), countdownIn: cdF1.startAt - Date.now() }),
+  );
+
+  // ======================================================================
+  // Room V09HW: Endless Highway multiplayer sprint. Host-owned track +
+  // distance config (guest ignored, laps forced 1, distance snapped), grid
+  // at negative s on the canonical highway, legal 3 km sprint finish →
+  // results → return to lobby keeps the highway config.
+  // ======================================================================
+  const ROOM_H = 'HWY99';
+  const HW_DIST = 3000;
+  const H1 = await join('V09-SprintAce', ROOM_H, { name: 'SprintAce', vehicle: 'muscle', paint: 0xc4121f });
+  const H2 = await join('V09-SprintBolt', ROOM_H, { name: 'SprintBolt', vehicle: 'muscle', paint: 0xd9dde2 });
+  const idH1 = H1.welcome.playerId;
+  const idH2 = H2.welcome.playerId;
+  const h1Lobby2 = await waitNew(
+    H1.c,
+    0,
+    (m) => m.t === 'lobby' && m.roster?.length === 2,
+    'H1 lobby 2',
+  );
+  await waitNew(H2.c, 0, (m) => m.t === 'lobby' && m.roster?.length === 2, 'H2 lobby 2');
+  check(
+    'v09 raw: new rooms still default to the Horizon Ring 3-lap lobby config',
+    h1Lobby2.config?.track === 'ring' &&
+      h1Lobby2.config?.laps === 3 &&
+      h1Lobby2.config?.distanceM === 0,
+    fmt(h1Lobby2.config),
+  );
+
+  // Guest lobby updates cannot change the room config; only marks itself ready.
+  let markHg = H2.c.messages.length;
+  let markHh = H1.c.messages.length;
+  H2.c.send({
+    t: 'lobby',
+    ready: true,
+    vehicle: 'muscle',
+    paint: 0xd9dde2,
+    laps: 5,
+    track: 'highway',
+    distanceM: 5000,
+  });
+  const guestIgnored = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'lobby' && m.roster?.find((p) => p.id === idH2)?.ready === true,
+    'H2 ready lobby',
+  );
+  const hostSawGuest = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'lobby' && m.roster?.find((p) => p.id === idH2)?.ready === true,
+    'H1 saw guest ready',
+  );
+  check(
+    'v09 raw: guest lobby updates cannot change track, distance or laps',
+    guestIgnored.config?.track === 'ring' &&
+      guestIgnored.config?.laps === 3 &&
+      guestIgnored.config?.distanceM === 0 &&
+      hostSawGuest.config?.track === 'ring' &&
+      hostSawGuest.config?.laps === 3 &&
+      hostSawGuest.config?.distanceM === 0,
+    fmt({ guest: guestIgnored.config, host: hostSawGuest.config }),
+  );
+
+  // Host selects highway: laps coerce to 1 and a bogus distance snaps to 3 km.
+  markHh = H1.c.messages.length;
+  markHg = H2.c.messages.length;
+  H1.c.send({
+    t: 'lobby',
+    ready: false,
+    vehicle: 'muscle',
+    paint: 0xc4121f,
+    laps: 5,
+    track: 'highway',
+    distanceM: 1234,
+  });
+  const hwSnap1 = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'lobby' && m.config?.track === 'highway',
+    'H1 highway lobby',
+  );
+  const hwSnap2 = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'lobby' && m.config?.track === 'highway',
+    'H2 highway lobby',
+  );
+  check(
+    'v09 raw: host highway selection forces laps to 1 and snaps the distance to 3/5 km',
+    hwSnap1.config?.laps === 1 &&
+      hwSnap1.config?.distanceM === HIGHWAY_DEFAULT_DISTANCE &&
+      hwSnap2.config?.laps === 1 &&
+      hwSnap2.config?.distanceM === HIGHWAY_DEFAULT_DISTANCE,
+    fmt({ host: hwSnap1.config, guest: hwSnap2.config }),
+  );
+
+  // 5 km option syncs to both clients, then back to 3 km for a shorter drive.
+  markHh = H1.c.messages.length;
+  markHg = H2.c.messages.length;
+  H1.c.send({ t: 'lobby', ready: false, vehicle: 'muscle', paint: 0xc4121f, track: 'highway', distanceM: 5000 });
+  const hw5a = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'lobby' && m.config?.distanceM === 5000,
+    'H1 5km lobby',
+  );
+  const hw5b = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'lobby' && m.config?.distanceM === 5000,
+    'H2 5km lobby',
+  );
+  markHh = H1.c.messages.length;
+  markHg = H2.c.messages.length;
+  H1.c.send({ t: 'lobby', ready: true, vehicle: 'muscle', paint: 0xc4121f, track: 'highway', distanceM: 3000 });
+  const hw3a = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'lobby' && m.config?.distanceM === 3000 && m.config?.laps === 1,
+    'H1 3km lobby',
+  );
+  const hw3b = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'lobby' && m.config?.distanceM === 3000 && m.config?.laps === 1,
+    'H2 3km lobby',
+  );
+  check(
+    'v09 raw: 5 km option syncs to all clients and back to a 1-lap 3 km sprint',
+    hw5a.config?.distanceM === 5000 &&
+      hw5b.config?.distanceM === 5000 &&
+      hw5a.config?.laps === 1 &&
+      hw5b.config?.laps === 1 &&
+      hw3a.config?.distanceM === 3000 &&
+      hw3b.config?.distanceM === 3000 &&
+      hw3a.config?.laps === 1 &&
+      hw3b.config?.laps === 1,
+    fmt({ five: hw5b.config, three: hw3b.config }),
+  );
+
+  // Start the 3 km sprint (host sends explicit track/distance/laps).
+  markHh = H1.c.messages.length;
+  markHg = H2.c.messages.length;
+  H1.c.send({ t: 'start', laps: 5, track: 'highway', distanceM: 3000 });
+  const hCount1 = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'countdown',
+    'H1 highway countdown',
+    4000,
+  );
+  const hCount2 = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'countdown',
+    'H2 highway countdown',
+    4000,
+  );
+  await Promise.all([
+    waitNew(H1.c, markHh, (m) => m.t === 'go', 'H1 highway go', 9000),
+    waitNew(H2.c, markHg, (m) => m.t === 'go', 'H2 highway go', 9000),
+  ]);
+  const hSnap1 = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'snapshot' && m.cars?.length === 2,
+    'H1 highway snapshot',
+  );
+  const hSnap2 = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'snapshot' && m.cars?.length === 2,
+    'H2 highway snapshot',
+  );
+  const hGrid0 = trackGridSlot('highway', HW_DIST, 0);
+  const hGrid1 = trackGridSlot('highway', HW_DIST, 1);
+  const hT0 = tupleOf(hSnap1, idH1);
+  const hT1 = tupleOf(hSnap1, idH2);
+  check(
+    'v09 raw: highway start locks both racers onto the negative-s sprint grid',
+    hCount1.startAt === hCount2.startAt &&
+      hSnap1.cars.length === 2 &&
+      tupleOf(hSnap2, idH1) !== null &&
+      tupleOf(hSnap2, idH2) !== null &&
+      Math.abs(hT0.x - hGrid0.x) <= 0.02 &&
+      Math.abs(hT0.z - hGrid0.z) <= 0.02 &&
+      Math.abs(hT1.x - hGrid1.x) <= 0.02 &&
+      Math.abs(hT1.z - hGrid1.z) <= 0.02 &&
+      hGrid0.s < 0 &&
+      hGrid1.s < 0 &&
+      hGrid0.lateral !== hGrid1.lateral,
+    fmt({
+      host: { x: hT0.x, z: hT0.z, gx: +hGrid0.x.toFixed(2), gz: +hGrid0.z.toFixed(2), s: hGrid0.s, lateral: +hGrid0.lateral.toFixed(2) },
+      guest: { x: hT1.x, z: hT1.z, gx: +hGrid1.x.toFixed(2), gz: +hGrid1.z.toFixed(2), s: hGrid1.s, lateral: +hGrid1.lateral.toFixed(2) },
+    }),
+  );
+
+  async function driveSprint(player, id, slotIndex, stepMs) {
+    const c = player.c;
+    const STEP = 30;
+    let s = trackGridSlot('highway', HW_DIST, slotIndex).s;
+    let seq = 1;
+    let steps = 0;
+    let rejected = 0;
+    const finishMark = c.messages.length;
+    const finishEvent = () =>
+      c.messages.slice(finishMark).find((m) => m.t === 'event' && m.type === 'finish' && m.id === id) ?? null;
+    for (let guard = 0; guard < 140 && !finishEvent(); guard++) {
+      const target = Math.min(HW_DIST, s + STEP);
+      const pose = trackOffsetPose('highway', HW_DIST, target, 0);
+      const mySeq = seq++;
+      const mark = c.messages.length;
+      const sentAt = Date.now();
+      c.send(stateMsg(mySeq, pose, { y: pose.y }));
+      const snap = await waitNew(
+        c,
+        mark,
+        (m) => m.t === 'snapshot' && m.ackSeq >= mySeq,
+        `sprint-drive ack ${mySeq}`,
+        2500,
+      ).catch(() => null);
+      if (snap && tupleOf(snap, id)?.seq === mySeq) {
+        s = target;
+        steps++;
+        const wait = stepMs - (Date.now() - sentAt);
+        if (wait > 0) await sleep(wait);
+      } else {
+        rejected++;
+        await sleep(35);
+      }
+    }
+    const fin = finishEvent();
+    if (!fin) throw new Error(`${c.label} never finished the sprint (steps=${steps}, rejected=${rejected})`);
+    return { fin, steps, rejected };
+  }
+
+  const [hwRun1, hwRun2] = await Promise.all([
+    driveSprint(H1, idH1, 0, 280),
+    driveSprint(H2, idH2, 1, 300),
+  ]);
+  const hRaceEnd = await waitNew(
+    H1.c,
+    0,
+    (m) => m.t === 'event' && m.type === 'raceEnd',
+    'H1 highway raceEnd',
+    6000,
+  );
+  const hResults = await waitNew(H1.c, 0, (m) => m.t === 'results', 'H1 highway results', 6000);
+  const hFinish1 = hwRun1.fin;
+  const hFinish2 = hwRun2.fin;
+  const hStandings = hRaceEnd.standings ?? [];
+  check(
+    'v09 raw: legal 3 km highway drive finishes P1/P2 with single-lap sprint times',
+    hFinish1.id === idH1 &&
+      hFinish2.id === idH2 &&
+      hFinish1.position === 1 &&
+      hFinish2.position === 2 &&
+      hFinish1.lap === 1 &&
+      hFinish2.lap === 1 &&
+      hFinish1.timeMs > 0 &&
+      hFinish2.timeMs > hFinish1.timeMs &&
+      hFinish1.bestLapMs > 0 &&
+      hwRun1.rejected <= 8 &&
+      hwRun2.rejected <= 8 &&
+      hwRun1.steps >= 100 &&
+      hwRun2.steps >= 100,
+    fmt({
+      p1: { ...hFinish1 },
+      p2: { ...hFinish2 },
+      steps: [hwRun1.steps, hwRun2.steps],
+      rejected: [hwRun1.rejected, hwRun2.rejected],
+    }),
+  );
+
+  check(
+    'v09 raw: highway allFinished raceEnd + results keep ordered sprint standings',
+    hRaceEnd.reason === 'allFinished' &&
+      hStandings.length === 2 &&
+      hStandings[0].id === idH1 &&
+      hStandings[0].position === 1 &&
+      hStandings[0].status === 'finished' &&
+      hStandings[0].name === 'SprintAce' &&
+      hStandings[0].timeMs === hFinish1.timeMs &&
+      hStandings[1].id === idH2 &&
+      hStandings[1].position === 2 &&
+      hStandings[1].status === 'finished' &&
+      hStandings[1].name === 'SprintBolt' &&
+      hStandings[1].timeMs === hFinish2.timeMs &&
+      JSON.stringify(hResults.standings) === JSON.stringify(hStandings),
+    fmt({
+      reason: hRaceEnd.reason,
+      standings: hStandings.map((r) => `${r.name}:P${r.position}:${r.status}:${r.timeMs}`),
+    }),
+  );
+
+  // Return to lobby keeps the highway track/distance config for a rematch.
+  markHh = H1.c.messages.length;
+  markHg = H2.c.messages.length;
+  H1.c.send({ t: 'returnLobby' });
+  const hLob1 = await waitNew(
+    H1.c,
+    markHh,
+    (m) => m.t === 'lobby' && m.roster?.every((p) => p.status === 'lobby'),
+    'H1 returnLobby',
+    4000,
+  );
+  const hLob2 = await waitNew(
+    H2.c,
+    markHg,
+    (m) => m.t === 'lobby' && m.roster?.every((p) => p.status === 'lobby'),
+    'H2 returnLobby',
+    4000,
+  );
+  check(
+    'v09 raw: return to lobby after a highway sprint keeps track/distance for the rematch',
+    hLob1.config?.track === 'highway' &&
+      hLob1.config?.distanceM === HW_DIST &&
+      hLob1.config?.laps === 1 &&
+      hLob2.config?.track === 'highway' &&
+      hLob2.config?.distanceM === HW_DIST &&
+      hLob2.config?.laps === 1 &&
+      hLob1.roster.every((p) => p.status === 'lobby' && p.ready === false),
+    fmt({ host: hLob1.config, guest: hLob2.config, roster: hLob1.roster.map((p) => `${p.name}:${p.status}`) }),
   );
 }

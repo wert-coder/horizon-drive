@@ -43,7 +43,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 }
 
-const L = 2795.891116675792;
+const L = 2738.0805621712248;
 const browser = await chromium.launch({
   executablePath: findChromium(),
   headless: true,
@@ -137,13 +137,13 @@ check(
     s0.sessionFlags?.mode === 'time-trial' &&
     c.active === true &&
     Math.abs(c.length - L) < 0.05 &&
-    c.sampleCount === 1398 &&
+    c.sampleCount === 1369 &&
     c.trackWidth === 14 &&
     c.runoffWidth === 2.5 &&
     c.corridorHalfWidth === 7 &&
     c.wallOffset === 9.5 &&
     c.wallHeight === 0.9 &&
-    c.wallColliders === 1398 &&
+    c.wallColliders === 1370 &&
     c.sectors === 3 &&
     c.gridSlots === 8 &&
     c.cornerSamples > 200 &&
@@ -352,10 +352,10 @@ const walls = await page.evaluate(() => {
 });
 check(
   'barrier walls are continuous closed solid collider chains on both sides of the track',
-  walls.count === 1398 &&
-    walls.left === 699 &&
-    walls.right === 699 &&
-    walls.unique === 1398 &&
+  walls.count === 1370 &&
+    walls.left === 685 &&
+    walls.right === 685 &&
+    walls.unique === 1370 &&
     walls.okShape &&
     walls.leftGap < 0.05 &&
     walls.rightGap < 0.05 &&
