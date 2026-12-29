@@ -8,8 +8,11 @@ tagged `v0.8.0`; deploy output and live QA counts are recorded in
 `docs/QA.md` and `docs/handoffs/v0.8.0.md`. **Last live release:** v0.8.0
 (date 2026-12-29), site https://horizon-drive.wert-coder.workers.dev;
 bundle `assets/index-BzJIOYiE.js` + `assets/index-D-nGPj0x.css`, boot/title
-footer `V0.8 · AMALFI COAST`; live Worker version in `docs/QA.md` § Release
-verification. Previous releases: **v0.7.0** (`8c94f03`, 2026-12-26, Horizon
+footer `V0.8 · AMALFI COAST`; Worker version
+`493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`; `/api/health` OK and live two-client
+Durable Object room probe OK; 13/17 live browser suites green (lanes/garage/
+pov hit GLB-download waits on the slow QA link; local same-commit matrix
+17/17 green) — full record in `docs/QA.md` § Release verification. Previous releases: **v0.7.0** (`8c94f03`, 2026-12-26, Horizon
 Ring Time Trial + garage live showroom + performance pass; Worker
 `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle `assets/index-BsVTjM0d.js` +
 `assets/index-mhEZ1Ohd.css`), **v0.6.0** (`94e68f2`, bundle

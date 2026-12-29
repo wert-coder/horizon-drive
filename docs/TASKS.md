@@ -359,8 +359,15 @@ Release train (2026-12-26):
       feedback-loop warning), rewritten 64-ribbon soft wind streaks, car-pose
       wiring, removed duplicate `engine.render()`; `check`/`build`, captures
       (0 console issues at 150–176 km/h), full 17-suite local matrix green
-- [ ] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
-      race QA, release v0.8.0
+- [x] W23 (v0.8.0) Mobile/audio/polish, 8-client soak, live deploy + live
+      race QA, release v0.8.0 — released 2026-12-29: tag `v0.8.0` on
+      `2237443`, Worker `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`, bundles
+      `assets/index-BzJIOYiE.js` + `assets/index-D-nGPj0x.css`; live
+      `/api/health` + two-client WS room probe OK; live browser QA 13/17
+      green (lanes/garage/pov hit 30 s GLB downloads on the QA link; local
+      17/17 green). 8-client soak: 2–4 client browser + 8-player server
+      protocol coverage in `qa:race` 102/102; physical 8-client browser soak
+      remains manual.
 
 ### Pre-release QA issues (v0.8.0) — fixed before release
 
@@ -408,9 +415,10 @@ based on `main` `274af5d`; approved for release 2026-12-29 (release commit
       serial local matrix (smoke, aaa, lanes, crash, damage 48, handling,
       endless, sprint, garage, circuit, pov, mobile, roads, solid, preview,
       visual) + `qa:race` 102/102 (`qa-race.mjs` untouched).
-- [ ] RL-08 Merge to `main` + deploy — approved 2026-12-29; landing in the
-      `release: v0.8.0` merge + deploy, live record in the post-release docs
-      commit.
+- [x] RL-08 Merge to `main` + deploy — done 2026-12-29: release `2237443`
+      (`release: v0.8.0`) on `main` + annotated tag `v0.8.0`, Worker
+      `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e` deployed, live record in
+      `docs/QA.md` § Release verification — v0.8.0.
 
 ## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
 

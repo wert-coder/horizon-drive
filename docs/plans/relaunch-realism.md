@@ -1,11 +1,11 @@
 # Broadcast Relaunch — Realism, Map, Endings & Multiplayer Plan
 
-Status: **release prep for v0.8.0** (branch `feat/broadcast-relaunch`,
-released as v0.8.0 on 2026-12-29; see `docs/handoffs/v0.8.0.md` and
-`docs/handoffs/broadcast-relaunch.md`). Base: the Broadcast overlay imported
-from the external zip, merged onto the repository's W20–W23 work (worker,
-multiplayer, QA, save rules). `main` stays at the previous release until the
-approved merge.
+Status: **released in v0.8.0** (2026-12-29, tag `v0.8.0` on release commit
+`2237443`, Worker `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`; see
+`docs/handoffs/v0.8.0.md` and `docs/handoffs/broadcast-relaunch.md`). Base:
+the Broadcast overlay imported from the external zip, merged onto the
+repository's W20–W23 work (worker, multiplayer, QA, save rules). `main` is
+synced with the private remote.
 
 ## Goal
 
@@ -106,6 +106,7 @@ landmarks, no dead-end flows.
 - [x] Serial local QA matrix green on an idle machine (all `scripts/qa-*.mjs`).
 - [x] Desktop + phone visual evidence captured outside the repo.
 - [x] `docs/STATE.md`, `docs/TASKS.md`, handoff note updated; branch pushed.
-- [ ] Merge into `main` and deploy — **approved 2026-12-29**; landing in the
-      `release: v0.8.0` merge commit + deploy (live values recorded in the
-      post-release docs commit).
+- [x] Merge into `main` and deploy — **done 2026-12-29**: release commit
+      `2237443` fast-forwarded into `main`, annotated tag `v0.8.0`, Worker
+      version `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e` deployed; live record in
+      `docs/QA.md` § Release verification — v0.8.0.
