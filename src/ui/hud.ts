@@ -11,7 +11,12 @@ import type {
 } from '../core/types';
 import type { GpsRoute } from '../navigation/gps';
 import { SEA_LEVEL } from '../world/terrain';
-import { bakeSatelliteBasemap, drawRoadNetwork } from '../world/satellite-map';
+import {
+  bakeSatelliteBasemap,
+  drawRoadNetwork,
+  getSharedRelief,
+  peekSharedRelief,
+} from '../world/satellite-map';
 import type { TunnelSegmentInfo } from '../world/amalfi';
 import { formatRaceTime } from '../shared/race-rules';
 import {
@@ -65,6 +70,10 @@ const MAP_VIEW_METERS = 700;
 const MAP_WORLD_RES = 2048;
 /** Coarse terrain raster resolution for the minimap relief basemap. */
 const MAP_RELIEF_RES = 160;
+/** Shared high-resolution cartographic relief (matches the full-screen map). */
+const RADAR_RELIEF_RES = 2048;
+/** Quick relief used on the first frames while the shared raster bakes. */
+const RADAR_RELIEF_FALLBACK_RES = 640;
 /** Nice scale-bar lengths in metres (picked to suit the map width). */
 const MAP_SCALE_STEPS = [50, 100, 150, 200, 250, 300, 400, 500];
 const HINT_MS = 12_000;
@@ -122,6 +131,10 @@ export interface MapDebug {
   junctionCount: number;
   /** Additive v0.7: true while the closed Horizon Ring loop map is active. */
   circuit: boolean;
+  /** Resolution of the relief raster backing the radar minimap (2048 = shared). */
+  reliefRes: number;
+  /** Resolution of the ready shared relief raster (0 until the bake completes). */
+  sharedReliefRes: number;
 }
 
 /**
@@ -986,13 +999,14 @@ export class HUD {
   private rampMarkers: readonly StuntRampMarker[] = [];
   private tunnelInfos: ReadonlyArray<TunnelSegmentInfo> = [];
   private radarReliefCanvas: HTMLCanvasElement | null = null;
+  private radarFallbackRelief: HTMLCanvasElement | null = null;
   private radarHeading = 0;
   private radarViewMeters = 280;
   private gpsRoute: GpsRoute | null = null;
   private trafficProvider: ((out: number[]) => void) | null = null;
   private readonly radarTrafficScratch: number[] = [];
   private lastSpeedKph = 0;
-  private lastBiomeLabel = 'EMERALD VALLEY';
+  private lastBiomeLabel = 'POSITANO';
   private mapDragMoved = false;
   private mapPeekOpen = false;
   private mapPeekEl: HTMLElement | null = null;
@@ -1002,6 +1016,7 @@ export class HUD {
   private mapSizePx = 184;
   private mapLeftPx = 18;
   private mapBottomPx = 18;
+  private applyMapLayout: (() => void) | null = null;
   private onKeyDownPeek: ((e: KeyboardEvent) => void) | null = null;
   private onKeyUpPeek: ((e: KeyboardEvent) => void) | null = null;
   private endlessMap: EndlessMapSource | null = null;
@@ -1261,6 +1276,9 @@ export class HUD {
     this.initDraggableResizableMap();
     this.ensureGauge();
     this.ensureMap();
+    // Preheat the shared 2048² static relief in small per-frame slices while
+    // the title screen is up so the minimap and full map rarely have to bake.
+    getSharedRelief(RADAR_RELIEF_RES, this.world, SEA_LEVEL, false);
   }
 
   private must<T extends Element = HTMLElement>(selector: string): T {
@@ -1302,6 +1320,8 @@ export class HUD {
       profileKinds: [...this.mapProfileKinds],
       junctionCount: this.mapJunctionCount,
       circuit: this.endlessMap?.closedLoop === true,
+      reliefRes: this.radarReliefCanvas?.width ?? this.radarFallbackRelief?.width ?? 0,
+      sharedReliefRes: peekSharedRelief()?.width ?? 0,
     };
   }
 
@@ -1439,20 +1459,20 @@ export class HUD {
       const b = telemetry.biome ?? 'valley';
       this.lastBiomeLabel =
         b === 'alpine'
-          ? 'ALPINE PASS'
+          ? 'MONTI LATTARI'
           : b === 'canyon'
-            ? 'RED-ROCK CANYON'
+            ? 'VALLE DI TRAMONTI'
             : b === 'coast'
-              ? 'GOLDEN BAY'
+              ? 'AMALFI COAST'
               : b === 'town'
-                ? 'HILL TOWN'
+                ? 'POSITANO'
                 : b === 'highway'
-                  ? 'COASTAL HWY'
+                  ? 'SS163 AMALFI DRIVE'
                   : b === 'circuit'
                     ? 'HORIZON RING'
                     : b === 'endless'
-                      ? 'ENDLESS HWY'
-                      : 'EMERALD VALLEY';
+                      ? 'ENDLESS HIGHWAY'
+                      : 'VALLE DELLE FERRIERE';
       const px = finiteOr(telemetry.position?.x, 0);
       const pz = finiteOr(telemetry.position?.z, 0);
       const fx = finiteOr(telemetry.forward?.x, 0);
@@ -2814,10 +2834,21 @@ export class HUD {
   }
 
   private ensureRadarRelief(): HTMLCanvasElement {
+    // Once the shared 2048² relief finishes its sliced bake, the driving radar
+    // and the full-screen map read the exact same high-resolution raster.
+    const shared = peekSharedRelief();
+    if (shared) {
+      this.radarReliefCanvas = shared;
+      return shared;
+    }
     if (this.radarReliefCanvas) return this.radarReliefCanvas;
-    // High-resolution satellite hillshade basemap (640px for crisp zoom)
-    this.radarReliefCanvas = bakeSatelliteBasemap(640, this.world, SEA_LEVEL);
-    return this.radarReliefCanvas;
+    // First frames only: keep the radar populated with a quick 640² bake while
+    // the shared high-resolution raster (preheated in the constructor) slices
+    // in the background.
+    if (!this.radarFallbackRelief) {
+      this.radarFallbackRelief = bakeSatelliteBasemap(RADAR_RELIEF_FALLBACK_RES, this.world, SEA_LEVEL);
+    }
+    return this.radarFallbackRelief;
   }
 
   private drawMinimap(px: number, pz: number, fx: number, fz: number, drifting: boolean): void {
@@ -2855,6 +2886,11 @@ export class HUD {
       }
       return;
     }
+
+    // Static profile map raster: built once per topology/profile revision from
+    // the shared road tables, then served from cache on every redraw (the
+    // full-screen map and QA metrics read this same cached raster).
+    this.rebuildMapImage();
 
     // ── Heading-Up Rotating Topographic GPS Radar ──
     const targetHeading = Math.atan2(fx, -fz);
@@ -3117,6 +3153,16 @@ export class HUD {
     if (!corner) return;
 
     const applyLayout = () => {
+      // On touch devices the Broadcast HUD reflows via CSS media queries so the
+      // minimap never owns the thumb-control corners; drop any saved desktop
+      // inline geometry so the stylesheet stays in charge.
+      if (document.body.classList.contains('hd-touch-enabled')) {
+        corner.style.left = '';
+        corner.style.bottom = '';
+        this.mapEl.style.width = '';
+        this.mapEl.style.height = '';
+        return;
+      }
       const maxLeft = Math.max(12, window.innerWidth - this.mapSizePx - 16);
       const maxBottom = Math.max(12, window.innerHeight - this.mapSizePx - 40);
       this.mapLeftPx = Math.max(12, Math.min(maxLeft, this.mapLeftPx));
@@ -3140,6 +3186,8 @@ export class HUD {
       /* ignore storage errors */
     }
     applyLayout();
+    this.applyMapLayout = applyLayout;
+    window.addEventListener('resize', applyLayout);
 
     const saveLayout = () => {
       try {
@@ -3160,6 +3208,7 @@ export class HUD {
     let origBottom = 0;
 
     corner.addEventListener('pointerdown', (e) => {
+      if (document.body.classList.contains('hd-touch-enabled')) return;
       if ((e.target as HTMLElement)?.closest('.bgp-map-resize')) return;
       dragging = true;
       this.mapDragMoved = false;

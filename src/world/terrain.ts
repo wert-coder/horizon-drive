@@ -142,16 +142,16 @@ const DIRT_LIGHT = new THREE.Color(0xa89068);
 const DUST_COLOR = new THREE.Color(0x9b8d6c);
 const SAND_COLOR = new THREE.Color(0xcbbd93);
 const SAND_GOLDEN = new THREE.Color(0xdcb87e);
-const CANYON_SAND = new THREE.Color(0xc27a4d);
-const CANYON_STRATA_A = new THREE.Color(0x9e4b30);
-const CANYON_STRATA_B = new THREE.Color(0xc9814e);
-const CANYON_DUST = new THREE.Color(0xb8764a);
-const ALPINE_SLATE = new THREE.Color(0x4b5563);
-const ALPINE_MOSS = new THREE.Color(0x415648);
+const CANYON_SAND = new THREE.Color(0x9b8f6a);
+const CANYON_STRATA_A = new THREE.Color(0x877c60);
+const CANYON_STRATA_B = new THREE.Color(0xa99c7a);
+const CANYON_DUST = new THREE.Color(0x9a8a68);
+const ALPINE_SLATE = new THREE.Color(0x6f7266);
+const ALPINE_MOSS = new THREE.Color(0x465a40);
 const ROCK_DARK = new THREE.Color(0x5d5a54);
 const ROCK_LIGHT = new THREE.Color(0x9a958a);
 const ROCK_WARM = new THREE.Color(0x8a7a64);
-const SNOW_COLOR = new THREE.Color(0xeef3f8);
+const SNOW_COLOR = new THREE.Color(0xc7c0ab);
 
 const F2 = 0.5 * (Math.sqrt(3) - 1);
 const G2 = (3 - Math.sqrt(3)) / 6;
@@ -1011,7 +1011,8 @@ export class Terrain implements WorldSampler {
       out.lerp(SAND_GOLDEN, sand * (0.42 + coastFactor * 0.45));
     }
 
-    // East / NE Red-Rock Canyon & Arid Badlands biome blend.
+    // East / NE inland valley (Tramonti / Valle delle Ferriere): dry-stone
+    // terraces, chestnut groves and muted limestone scree.
     const canyonMask =
       smoothstep(180, 560, x + n * 160) *
       (1 - smoothstep(-40, 320, z + patch * 140));
@@ -1026,7 +1027,7 @@ export class Terrain implements WorldSampler {
       }
     }
 
-    // West / NW Alpine Highlands biome tint (cool slate & moss).
+    // West / NW Monti Lattari highlands tint (beech forest & limestone karst).
     const alpineMask =
       smoothstep(-220, -680, x + n * 130) *
       (1 - smoothstep(140, 480, z + macro * 120));
@@ -1081,14 +1082,15 @@ export class Terrain implements WorldSampler {
       out.lerp(this.rockScratch, rock);
     }
 
-    // Snow caps: lower snowline in the Alpine NW massif for dramatic contrast!
-    const snowBase = 122 - alpineMask * 56;
+    // Pale weathered karst caps on the highest Monti Lattari ridges (soft
+    // limestone, never snow): the Amalfi Coast has no snowline.
+    const snowBase = 150 - alpineMask * 34;
     const snowLine = snowBase + n * 12 + macro * 10;
-    const peak = smoothstep(snowLine, snowLine + 24, y);
+    const peak = smoothstep(snowLine, snowLine + 26, y);
     if (peak > 0 && canyonMask < 0.35) {
       const snowSlope = 1 - smoothstep(0.24, 0.44, slope);
-      const snow = peak * snowSlope * (0.68 + 0.32 * clamp01(0.5 + patch));
-      if (snow > 0) out.lerp(SNOW_COLOR, snow * 0.94);
+      const snow = peak * snowSlope * (0.62 + 0.32 * clamp01(0.5 + patch));
+      if (snow > 0) out.lerp(SNOW_COLOR, snow * 0.55);
     }
 
     // Subtle large-scale value variation keeps flat plains from looking flat.

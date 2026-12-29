@@ -149,9 +149,10 @@ export function installHelpers() {
       }
       const startX = cx - dx * (runup + reach + 0.02);
       const startZ = cz - dz * (runup + reach + 0.02);
-      if (opts.allowEdge) {
-        if (Math.abs(startX) > 1902 || Math.abs(startZ) > 1902) continue;
-      } else if (Math.abs(startX) > 1870 || Math.abs(startZ) > 1870) {
+      const bound = typeof hd.boundaryInfo === 'function' ? hd.boundaryInfo() : null;
+      const edge = bound ? bound.playableHalf : 3058.8;
+      const maxStart = opts.allowEdge ? edge - 6 : edge - 38;
+      if (Math.abs(startX) > maxStart || Math.abs(startZ) > maxStart) {
         continue;
       }
       const yaw = Math.atan2(dx, dz);

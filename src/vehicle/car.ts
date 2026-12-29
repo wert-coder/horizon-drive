@@ -83,10 +83,10 @@ const MAX_REVERSE_SPEED = 12;
 const FALLBACK_RADIUS = 0.34;
 
 const SURFACE_GRIP: Record<SurfaceType, number> = {
-  asphalt: 1.06,
-  dirt: 0.88,
-  grass: 0.78,
-  sand: 0.68,
+  asphalt: 1,
+  dirt: 0.85,
+  grass: 0.77,
+  sand: 0.65,
 };
 
 /* ------------------------------------------------------------------ */
@@ -112,32 +112,32 @@ const PEAK_BALANCE_F = 0.12;
 const PEAK_BALANCE_R = 0.09;
 /* Per-axle tyre curve: wider controllable slip plateau so drifting breaks away
  * progressively and holds clean countersteer angles. */
-const TIRE_PEAK_SLIP_F = 0.095;
-const TIRE_PEAK_SLIP_R = 0.088;
-const TIRE_PLATEAU = 0.86;
-const TIRE_FALLOFF = 0.14;
+const TIRE_PEAK_SLIP_F = 0.082;
+const TIRE_PEAK_SLIP_R = 0.066;
+const TIRE_PLATEAU = 0.8;
+const TIRE_FALLOFF = 0.22;
 /* Yaw inertia scales with wheelbase^2 and inversely with yawResponse. */
-const YAW_INERTIA_FACTOR = 0.185;
+const YAW_INERTIA_FACTOR = 0.19;
 const YAW_INERTIA_REF_RESPONSE = 24;
 /* Drivetrain / brakes. Balanced front bias enables crisp trail-braking turn-in. */
 const DRIVE_FRONT_BASE = 1.0;
 const DRIVE_FRONT_GAIN = 0.14;
 const DRIVE_FRONT_MAX = 0.42;
-const BRAKE_BIAS_FRONT = 0.63;
-const BRAKE_ABS = 0.94;
+const BRAKE_BIAS_FRONT = 0.68;
+const BRAKE_ABS = 0.96;
 /* Handbrake: crisp hairpin initiation with controllable rear swing. */
-const HANDBRAKE_FORCE_LIMIT = 0.78;
+const HANDBRAKE_FORCE_LIMIT = 0.85;
 const HANDBRAKE_FORCE_BLEND = 1.2;
-const HANDBRAKE_RELEASE_MULT = 2.6;
+const HANDBRAKE_RELEASE_MULT = 2.4;
 const HANDBRAKE_DRIVE_CUT = 1.0;
-const HANDBRAKE_YAW_ASSIST = 0.24;
+const HANDBRAKE_YAW_ASSIST = 0.18;
 /* Stability control: lets fun drifts breathe before gently catching snap spins. */
-const ESC_SLIP_START = 0.14;
-const ESC_SLIP_RANGE = 0.20;
-const ESC_SPEED_START = 22;
-const ESC_SPEED_RANGE = 32;
-const ESC_SPEED_AUTH = 0.82;
-const ESC_YAW_RATE = 12;
+const ESC_SLIP_START = 0.09;
+const ESC_SLIP_RANGE = 0.14;
+const ESC_SPEED_START = 18;
+const ESC_SPEED_RANGE = 28;
+const ESC_SPEED_AUTH = 1.0;
+const ESC_YAW_RATE = 18;
 const ESC_HANDBRAKE_RELIEF = 1.0;
 /* Steering at speed + low-speed tyre behaviour. */
 const STEER_SPEED_LOCK = 0.5;
@@ -1310,8 +1310,9 @@ export class Car {
   /** Current effective top-speed cap after damage stage (km/h). */
   getSpeedCapKph(): number {
     const fx = stageEffects(stageFor(this.hp, this.spec.maxHp));
+    const zoneTop = 1 - 0.14 * clamp(this.zoneDamage.engine, 0, 1);
     const base = this.boosting ? this.spec.boostSpeedKph : this.spec.topSpeedKph;
-    return Math.max(0, base * fx.topSpeed);
+    return Math.max(0, base * fx.topSpeed * zoneTop);
   }
 
   isWrecked(): boolean {
@@ -1363,6 +1364,7 @@ export class Car {
       return;
     }
     if (!this.wrecked && Math.abs(this.hp - v) <= 0.05) return;
+    if (v > this.hp + 0.5) this.clearZoneDamage();
     this.hp = v;
     this.wrecked = false;
     this.wreckCause = null;
@@ -1403,6 +1405,7 @@ export class Car {
     this.invulnUntil = -1;
     this.leakRateNow = 0;
     this.damageSide = 1;
+    this.clearZoneDamage();
     this.boost = 1;
     this.boostLocked = false;
     this.lastDamageVisual = -1;
@@ -1412,9 +1415,38 @@ export class Car {
     else this.syncTelemetry();
   }
 
+  /** Clear panel/engine zone damage (new run, repair, respawn). */
+  private clearZoneDamage(): void {
+    this.zoneDamage.front = 0;
+    this.zoneDamage.rear = 0;
+    this.zoneDamage.left = 0;
+    this.zoneDamage.right = 0;
+    this.zoneDamage.engine = 0;
+  }
+
   /** Restore full health and clear the wrecked state without moving. */
   repairFull(): void {
     this.setHp(this.spec.maxHp);
+  }
+
+  /**
+   * QA/debug: overwrite panel/engine zone damage (clamped 0..1) so tests can
+   * verify zone physics without staging a sequence of real collisions.
+   */
+  debugSetZoneDamage(zones: {
+    front?: number;
+    rear?: number;
+    left?: number;
+    right?: number;
+    engine?: number;
+  }): void {
+    const z = this.zoneDamage;
+    if (zones.front !== undefined) z.front = clamp(finite(zones.front, 0), 0, 1);
+    if (zones.rear !== undefined) z.rear = clamp(finite(zones.rear, 0), 0, 1);
+    if (zones.left !== undefined) z.left = clamp(finite(zones.left, 0), 0, 1);
+    if (zones.right !== undefined) z.right = clamp(finite(zones.right, 0), 0, 1);
+    if (zones.engine !== undefined) z.engine = clamp(finite(zones.engine, 0), 0, 1);
+    this.syncTelemetry();
   }
 
   /** Direct HP set for save restore / respawn (clamped 0..maxHp). */
@@ -1428,6 +1460,7 @@ export class Car {
     this.wrecked = false;
     this.wreckCause = null;
     this.leakRateNow = 0;
+    this.clearZoneDamage();
     this.applyDamageVisual(true);
     this.syncTelemetry();
   }
@@ -1636,6 +1669,11 @@ export class Car {
     const savedInvuln = this.invulnUntil;
     const savedLeak = this.leakRateNow;
     const savedSide = this.damageSide;
+    const savedZoneFront = this.zoneDamage.front;
+    const savedZoneRear = this.zoneDamage.rear;
+    const savedZoneLeft = this.zoneDamage.left;
+    const savedZoneRight = this.zoneDamage.right;
+    const savedZoneEngine = this.zoneDamage.engine;
     const cvx = finite(spec.colliderVx ?? 0, 0);
     const cvz = finite(spec.colliderVz ?? 0, 0);
     const kind: ColliderKind = spec.kind ?? 'traffic';
@@ -1710,6 +1748,11 @@ export class Car {
     this.invulnUntil = savedInvuln;
     this.leakRateNow = savedLeak;
     this.damageSide = savedSide;
+    this.zoneDamage.front = savedZoneFront;
+    this.zoneDamage.rear = savedZoneRear;
+    this.zoneDamage.left = savedZoneLeft;
+    this.zoneDamage.right = savedZoneRight;
+    this.zoneDamage.engine = savedZoneEngine;
     this.lastDamageVisual = -1;
     this.applyDamageVisual(true);
     this.syncTelemetry();
@@ -1879,11 +1922,6 @@ export class Car {
     this.absActive = false;
     this.tcsActive = false;
     this.escActive = false;
-    this.zoneDamage.front = 0;
-    this.zoneDamage.rear = 0;
-    this.zoneDamage.left = 0;
-    this.zoneDamage.right = 0;
-    this.zoneDamage.engine = 0;
     this.driftAngleDeg = 0;
     this.gLatNow = 0;
     this.gLongNow = 0;
@@ -1993,8 +2031,28 @@ export class Car {
     const maxHp = spec.maxHp;
     const stage = stageFor(this.hp, maxHp);
     const fxStage = stageEffects(stage);
-    const damagePower = fxStage.power;
-    const steerPull = this.damageSide * fxStage.steerPull;
+    /* Zone damage refines the stage-wide effects by where impacts actually
+       landed: a battered engine bay loses extra power/top speed and leaks
+       faster, bent front bodywork pulls and blunts steering, crushed rear
+       panels weaken rear braking, and side impacts add drag. Bounded so the
+       healthy-car handling and stage monotonicity stay untouched. */
+    const zones = this.zoneDamage;
+    const engineZone = clamp(zones.engine, 0, 1);
+    const frontZone = clamp(zones.front, 0, 1);
+    const rearZone = clamp(zones.rear, 0, 1);
+    const sideZone = clamp(
+      Math.max(zones.left, zones.right) + 0.5 * Math.min(zones.left, zones.right),
+      0,
+      1,
+    );
+    const damagePower = fxStage.power * (1 - 0.22 * engineZone);
+    const zoneTopSpeed = fxStage.topSpeed * (1 - 0.14 * engineZone);
+    const zoneBrake = fxStage.brake * (1 - 0.12 * frontZone) * (1 - 0.1 * rearZone);
+    const zoneSteer = 1 - 0.22 * frontZone;
+    const sideDrag = 0.45 * sideZone;
+    const steerPull =
+      this.damageSide * (fxStage.steerPull + 0.032 * frontZone) +
+      0.028 * (zones.right - zones.left);
 
     const avgGround = this.sampleWheels(this.pos.x, this.pos.z, this.yaw);
     const startCenter = this.world.heightAt(this.pos.x, this.pos.z);
@@ -2098,7 +2156,7 @@ export class Car {
      * axle slip angles below. */
     const speedLock = 1 - STEER_SPEED_LOCK * clamp(speedAbs / 60, 0, 1);
     const damageSteer = 1 - 0.2 * (1 - damagePower);
-    const maxSteer = spec.maxSteer * damageSteer * speedLock;
+    const maxSteer = spec.maxSteer * damageSteer * zoneSteer * speedLock;
     const steerInput = clamp(controls.steer, -1, 1) * maxSteer;
     const steerTarget = clamp(steerInput + steerPull * maxSteer, -maxSteer, maxSteer);
     const steerResponse =
@@ -2188,8 +2246,10 @@ export class Car {
     const speedTerm = clamp((speedAbs / spec.downforceRefSpeed) ** 2, 0, 1);
     const downforce = spec.downforceAccel * speedTerm;
     const latCapTotal = (spec.latAccelMax + downforce) * grip;
-    const capFTotal = latCapTotal * wF * (1 + GRIP_BALANCE_GAIN * balance);
-    const capRTotal = latCapTotal * wR * (1 - GRIP_BALANCE_GAIN * balance);
+    const capFTotal =
+      latCapTotal * wF * (1 + GRIP_BALANCE_GAIN * balance) * (1 - 0.12 * frontZone);
+    const capRTotal =
+      latCapTotal * wR * (1 - GRIP_BALANCE_GAIN * balance) * (1 - 0.16 * rearZone);
     this.frontWeight = wF;
     this.axleCapF = capFTotal;
     this.axleCapR = capRTotal;
@@ -2226,7 +2286,7 @@ export class Car {
           (wantBoost ? spec.boostTraction : 0);
         this.tcsActive = raw > traction + 0.6 && grounded && speedAbs > 2.5;
         if (raw > traction) raw = traction;
-        if (wantBoost) raw += spec.boostAccel * throttle;
+        if (wantBoost) raw += spec.boostAccel * throttle * (1 - 0.4 * engineZone);
         const frontShare = clamp(
           (spec.tractionCap - spec.engineAccel * 0.6 - DRIVE_FRONT_BASE) * DRIVE_FRONT_GAIN,
           0,
@@ -2253,7 +2313,7 @@ export class Car {
       if (vF > 0.6) {
         // Dynamic rotor heat subtly increases brake fade under prolonged heavy braking
         const fade = 1 - Math.max(0, this.brakeTemp - 0.65) * 0.32;
-        const demand = spec.brakeAccel * fxStage.brake * fade * brake * (0.7 + 0.3 * grip);
+        const demand = spec.brakeAccel * zoneBrake * fade * brake * (0.7 + 0.3 * grip);
         const fCap = capFTotal * BRAKE_ABS;
         const rCap = capRTotal * BRAKE_ABS;
         absTriggered = demand * BRAKE_BIAS_FRONT > fCap * 0.92 && grounded && vF > 4.5;
@@ -2319,11 +2379,14 @@ export class Car {
     }
     aLong -= spec.drag * vF * Math.abs(vF);
     if (speedAbs > 0.05) aLong -= Math.sign(vF) * spec.rolling;
+    if (speedAbs > 0.4 && sideDrag > 0.001) {
+      aLong -= Math.sign(vF) * sideDrag * clamp(speedAbs / 8, 0.25, 1);
+    }
 
     const topCap =
       this.wrecked
         ? 0
-        : ((wantBoost ? spec.boostSpeedKph : spec.topSpeedKph) / 3.6) * fxStage.topSpeed;
+        : ((wantBoost ? spec.boostSpeedKph : spec.topSpeedKph) / 3.6) * zoneTopSpeed;
     if (!this.wrecked) {
       if (vF > topCap) aLong -= (vF - topCap) * 5;
       if (vF < -MAX_REVERSE_SPEED) aLong += (-MAX_REVERSE_SPEED - vF) * 5;
@@ -2548,7 +2611,12 @@ export class Car {
     /* ---------------- Passive damage over time ---------------- */
     if (!this.wrecked && !this.serverDamage) {
       const speedKphNow = this.speed * 3.6;
-      const leakNow = leakRate(this.hp, maxHp, speedKphNow, spec.leakRate);
+      const leakNow = leakRate(
+        this.hp,
+        maxHp,
+        speedKphNow,
+        spec.leakRate * (1 + 0.8 * clamp(this.zoneDamage.engine, 0, 1)),
+      );
       const wearNow = wearRate(
         this.hp,
         maxHp,
@@ -3890,15 +3958,18 @@ export class Car {
     const speed = Math.hypot(this.vel.x, this.vel.z);
     const grounded = !this.airborne;
     const stage = stageFor(this.hp, this.spec.maxHp);
+    const engineZone = clamp(this.zoneDamage.engine, 0, 1);
     const smokeRate = this.wrecked
       ? 24
       : stage === 'critical'
-        ? 10
+        ? 10 + 5 * engineZone
         : stage === 'heavy'
-          ? 3.5
+          ? 3.5 + 5.5 * engineZone
           : stage === 'moderate'
-            ? 1.1
-            : 0;
+            ? 1.1 + 4 * engineZone
+            : engineZone > 0.5
+              ? (engineZone - 0.5) * 7
+              : 0;
     if (dt > 0 && smokeRate > 0) {
       this.smokeIdleAccum += smokeRate * dt;
       while (this.smokeIdleAccum >= 1) {
@@ -3908,8 +3979,15 @@ export class Car {
     } else if (dt > 0) {
       this.smokeIdleAccum = 0;
     }
-    /* Engine fire: critical cars burn; wrecked cars are a fire/smoke cloud. */
-    const fireRate = this.wrecked ? 17 : stage === 'critical' ? 6.5 : 0;
+    /* Engine fire: critical cars burn (a wrecked engine bay burns hotter);
+       wrecked cars are a fire/smoke cloud. */
+    const fireRate = this.wrecked
+      ? 17
+      : stage === 'critical'
+        ? 6.5 + 4 * engineZone
+        : stage === 'heavy' && engineZone > 0.8
+          ? (engineZone - 0.8) * 14
+          : 0;
     if (dt > 0 && fireRate > 0) {
       this.fireAccum += fireRate * dt;
       while (this.fireAccum >= 1) {

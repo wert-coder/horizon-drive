@@ -15,12 +15,12 @@ import type { BiomeId, CarTelemetry, SpeedUnits, StuntRampMarker } from '../core
  */
 
 const BIOME_LABELS: Record<BiomeId, string> = {
-  alpine: 'Ravello Alps',
-  canyon: 'Red-Rock Canyon',
-  coast: 'Amalfi Coast',
-  valley: 'Olive Valley',
-  town: 'Positano Harbor',
-  highway: 'Coastal Corniche',
+  alpine: 'Monti Lattari · Ravello',
+  canyon: 'Valle di Tramonti',
+  coast: 'Amalfi Coast · SS163',
+  valley: 'Valle delle Ferriere',
+  town: 'Positano',
+  highway: 'SS163 Amalfi Drive',
   circuit: 'Horizon Ring',
   endless: 'Endless Highway',
 };
@@ -95,7 +95,7 @@ export class TelemetryOverlay {
       <div class="bgp-timing">
         <div class="bgp-timing-cell bgp-timing-brand">
           <span class="bgp-brand-dot" aria-hidden="true"></span>
-          <span class="bgp-brand-name">HORIZON GP</span>
+          <span class="bgp-brand-name">HORIZON DRIVE</span>
         </div>
         <div class="bgp-timing-cell">
           <span class="bgp-k">TIME</span>

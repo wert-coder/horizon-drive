@@ -178,6 +178,9 @@ const world: WorldSampler = {
     if (circuit.active) return circuit.heightAt(x, z);
     return endless.active ? endless.heightAt(x, z) : terrain.baseHeightAt(x, z);
   },
+  staticReliefAt(x, z) {
+    return terrain.baseHeightAt(x, z);
+  },
   biomeAt(x, z) {
     if (circuit.active) return 'circuit';
     if (endless.active) return 'endless';
@@ -290,8 +293,8 @@ const worldMap = new WorldMapOverlay(hudRoot, world, roads, gps, terrain.seaLeve
     else hud.toastInstant('GPS CLEARED');
   },
   onFastTravel: (x, z) => {
-    if (circuit.active || endless.active || mpInWorld) {
-      hud.toastInstant('FAST TRAVEL UNAVAILABLE');
+    if (circuit.active || endless.active || mpInWorld || sprint.isActive()) {
+      hud.toastInstant('FAST TRAVEL LOCKED');
       return;
     }
     const pose = gps.nearestRoadPose(x, z);
@@ -304,6 +307,7 @@ const worldMap = new WorldMapOverlay(hudRoot, world, roads, gps, terrain.seaLeve
   },
   onClose: () => {
     worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+    input.blocked = worldMap.isOpen();
   },
 });
 worldMap.setRampMarkers(rampMarkers);
@@ -314,8 +318,15 @@ function toggleWorldMap(): void {
   if (mode !== 'playing' || mpInWorld || endless.active || circuit.active) return;
   const open = !worldMap.isOpen();
   const t = car.telemetry;
-  const yaw = Math.atan2(t.forward.x, -t.forward.z);
+  const yaw = Math.atan2(t.forward.x, t.forward.z);
+  // Viewing the map is allowed mid-Sprint, but fast travel would cheat the
+  // timed gate run, so lock teleport travel whenever a timed run is live.
+  const travelLocked = sprint.isActive() || circuit.active || endless.active || mpInWorld || mode !== 'playing';
+  worldMap.setTravelAllowed(!travelLocked, sprint.isActive() ? 'FAST TRAVEL LOCKED · HORIZON SPRINT' : 'FAST TRAVEL LOCKED');
   worldMap.setOpen(open, t.position.x, t.position.z, yaw);
+  // The map overlay owns the keyboard while open (M/Esc close it, C centres
+  // on the car, R resets the view) — never also pause, mute or reset the car.
+  input.blocked = worldMap.isOpen();
 }
 
 hud.setOnMapClick(() => toggleWorldMap());
@@ -1084,7 +1095,9 @@ function continueGame(): void {
 /** Which run context the player is currently in (survives Game Over). */
 function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' | 'race' {
   if (mpInWorld) return 'race';
-  if (sprint.isActive()) return 'sprint';
+  // Finished sprints keep their own restart copy until another mode takes
+  // over (sprint.stop()), so Esc/R after the finish card retries the sprint.
+  if (sprint.isEngaged()) return 'sprint';
   if (circuit.active) return 'time-trial';
   if (endless.active) return 'endless';
   return 'free';
@@ -1092,7 +1105,10 @@ function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' | 'race' 
 
 function pauseGame(): void {
   if (mode !== 'playing') return;
-  if (worldMap.isOpen()) worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+  if (worldMap.isOpen()) {
+    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+    input.blocked = false;
+  }
   mode = 'paused';
   menus.showPause(activeRunMode());
   audio.setPaused(true);
@@ -1255,7 +1271,7 @@ input.onReset = () => {
     hud.toast('WRECKED');
     return;
   }
-  if (sprint.isActive()) {
+  if (sprint.isEngaged()) {
     startSprint();
     return;
   }
@@ -1302,6 +1318,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && worldMap.isOpen()) {
     e.preventDefault();
     worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
+    input.blocked = false;
     return;
   }
   if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -1637,6 +1654,13 @@ declare global {
         impactYawRate: number;
       };
       setHp(hp: number): number;
+      setZoneDamage(zones: {
+        front?: number;
+        rear?: number;
+        left?: number;
+        right?: number;
+        engine?: number;
+      }): { front: number; rear: number; left: number; right: number; engine: number };
       setInvuln(seconds: number): number;
       saveNow(): boolean;
       mapDebug(): unknown;
@@ -1645,6 +1669,17 @@ declare global {
       setTrafficEnabled(enabled: boolean): boolean;
       garageSelect(vehicleId: string, paint?: number): boolean;
       garagePreviewState(): ShowroomState;
+      worldMapState(): {
+        open: boolean;
+        zoom: number;
+        scale: number;
+        cx: number;
+        cy: number;
+        selected: string | null;
+        routeDistanceM: number;
+        travelAllowed: boolean;
+        pins: number;
+      };
       timeTrialStart(): RaceState;
       raceRestart(): RaceState;
       raceState(): RaceState;
@@ -2142,6 +2177,17 @@ window.__HD__ = {
     car.setHp(hp);
     return car.getHp();
   },
+  setZoneDamage: (zones) => {
+    car.debugSetZoneDamage(zones);
+    const z = car.telemetry.zoneDamage;
+    return {
+      front: z?.front ?? 0,
+      rear: z?.rear ?? 0,
+      left: z?.left ?? 0,
+      right: z?.right ?? 0,
+      engine: z?.engine ?? 0,
+    };
+  },
   setInvuln: (seconds) => {
     car.setInvulnerable(seconds);
     return car.getInvulnSeconds();
@@ -2231,6 +2277,7 @@ window.__HD__ = {
     return car.getVehicleId() === garageVehicle;
   },
   garagePreviewState: () => showroom.getState(),
+  worldMapState: () => worldMap.getDebugState(),
   timeTrialStart: () => {
     startTimeTrial();
     return race.getState();

@@ -196,10 +196,10 @@ const solidWorld = await page.evaluate(() => {
   };
 });
 check(
-  'visible boundary barrier ring: 4 full-height capsules at ±1908',
+  'visible boundary barrier ring: 4 full-height capsules at ±3060',
   solidWorld.boundary === 4 &&
-    solidWorld.b.limit === 1908 &&
-    solidWorld.b.playableHalf === 1906.8 &&
+    solidWorld.b.limit === 3060 &&
+    solidWorld.b.playableHalf === 3058.8 &&
     solidWorld.boundaryMinY <= -100 &&
     solidWorld.boundaryMaxY >= 300,
   JSON.stringify(solidWorld),

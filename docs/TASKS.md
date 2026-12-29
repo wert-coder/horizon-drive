@@ -366,18 +366,48 @@ Release train (2026-12-26):
 
 Surfaced during the post-reconciliation-fix 20-run serial `qa:race` batch:
 3 of 20 runs failed in these unrelated checks; all three passed on isolated
-rerun (102/102). Investigate and classify as test timing vs player-visible
-bug before any production release; no fix applied yet.
+rerun (102/102). Both were fixed in code on `fix/w23-qa-01-02`, merged into
+`feat/broadcast-relaunch` (not yet on `main` / production).
 
-- [ ] W23-QA-01 Driver name arrived as `QuickC` instead of `QuickCat` — run
+- [x] W23-QA-01 Driver name arrived as `QuickC` instead of `QuickCat` — run
       16 failed 3 browser checks (third-driver roster, READY broadcast,
       remote body styles) after the joining client was recorded as `QuickC`;
-      passed on rerun (102/102). Classify as test timing vs player-visible
-      name/input bug before release.
-- [ ] W23-QA-02 Raw WebSocket reconnect `W22-G2` timed out — runs 17–18 failed
+      passed on rerun (102/102). Fixed on `feat/broadcast-relaunch` via
+      `fix/w23-qa-01-02` (`e338d69`, menu focus fix); `qa:race` 102/102.
+- [x] W23-QA-02 Raw WebSocket reconnect `W22-G2` timed out — runs 17–18 failed
       with `timeout waiting for G2 state accepted (W22-G2) after []` in the
-      raw reconnect check; passed on rerun (102/102). Classify as test timing
-      vs player-visible reconnect bug before release.
+      raw reconnect check; passed on rerun (102/102). Fixed on
+      `feat/broadcast-relaunch` via `fix/w23-qa-01-02` (`9b93b9d`, worker
+      alarm loop kept strictly in the future); `qa:race` 102/102.
+
+## Broadcast Relaunch — `feat/broadcast-relaunch` (awaiting approval)
+
+Plan: `docs/plans/relaunch-realism.md`. Handoff:
+`docs/handoffs/broadcast-relaunch.md`. Branch based on `main` `274af5d`;
+`main` and production untouched.
+
+- [x] RL-01 Import Browser GP Broadcast UI base; rebrand visible UI from the
+      zip's "HORIZON GP" to HORIZON DRIVE (title lockup + HUD strip); remove
+      Google Fonts; keep worker/wrangler/QA/docs/saves; restore
+      handling/bridge constants; disable stunts; ±3060 boundary.
+- [x] RL-02 Phone layout: compact title fits all actions above the fold,
+      saved-title landscape overflow fixed, radar reflows off touch controls,
+      phone results fonts raised (8 rows fit 844×390 and 390×844).
+- [x] RL-03 Shared 2048² Amalfi relief: incremental slice-baked job, open-sea
+      flood fill, shared by driving radar + world map; `staticReliefAt` so
+      background bakes stay static; map opens in ~11 ms after preheat.
+- [x] RL-04 World map + cartography: 17 landmarks + 3 gallerie pins, SS163 ×3,
+      SS366, SP1, SP2, SP7, SP208 shields, real biome/HUD names, keyboard
+      map controls (`M` map, `N` mute, `U` units, `Esc` closes without pause).
+- [x] RL-05 Zone damage physics + QA checks; collisionProbe side-effect free;
+      zone reset on fresh runs/heals.
+- [x] RL-06 Endings audit: sprint `isEngaged()` finish-state fix, pause/Game
+      Over copy, `R`/`T` retry, legends (`M MAP`), results readability.
+- [x] RL-07 Verification: `check`, `check:worker`, `test:worker` 2/2, `build`,
+      serial local matrix (smoke, aaa, lanes, crash, damage 48, handling,
+      endless, sprint, garage, circuit, pov, mobile, roads, solid, preview,
+      visual) + `qa:race` 102/102 (`qa-race.mjs` untouched).
+- [ ] RL-08 Merge to `main` + deploy — awaiting explicit user approval.
 
 ## Wave 12–14 — v0.6.0 foundation (damage & Game Over)
 

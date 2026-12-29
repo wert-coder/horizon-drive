@@ -33,21 +33,21 @@ export interface TunnelSpec {
 export const TUNNEL_SPECS: ReadonlyArray<TunnelSpec> = [
   {
     id: 'tunnel-west',
-    name: 'Capo West Rock Tunnel',
+    name: 'Galleria di Praiano',
     splineId: 'highway',
     startFrac: 0.455,
     endFrac: 0.492,
   },
   {
     id: 'tunnel-north',
-    name: 'Monte Alto Tunnel',
+    name: 'Galleria di Furore',
     splineId: 'highway',
     startFrac: 0.725,
     endFrac: 0.768,
   },
   {
     id: 'tunnel-alpine',
-    name: 'Ravello Cliff Tunnel',
+    name: 'Galleria di Ravello',
     splineId: 'mountain',
     startFrac: 0.52,
     endFrac: 0.585,

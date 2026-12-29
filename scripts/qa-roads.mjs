@@ -536,12 +536,12 @@ if (staticData) {
   );
   const ids = A.splines.map((s) => s.id);
   check(
-    'static road network loaded (4 loops + 6 connectors)',
-    A.splines.length === 10 &&
+    'static road network loaded (4 loops + 8 connectors)',
+    A.splines.length === 12 &&
       ['highway', 'mountain', 'town', 'valley'].every(
         (id) => A.splines.find((s) => s.id === id)?.closed === true,
       ) &&
-      A.splines.filter((s) => !s.closed).length === 6,
+      A.splines.filter((s) => !s.closed).length === 8,
     `${A.splines.length} splines: ${ids.join(', ')}`,
   );
 
@@ -669,7 +669,7 @@ if (staticData) {
 
   // --------------------------- B checks ------------------------------------
   const B = staticData;
-  check('junction topology populated', B.topology.length === 12, `${B.topology.length} junction records`);
+  check('junction topology populated', B.topology.length === 16, `${B.topology.length} junction records`);
 
   const badOpen = B.openings.filter(
     (o) =>

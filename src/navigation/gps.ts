@@ -42,17 +42,25 @@ interface GraphNode {
 const SAMPLE_SPACING_M = 48;
 const JUNCTION_LINK_M = 42;
 
-/** Curated destinations aligned to the 6.4 km Amalfi Coastal Peninsula. */
+/** Curated destinations aligned to the Amalfi Coast road network (Positano → Vietri sul Mare). */
 export const ISLAND_LANDMARKS: ReadonlyArray<MapLandmark> = [
-  { id: 'lm-harbor', name: 'Harbor Promenade', kind: 'town', x: 0, z: 380 },
-  { id: 'lm-campanile', name: 'Campanile Square', kind: 'town', x: 115, z: 560 },
-  { id: 'lm-bridge', name: 'Bay Suspension Bridge', kind: 'coast', x: 0, z: 1495 },
-  { id: 'lm-lighthouse', name: 'East Lighthouse', kind: 'coast', x: 1780, z: 980 },
-  { id: 'lm-ravello', name: 'Ravello Switchbacks', kind: 'alpine', x: -1120, z: -720 },
-  { id: 'lm-rally-west', name: "Eagle's Ridge Rally", kind: 'alpine', x: -1920, z: -410 },
-  { id: 'lm-canyon', name: 'Red-Rock Canyon', kind: 'canyon', x: 1140, z: -680 },
-  { id: 'lm-rally-east', name: 'Red-Rock Dust Pass', kind: 'canyon', x: 1880, z: -600 },
-  { id: 'lm-corniche', name: 'North Corniche', kind: 'landmark', x: 0, z: -1980 },
+  { id: 'lm-harbor', name: 'Positano · Spiaggia Grande', kind: 'town', x: 0, z: 380 },
+  { id: 'lm-campanile', name: 'Positano · Santa Maria Assunta', kind: 'town', x: 115, z: 560 },
+  { id: 'lm-praiano', name: 'Praiano', kind: 'town', x: -562, z: 56 },
+  { id: 'lm-furore', name: 'Furore · Fiordo', kind: 'town', x: -1113, z: -1595 },
+  { id: 'lm-bridge', name: 'Viadotto della Costiera', kind: 'coast', x: 0, z: 1495 },
+  { id: 'lm-lighthouse', name: 'Conca dei Marini · Capo', kind: 'coast', x: 1780, z: 980 },
+  { id: 'lm-ravello', name: 'Ravello · Villa Rufolo', kind: 'alpine', x: -1120, z: -720 },
+  { id: 'lm-scala', name: 'Scala', kind: 'town', x: -1520, z: -980 },
+  { id: 'lm-rally-west', name: 'Agerola · Monte Lattari', kind: 'alpine', x: -1920, z: -410 },
+  { id: 'lm-canyon', name: 'Tramonti', kind: 'canyon', x: 1140, z: -680 },
+  { id: 'lm-rally-east', name: 'Valle delle Ferriere', kind: 'canyon', x: 1880, z: -600 },
+  { id: 'lm-atrani', name: 'Atrani', kind: 'town', x: 0, z: -1000 },
+  { id: 'lm-corniche', name: 'Amalfi · Cattedrale di Sant\'Andrea', kind: 'landmark', x: 0, z: -1980 },
+  { id: 'lm-minori', name: 'Minori', kind: 'town', x: 1050, z: 323 },
+  { id: 'lm-maiori', name: 'Maiori', kind: 'town', x: 1750, z: 323 },
+  { id: 'lm-cetara', name: 'Cetara', kind: 'town', x: 1980, z: 300 },
+  { id: 'lm-vietri', name: 'Vietri sul Mare', kind: 'town', x: 2230, z: 380 },
 ];
 
 export class GpsRouter {

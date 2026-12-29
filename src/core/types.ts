@@ -17,6 +17,12 @@ export interface WorldSampler {
   surfaceAt(x: number, z: number): SurfaceType;
   /** Cheap terrain-only height for the minimap relief basemap (no road blend). */
   reliefAt?(x: number, z: number): number;
+  /**
+   * Static base-terrain height for shared cartographic relief rasters: always
+   * the static island regardless of the active streaming mode (endless /
+   * circuit), so a background bake never mixes geometry from two worlds.
+   */
+  staticReliefAt?(x: number, z: number): number;
   /** Optional geographic biome id for telemetry, grip nuance and minimap tint. */
   biomeAt?(x: number, z: number): BiomeId;
   /** Optional stunt ramp surface query for ballistic airtime launches. */

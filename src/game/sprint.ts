@@ -151,7 +151,7 @@ const OVERLAY_HTML = `
           <span class="sp-card-best">0:00.000</span>
           <span class="sp-newbest" hidden>NEW BEST</span>
         </div>
-        <div class="sp-card-hint">Press T to race again &middot; Esc for menu</div>
+        <div class="sp-card-hint">Press T or R to race again &middot; Esc for menu</div>
       </div>
     </section>
   </div>
@@ -734,6 +734,16 @@ export class SprintMode {
 
   isActive(): boolean {
     return this.status === 'running';
+  }
+
+  /**
+   * True while the sprint owns the run: live gates or the 8 s finish card /
+   * post-finish cruise. Pause copy, restart and Game Over keep the Sprint
+   * context until another mode (or the title) calls stop(); the timed-run
+   * fast-travel lock still keys off the stricter `isActive()`.
+   */
+  isEngaged(): boolean {
+    return this.status === 'running' || this.status === 'finished';
   }
 
   /** Hide/show the gate meshes when another world mode takes over. */

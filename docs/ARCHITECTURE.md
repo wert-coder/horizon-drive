@@ -45,9 +45,14 @@ src/
     sprint.ts           Horizon Sprint gates, timing, overlay, best time
     endless.ts          infinite streamed highway, 40-car lane-disciplined traffic, local map source
     sprint.css          Sprint overlay styles
+  navigation/gps.ts     Amalfi landmark catalog (17 landmarks + 3 gallerie), route planner with distance/ETA
+  world/amalfi.ts       Amalfi landmark set, gallerie/tunnel info, village dressing
+  world/satellite-map.ts shared 2048² satellite-hillshade relief job (height grid → open-sea flood fill → colour → decoration), shared relief cache, vector road-network renderer
   ui/
-    hud.ts              speedo, minimap, clock, drift score, toasts, race + multiplayer race HUD
+    hud.ts              speedo, minimap, clock, drift score, toasts, race + multiplayer race HUD (Broadcast shell: timing strip, telemetry dash, heading-up radar)
+    world-map.ts        full-screen Amalfi Coast map overlay (M): shared relief basemap, pan/zoom 1–4.5×, pins/selection, GPS route, fast travel, legend/scale/north/coords
     menus.ts            title/pause/settings/garage/multiplayer setup/lobby/leave views
+    broadcast.css       Broadcast overlay styling (title/pause/phone overrides, system font stacks)
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
@@ -1016,3 +1021,40 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   geometry/colliders/physics/rules untouched (consumes M6 environments and
   PF-01/PF-02 outputs). New `qa:render` + `scripts/render-budgets.mjs` +
   additive `__HD__.renderDebug()`; tasks `RV-00…RV-06`.
+
+## Broadcast relaunch (`feat/broadcast-relaunch`, awaiting approval)
+
+- **Branding**: the zip base was a "Browser GP" broadcast-style demo badged
+  "HORIZON GP"; the relaunch restores the product name — title lockup
+  HORIZON / DRIVE and HUD timing-strip brand HORIZON DRIVE. `.bgp-*` class
+  names are kept as internal design-system identifiers only.
+- **Shared cartographic relief** (`src/world/satellite-map.ts`): the 2048²
+  Amalfi satellite-hillshade raster is an incremental `SatelliteReliefJob`
+  (height grid → open-sea flood fill from the border so enclosed basins stay
+  terraced valley → per-row colour → Positano rooftops/lighthouse →
+  optional roads). `getSharedRelief(size, world, seaLevel, finishNow)` keeps
+  one shared canvas: with `finishNow = false` it runs a ~5 ms per-frame slice
+  bake (started by the HUD constructor while the title is up) and returns the
+  canvas once ready; `finishNow = true` (world map) completes any pending work
+  synchronously. `peekSharedRelief()` is the allocation-free readiness check
+  used by the HUD radar, which shows a 640² fallback relief for the first
+  frames. Bakes sample `WorldSampler.staticReliefAt` (static base terrain) so
+  an endless/circuit mode can never leak geometry into the static relief.
+  `src/ui/world-map.ts` draws vector roads, tunnels, viaduct and the SS163 ×3
+  / SS366 / SP1 / SP2 / SP7 / SP208 shields + graticule over the shared
+  relief; the radar draws live vector roads and GPS route over it. World map
+  keyboard: `M`/`Esc` close, `Tab` cycle, `Enter` route, `F` fast travel,
+  `X` clear, `R`/`0` reset view, `C` centre; `Input.blocked` keeps the map
+  owning keys while open (`Esc` never pauses/mutes). Global keys: `M` world
+  map, `N` mute, `U` units, `T` sprint, `R` reset.
+- **Zone damage** (`src/vehicle/car.ts`): per-corner/zone accumulators
+  `{front, rear, left, right, engine}` (0..1) refine stage effects: engine →
+  power ×(1 − 0.22z), top speed ×(1 − 0.14z), leak ×(1 + 0.8z); front → steer
+  lock ×(1 − 0.22z), brake ×(1 − 0.12z), extra pull; rear → brake ×(1 − 0.1z),
+  rear lateral cap ×(1 − 0.16z); left/right → side drag and steer pull
+  `0.028·(right − left)`. Cleared by `restoreForNewRun`, `setHp` and healing
+  `applyServerHp`; `debugContact`/`collisionProbe` restores zones (side-effect
+  free); QA hook `__HD__.setZoneDamage(zones)`.
+- **Endings**: `SprintMode.isEngaged()` (`running || finished`) keeps pause
+  copy, Game Over label and `R`/`T` retry in Sprint context after the finish
+  card; `isActive()` still locks fast travel for live timed runs.

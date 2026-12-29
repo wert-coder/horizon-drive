@@ -364,13 +364,19 @@ class BannerBuilder {
     const brz = cz + srz * hw;
     const yb = cy - hh;
     const yt = cy + hh;
+    // Front and back faces are baked into the geometry so the banner mesh can
+    // stay single-sided (shares the terrain standard+map shader program).
     this.pos.push(
       blx, yb, blz, brx, yb, brz, brx, yt, brz,
       blx, yb, blz, brx, yt, brz, blx, yt, blz,
+      brx, yb, brz, blx, yb, blz, brx, yt, brz,
+      brx, yt, brz, blx, yb, blz, blx, yt, blz,
     );
     this.uv.push(
       u0, v0, u1, v0, u1, v1,
       u0, v0, u1, v1, u0, v1,
+      u1, v0, u0, v0, u1, v1,
+      u1, v1, u0, v0, u0, v1,
     );
   }
 
@@ -492,10 +498,9 @@ export class CircuitWorld {
   private readonly terrainMesh: THREE.Mesh;
   private readonly propsMesh: THREE.Mesh;
   private readonly bannerMesh: THREE.Mesh | null = null;
-  private lampMesh: THREE.InstancedMesh | null = null;
+  private readonly lampMats: THREE.MeshBasicMaterial[] = [];
   private lampRed = 0;
   private lampGreen = false;
-  private lampColor = new THREE.Color();
 
   private prDist = 0;
   private prLat = 0;
@@ -553,6 +558,7 @@ export class CircuitWorld {
       vertexColors: true,
       roughness: 1,
       metalness: 0,
+      side: THREE.DoubleSide,
     });
     terrainMat.name = 'circuit-terrain';
     this.terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -597,10 +603,12 @@ export class CircuitWorld {
       const bb = new BannerBuilder();
       this.buildBanners(bb);
       const bannerGeo = bb.build();
-      const bannerMat = new THREE.MeshBasicMaterial({
+      const bannerMat = new THREE.MeshStandardMaterial({
         map: atlas,
-        side: THREE.DoubleSide,
-        toneMapped: false,
+        roughness: 0.92,
+        metalness: 0,
+        emissive: 0x3a3a3a,
+        emissiveIntensity: 0.55,
       });
       bannerMat.name = 'circuit-banners';
       this.bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
@@ -611,35 +619,28 @@ export class CircuitWorld {
       this.ownedTextures.push(atlas);
     }
 
-    // ── Start lamps (instanced; colors updated from race state) ───────
+    // ── Start lamps (five shared-geometry bulbs; colors updated from race state) ──
     {
       const lampGeo = new THREE.BoxGeometry(0.42, 0.42, 0.2);
-      const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-      lampMat.name = 'circuit-start-lamps';
-      const lamps = new THREE.InstancedMesh(lampGeo, lampMat, 5);
-      lamps.name = 'circuit-start-lamps';
-      const dummy = new THREE.Object3D();
       poseAtInto(0, SPOSE);
       for (let k = 0; k < 5; k++) {
         const lat = -2.8 + k * 1.4;
-        dummy.position.set(
+        const lampMat = new THREE.MeshBasicMaterial({ color: 0x260b09 });
+        lampMat.name = 'circuit-start-lamps';
+        const lamp = new THREE.Mesh(lampGeo, lampMat);
+        lamp.name = `circuit-start-lamp-${k}`;
+        lamp.position.set(
           SPOSE.x + SPOSE.tangentX * -0.62 + SPOSE.rightX * lat,
           4.15,
           SPOSE.z + SPOSE.tangentZ * -0.62 + SPOSE.rightZ * lat,
         );
-        dummy.rotation.set(0, SPOSE.yaw, 0);
-        dummy.updateMatrix();
-        lamps.setMatrixAt(k, dummy.matrix);
-        this.lampColor.setHex(0x260b09);
-        lamps.setColorAt(k, this.lampColor);
+        lamp.rotation.set(0, SPOSE.yaw, 0);
+        lamp.frustumCulled = false;
+        this.group.add(lamp);
+        this.lampMats.push(lampMat);
+        this.ownedMaterials.push(lampMat);
       }
-      lamps.instanceMatrix.needsUpdate = true;
-      if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
-      lamps.frustumCulled = false;
-      this.lampMesh = lamps;
-      this.group.add(lamps);
       this.ownedGeometries.push(lampGeo);
-      this.ownedMaterials.push(lampMat);
     }
 
     // ── Barrier colliders + uniform broadphase grid ───────────────────
@@ -723,15 +724,14 @@ export class CircuitWorld {
     if (red === this.lampRed && gr === this.lampGreen) return;
     this.lampRed = red;
     this.lampGreen = gr;
-    const lamps = this.lampMesh;
-    if (!lamps) return;
+    if (this.lampMats.length === 0) return;
     for (let i = 0; i < 5; i++) {
-      if (gr) this.lampColor.setHex(0x2dff7a);
-      else if (i < red) this.lampColor.setHex(0xff2f1f);
-      else this.lampColor.setHex(0x260b09);
-      lamps.setColorAt(i, this.lampColor);
+      const mat = this.lampMats[i];
+      if (!mat) continue;
+      if (gr) mat.color.setHex(0x2dff7a);
+      else if (i < red) mat.color.setHex(0xff2f1f);
+      else mat.color.setHex(0x260b09);
     }
-    if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
   }
 
   // -------------------------------------------------------- world sampler
@@ -1540,10 +1540,7 @@ export class CircuitWorld {
     for (const g of this.ownedGeometries) g.dispose();
     for (const m of this.ownedMaterials) m.dispose();
     for (const t of this.ownedTextures) t.dispose();
-    if (this.lampMesh) {
-      this.lampMesh.dispose();
-      this.lampMesh = null;
-    }
+    this.lampMats.length = 0;
     this.ownedGeometries.length = 0;
     this.ownedMaterials.length = 0;
     this.ownedTextures.length = 0;

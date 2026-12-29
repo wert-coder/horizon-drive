@@ -271,6 +271,44 @@ if (
 }
 await shot('03-finish');
 
+// Post-finish: the run stays engaged — Pause keeps the Sprint context (no
+// duplicate Sprint entry) and R retries from gate 1 with the best kept.
+await page.keyboard.press('Escape');
+await sleep(450);
+const finishedPause = await page.evaluate(() => {
+  const pause = document.querySelector('[data-view="pause"]');
+  const sprintBtn = pause?.querySelector('[data-action="sprint"]');
+  return {
+    active: pause?.classList.contains('hd-active') ?? false,
+    sub: document.querySelector('[data-pause="restart-sub"]')?.textContent ?? '',
+    sprintHidden: !sprintBtn || sprintBtn.hidden || getComputedStyle(sprintBtn).display === 'none',
+  };
+});
+if (
+  !finishedPause.active ||
+  !finishedPause.sub.includes('SPRINT') ||
+  !finishedPause.sprintHidden
+) {
+  throw new Error(
+    `finished-sprint pause did not keep Sprint context: ${JSON.stringify(finishedPause)}`,
+  );
+}
+await page.keyboard.press('Escape');
+await sleep(350);
+await page.keyboard.press('KeyR');
+await sleep(650);
+s = await state();
+if (
+  s.mode !== 'playing' ||
+  s.playMode !== 'sprint' ||
+  s.sprint.status !== 'running' ||
+  s.sprint.gateIndex !== 0 ||
+  s.sprint.bestTime === null
+) {
+  throw new Error(`R did not retry the finished sprint: ${JSON.stringify(s.sprint)}`);
+}
+console.log('post-finish pause context + R retry ok');
+
 // T restarts, keeping the best time.
 await page.keyboard.press('KeyT');
 await sleep(600);

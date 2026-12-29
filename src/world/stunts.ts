@@ -264,207 +264,35 @@ function createLandingTexture(accent: 'amber' | 'cyan' | 'crimson'): THREE.Canva
  * Curated stunt layout placed across every biome and major road corridor.
  * Spawn is at (0, 0) on `connector-origin` facing -Z (yaw = PI).
  */
-const STUNT_SPECS: ReadonlyArray<RampSpec> = [
-  // 1) Immediate gateway launch straight ahead of spawn on connector-origin!
-  {
-    id: 'gateway-kicker',
-    name: 'Harbor Gateway Kicker',
-    kind: 'kicker',
-    x: -2,
-    z: -135,
-    yaw: Math.PI,
-    length: 22,
-    width: 9.2,
-    height: 3.1,
-    accent: 'amber',
-    landingDist: 38,
-  },
-  // 2) Blind roller-coaster crest rhythm double along the main spine
-  {
-    id: 'straight-roller-1',
-    name: 'Spine Crest I',
-    kind: 'roller',
-    x: 0,
-    z: -480,
-    yaw: Math.PI,
-    length: 38,
-    width: 9.8,
-    height: 3.6,
-    accent: 'cyan',
-  },
-  {
-    id: 'straight-roller-2',
-    name: 'Spine Crest II',
-    kind: 'roller',
-    x: 0,
-    z: -620,
-    yaw: Math.PI,
-    length: 38,
-    width: 9.8,
-    height: 4.1,
-    accent: 'cyan',
-  },
-  // 3) Mega Launch near the northern corniche junction
-  {
-    id: 'north-mega',
-    name: 'Amalfi Mega Launch',
-    kind: 'mega',
-    x: 0,
-    z: -1360,
-    yaw: Math.PI,
-    length: 36,
-    width: 10.6,
-    height: 6.8,
-    accent: 'crimson',
-    landingDist: 72,
-  },
-  // 4) Bay Suspension Bridge West Approach Kicker
-  {
-    id: 'bridge-west-kicker',
-    name: 'Bridge Approach Kicker',
-    kind: 'kicker',
-    x: -1240,
-    z: 1320,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: -1,
-    length: 26,
-    width: 9.0,
-    height: 3.9,
-    accent: 'amber',
-    landingDist: 48,
-    roadOffset: -4.2,
-  },
-  // 5) East Coastal Headland Corniche Bank
-  {
-    id: 'highway-east-table',
-    name: 'Headland Ridge Tabletop',
-    kind: 'tabletop',
-    x: 2140,
-    z: 240,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 54,
-    width: 9.6,
-    height: 4.4,
-    accent: 'cyan',
-    roadOffset: 4.2,
-  },
-  // 6) Red-Rock Canyon Mesa Gap Jump (eastern gorge sweep)
-  {
-    id: 'canyon-gap',
-    name: 'Canyon Gorge Launcher',
-    kind: 'step-up',
-    x: 1620,
-    z: -620,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 30,
-    width: 9.8,
-    height: 5.8,
-    accent: 'crimson',
-    landingDist: 56,
-  },
-  // 7) Canyon Mesa Tabletop (western mesa rim)
-  {
-    id: 'canyon-table',
-    name: 'Red-Rock Tabletop',
-    kind: 'tabletop',
-    x: 640,
-    z: -820,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 48,
-    width: 9.8,
-    height: 4.6,
-    accent: 'amber',
-  },
-  // 8) Ravello Alpine Switchback Step-Up
-  {
-    id: 'alpine-step-up',
-    name: 'Ravello Summit Jump',
-    kind: 'step-up',
-    x: -1780,
-    z: -740,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 28,
-    width: 9.2,
-    height: 4.8,
-    accent: 'cyan',
-    landingDist: 44,
-  },
-  // 9) Positano Harbor Promenade Show Kicker
-  {
-    id: 'town-kicker',
-    name: 'Promenade Show Ramp',
-    kind: 'kicker',
-    x: 380,
-    z: 240,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 24,
-    width: 8.8,
-    height: 3.4,
-    accent: 'amber',
-    landingDist: 38,
-  },
-  // 10) Eagle's Ridge Unpaved Rally Crest Jump (NW gravel stage)
-  {
-    id: 'rally-west-crest',
-    name: 'Eagle Ridge Rally Jump',
-    kind: 'bank',
-    x: -1920,
-    z: -410,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 26,
-    width: 8.6,
-    height: 3.8,
-    bank: 0.16,
-    accent: 'amber',
-    landingDist: 44,
-  },
-  // 11) Red-Rock Dust Pass Rally Jump (NE gravel stage)
-  {
-    id: 'rally-east-mega',
-    name: 'Dust Pass Mega Jump',
-    kind: 'mega',
-    x: 1880,
-    z: -600,
-    yaw: 0,
-    alignToRoad: true,
-    roadDir: 1,
-    length: 28,
-    width: 8.6,
-    height: 4.8,
-    accent: 'crimson',
-    landingDist: 50,
-  },
-];
+/**
+ * Real-Amalfi relaunch: the imported build dropped eleven neon launch ramps
+ * directly onto live travel lanes (and computed their base from the terrain
+ * below the road ribbon). They are gone for now; the world should be judged
+ * on its real roads, not arcade jumps. The ramp machinery stays below for
+ * any future off-road skills area, but with no specs it allocates nothing.
+ */
+const STUNT_SPECS: ReadonlyArray<RampSpec> = [];
 
 export class StuntPark {
   readonly group = new THREE.Group();
   private readonly ramps: BuiltRamp[] = [];
   private readonly markers: StuntRampMarker[] = [];
   private readonly beaconMats: THREE.MeshStandardMaterial[] = [];
-  private readonly deckTextures: Record<'amber' | 'cyan' | 'crimson', THREE.CanvasTexture>;
-  private readonly landingTextures: Record<'amber' | 'cyan' | 'crimson', THREE.CanvasTexture>;
-  private readonly steelMat: THREE.MeshStandardMaterial;
-  private readonly concreteMat: THREE.MeshStandardMaterial;
-  private readonly deckMats: Record<'amber' | 'cyan' | 'crimson', THREE.MeshStandardMaterial>;
-  private readonly landingMats: Record<'amber' | 'cyan' | 'crimson', THREE.MeshBasicMaterial>;
+  private deckTextures!: Record<'amber' | 'cyan' | 'crimson', THREE.CanvasTexture>;
+  private landingTextures!: Record<'amber' | 'cyan' | 'crimson', THREE.CanvasTexture>;
+  private steelMat!: THREE.MeshStandardMaterial;
+  private concreteMat!: THREE.MeshStandardMaterial;
+  private deckMats!: Record<'amber' | 'cyan' | 'crimson', THREE.MeshStandardMaterial>;
+  private landingMats!: Record<'amber' | 'cyan' | 'crimson', THREE.MeshBasicMaterial>;
   private beaconTime = 0;
 
   constructor(scene: THREE.Scene, terrain: Terrain, roads: RoadQuery) {
     this.group.name = 'stunt-park';
+    if (STUNT_SPECS.length > 0) this.buildAssets(terrain, roads);
+    scene.add(this.group);
+  }
 
+  private buildAssets(terrain: Terrain, roads: RoadQuery): void {
     this.deckTextures = {
       amber: createDeckTexture('amber'),
       cyan: createDeckTexture('cyan'),
@@ -613,8 +441,6 @@ export class StuntPark {
         height: spec.height,
       });
     }
-
-    scene.add(this.group);
   }
 
   /** Build a composite multi-part PBR ramp with truss supports and LED beacons. */
@@ -872,14 +698,16 @@ export class StuntPark {
 
   dispose(): void {
     this.group.removeFromParent();
-    this.steelMat.dispose();
-    this.concreteMat.dispose();
+    if (this.steelMat) this.steelMat.dispose();
+    if (this.concreteMat) this.concreteMat.dispose();
     for (const m of this.beaconMats) m.dispose();
-    for (const k of ['amber', 'cyan', 'crimson'] as const) {
-      this.deckTextures[k].dispose();
-      this.landingTextures[k].dispose();
-      this.deckMats[k].dispose();
-      this.landingMats[k].dispose();
+    if (this.deckTextures) {
+      for (const k of ['amber', 'cyan', 'crimson'] as const) {
+        this.deckTextures[k].dispose();
+        this.landingTextures[k].dispose();
+        this.deckMats[k].dispose();
+        this.landingMats[k].dispose();
+      }
     }
   }
 }

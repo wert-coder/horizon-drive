@@ -1088,9 +1088,11 @@ const CONNECTOR_SPECS: ReadonlyArray<ConnectorSpec> = [
   },
   {
     // Alpine North Spur: Summit pass descending to north coastal corniche.
+    // Curves onto the highway from the north-east so the mouth meets the
+    // host at a near-right angle instead of clipping the median lengthwise.
     id: 'connector-north',
     width: 11,
-    rough: [[-1100, -1490], [-1080, -1720], [-1030, -1960]],
+    rough: [[-1100, -1490], [-1125, -1580], [-1105, -1670], [-1090, -1740], [-1112, -1772], [-1135, -1806]],
     start: 1,
     end: 0,
     maxGrade: 0.11,
@@ -1115,9 +1117,11 @@ const CONNECTOR_SPECS: ReadonlyArray<ConnectorSpec> = [
   },
   {
     // Canyon North Spur: Red-Rock Mesa exit to north coastal corniche.
+    // Sweeps north-west then straightens onto the highway at ~70 degrees so
+    // the junction is a clean T rather than a backwards hook along the lanes.
     id: 'connector-valley-north',
     width: 11,
-    rough: [[1100, -1230], [1060, -1560], [1010, -1920]],
+    rough: [[1100, -1230], [1060, -1340], [995, -1460], [930, -1590], [905, -1690], [915, -1750], [930, -1786]],
     start: 3,
     end: 0,
     maxGrade: 0.10,

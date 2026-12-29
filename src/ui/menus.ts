@@ -169,7 +169,7 @@ const MENU_HTML = `
           </div>
           <h1 class="hd-title-brand hd-reveal" style="--d: 70ms">
             <span class="hd-title-brand-main">HORIZON</span>
-            <span class="hd-title-brand-alt">GP</span>
+            <span class="hd-title-brand-alt">DRIVE</span>
           </h1>
           <p class="hd-tagline hd-reveal" style="--d: 130ms">Cliffside switchbacks, tunnels, bridges, and pure speed.</p>
           <div class="hd-title-meta hd-reveal" style="--d: 180ms" aria-hidden="true">
@@ -253,6 +253,7 @@ const MENU_HTML = `
           <span class="hd-legend-item"><kbd>SPACE</kbd>HORN</span>
           <span class="hd-legend-item"><kbd>C</kbd>CAMERA</span>
           <span class="hd-legend-item"><kbd>T</kbd>SPRINT</span>
+          <span class="hd-legend-item"><kbd>M</kbd>MAP</span>
           <span class="hd-legend-item"><kbd>ESC</kbd>PAUSE</span>
         </div>
         <div class="hd-legend hd-legend-touch" aria-label="Touch controls">
@@ -291,7 +292,8 @@ const MENU_HTML = `
                 <span><kbd>C</kbd>CAMERA</span>
                 <span><kbd>T</kbd>SPRINT</span>
                 <span><kbd>R</kbd>RESET</span>
-                <span><kbd>M</kbd>MUTE</span>
+                <span><kbd>M</kbd>MAP</span>
+                <span><kbd>N</kbd>MUTE</span>
                 <span><kbd>ESC</kbd>RESUME</span>
               </div>
             </div>

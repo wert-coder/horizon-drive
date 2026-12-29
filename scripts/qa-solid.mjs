@@ -179,15 +179,15 @@ const bOk =
   J(bIds) === J(['boundary-+x', 'boundary-+z', 'boundary--x', 'boundary--z']) &&
   A.boundary.every((b) => b.shape === 'capsule' && b.tag === 'boundary' && b.kind === 'rock' && b.yMin <= -150 && b.yMax >= 300);
 check('boundary ring: 4 visible-barrier capsules (kind rock / tag boundary, full height)', bOk, J(A.boundary.map((b) => ({ id: b.id, r: b.r, y0: b.yMin, y1: b.yMax, ax: b.ax, az: b.az }))));
-const expectedInfo = { limit: 1908, playableHalf: 1906.8, innerPosX: 1908, innerNegX: -1908, innerPosZ: 1908, innerNegZ: -1908 };
-check('boundaryInfo() matches barrier geometry (±1908 / playableHalf 1906.8)', J(A.info) === J(expectedInfo), J(A.info));
+const expectedInfo = { limit: 3060, playableHalf: 3058.8, innerPosX: 3060, innerNegX: -3060, innerPosZ: 3060, innerNegZ: -3060 };
+check('boundaryInfo() matches barrier geometry (±3060 / playableHalf 3058.8)', J(A.info) === J(expectedInfo), J(A.info));
 const boundaryFaceOk = A.boundary.every((b) => {
-  if (b.id === 'boundary-+x') return Math.abs(b.ax - (1908 + b.r)) < 0.01 && Math.abs(b.bx - (1908 + b.r)) < 0.01;
-  if (b.id === 'boundary--x') return Math.abs(b.ax - (-1908 - b.r)) < 0.01 && Math.abs(b.bx - (-1908 - b.r)) < 0.01;
-  if (b.id === 'boundary-+z') return Math.abs(b.az - (1908 + b.r)) < 0.01 && Math.abs(b.bz - (1908 + b.r)) < 0.01;
-  return Math.abs(b.az - (-1908 - b.r)) < 0.01 && Math.abs(b.bz - (-1908 - b.r)) < 0.01;
+  if (b.id === 'boundary-+x') return Math.abs(b.ax - (3060 + b.r)) < 0.01 && Math.abs(b.bx - (3060 + b.r)) < 0.01;
+  if (b.id === 'boundary--x') return Math.abs(b.ax - (-3060 - b.r)) < 0.01 && Math.abs(b.bx - (-3060 - b.r)) < 0.01;
+  if (b.id === 'boundary-+z') return Math.abs(b.az - (3060 + b.r)) < 0.01 && Math.abs(b.bz - (3060 + b.r)) < 0.01;
+  return Math.abs(b.az - (-3060 - b.r)) < 0.01 && Math.abs(b.bz - (-3060 - b.r)) < 0.01;
 });
-check('boundary capsule inner faces sit exactly on ±1908', boundaryFaceOk, `wall radii=${J([...new Set(A.boundary.map((b) => +b.r.toFixed(3)))])}`);
+check('boundary capsule inner faces sit exactly on ±3060', boundaryFaceOk, `wall radii=${J([...new Set(A.boundary.map((b) => +b.r.toFixed(3)))])}`);
 check(
   'static guardrail capsules (r 0.05) outside asphalt with positive margin',
   A.railCount >= 4000 && A.railSample[0]?.r === 0.05 && A.minRailClear >= 1.0 && A.railBad === 0,
@@ -240,7 +240,8 @@ const B = await page.evaluate(() => {
   const res = {};
   res.tree2 = probe(byId('tree-2'));
   res.tree3 = probe(byId('tree-3'));
-  res.rock4 = probe(byId('rock-4'), { runup: 5 });
+  // Mountain-placed rocks/turbines sit on slopes; allow the local grade spread.
+  res.rock4 = probe(byId('rock-4'), { runup: 5, spreadMax: 4 });
   res.rock5 = probe(byId('rock-5'), { runup: 5 });
   res.delineator0 = probe(byId('delineator-0'), { runup: 5 });
   const dels = hd
@@ -533,7 +534,7 @@ const D = await page.evaluate(() => {
   d.bench0 = probe(byId('bench-0'), { runup: 5 });
   d.billboardPostA = probe(byId('billboard-post-1-a'), { runup: 5 });
   d.billboardPostB = probe(byId('billboard-post-1-b'), { runup: 5 });
-  d.turbinePlinth = probe(byId('turbine-plinth-2'), { runup: 5 });
+  d.turbinePlinth = probe(byId('turbine-plinth-2'), { runup: 5, spreadMax: 4 });
   d.turbineTower = probe(byId('turbine-tower-2'), { runup: 5 });
   d.mastPlinth = probe(byId('mast-plinth'), { runup: 5 });
 
@@ -557,7 +558,7 @@ const D = await page.evaluate(() => {
       const dz = tz * sign;
       const startX = mx - dx * 7.6;
       const startZ = mz - dz * 7.6;
-      if (Math.abs(startX) > 1870 || Math.abs(startZ) > 1870) continue;
+      if (Math.abs(startX) > 3022 || Math.abs(startZ) > 3022) continue;
       let hMin = Infinity;
       let hMax = -Infinity;
       let clear = true;
@@ -695,7 +696,7 @@ function simpleHit(p, expectKind, expectId, endMax = 0.08) {
 }
 
 /* ====================================================================== E */
-/* World boundary: visible barrier ring at ±1908. Drive outward at all four
+/* World boundary: visible barrier ring at ±3060. Drive outward at all four
  * sides -> body stops on the barrier face (<= 0.25 m), never crosses the
  * mesh, real inward normals (never zero). Teleports beyond the ring clamp to
  * playableHalf and depenetrate without damage. */
@@ -885,10 +886,10 @@ const E = await page.evaluate(() => {
       minZ: +f.minZ.toFixed(3),
     };
   };
-  teleportCase('beyondPosX_yaw0', 1950, 0, 0);
-  teleportCase('beyondPosX_yawHalfPi', 1950, 0, Math.PI / 2);
-  teleportCase('beyondNegCorner', -1950, -1950, 0.7);
-  teleportCase('beyondPosZ_yaw0', 0, 1950, 0);
+  teleportCase('beyondPosX_yaw0', 3100, 0, 0);
+  teleportCase('beyondPosX_yawHalfPi', 3100, 0, Math.PI / 2);
+  teleportCase('beyondNegCorner', -3100, -3100, 0.7);
+  teleportCase('beyondPosZ_yaw0', 0, 3100, 0);
   return { info, lanes, normalRuns, stress, depen };
 });
 
@@ -943,22 +944,22 @@ const E = await page.evaluate(() => {
   const dp = E.depen;
   check(
     'teleport beyond ±X ring clamps to playableHalf and depenetrates (yaw 0)',
-    dp.beyondPosX_yaw0.x <= 1906.81 && dp.beyondPosX_yaw0.x >= 1906.7 && dp.beyondPosX_yaw0.minGap >= -0.02 && dp.beyondPosX_yaw0.impacts === 0 && dp.beyondPosX_yaw0.hp === 100,
+    dp.beyondPosX_yaw0.x <= 3058.81 && dp.beyondPosX_yaw0.x >= 3058.7 && dp.beyondPosX_yaw0.minGap >= -0.02 && dp.beyondPosX_yaw0.impacts === 0 && dp.beyondPosX_yaw0.hp === 100,
     J(dp.beyondPosX_yaw0),
   );
   check(
     'teleport beyond ±X ring (yaw π/2) depenetrates the nose to the barrier face, no damage/impact',
-    dp.beyondPosX_yawHalfPi.x <= 1905.96 && dp.beyondPosX_yawHalfPi.x >= 1905.78 && Math.abs(dp.beyondPosX_yawHalfPi.maxX - 1908) <= 0.05 && dp.beyondPosX_yawHalfPi.minGap >= -0.02 && dp.beyondPosX_yawHalfPi.impacts === 0 && dp.beyondPosX_yawHalfPi.hp === 100,
+    dp.beyondPosX_yawHalfPi.x <= 3057.96 && dp.beyondPosX_yawHalfPi.x >= 3057.78 && Math.abs(dp.beyondPosX_yawHalfPi.maxX - 3060) <= 0.05 && dp.beyondPosX_yawHalfPi.minGap >= -0.02 && dp.beyondPosX_yawHalfPi.impacts === 0 && dp.beyondPosX_yawHalfPi.hp === 100,
     J(dp.beyondPosX_yawHalfPi),
   );
   check(
     'teleport into the -X/-Z corner depenetrates both axes, no damage/impact',
-    dp.beyondNegCorner.x >= -1906.81 && dp.beyondNegCorner.z >= -1906.81 && dp.beyondNegCorner.minGap >= -0.02 && dp.beyondNegCorner.impacts === 0 && dp.beyondNegCorner.hp === 100,
+    dp.beyondNegCorner.x >= -3058.81 && dp.beyondNegCorner.z >= -3058.81 && dp.beyondNegCorner.minGap >= -0.02 && dp.beyondNegCorner.impacts === 0 && dp.beyondNegCorner.hp === 100,
     J(dp.beyondNegCorner),
   );
   check(
     'teleport beyond +Z ring depenetrates, no damage/impact',
-    dp.beyondPosZ_yaw0.z <= 1905.96 && dp.beyondPosZ_yaw0.z >= 1905.78 && Math.abs(dp.beyondPosZ_yaw0.maxZ - 1908) <= 0.05 && dp.beyondPosZ_yaw0.minGap >= -0.02 && dp.beyondPosZ_yaw0.impacts === 0 && dp.beyondPosZ_yaw0.hp === 100,
+    dp.beyondPosZ_yaw0.z <= 3057.96 && dp.beyondPosZ_yaw0.z >= 3057.78 && Math.abs(dp.beyondPosZ_yaw0.maxZ - 3060) <= 0.05 && dp.beyondPosZ_yaw0.minGap >= -0.02 && dp.beyondPosZ_yaw0.impacts === 0 && dp.beyondPosZ_yaw0.hp === 100,
     J(dp.beyondPosZ_yaw0),
   );
 }
@@ -1686,7 +1687,7 @@ const J1 = await page.evaluate((bld) => {
       const err = Q.wrap(des - p.yaw);
       const steer = Math.max(-1, Math.min(1, err * 2.4));
       const sp = hd.snapshot().speedKph;
-      const ctrl = { throttle: sp > 72 ? 0.1 : 0.55, steer };
+      const ctrl = { throttle: sp > 72 ? 0.1 : 0.75, steer };
       if (sp > 86) ctrl.brake = 0.2;
       hd.simStep(dt, ctrl);
       const cc = hd.cameraClearance();

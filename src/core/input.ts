@@ -19,7 +19,7 @@ export interface TouchState {
  * `controls`, with analog steering smoothing.
  *
  * Bindings: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
- * C camera, T sprint, R reset, M mute, Esc pause.
+ * C camera, T sprint, R reset, M world map, N mute, U units, Esc pause.
  * Gamepad: left stick steer, RT/LT throttle/brake, A handbrake, B horn,
  * X boost, Start pause.
  */
@@ -45,6 +45,13 @@ export class Input {
 
   steerSensitivity = 1;
 
+  /**
+   * When true, keyboard driving/action keys are ignored (the full-screen
+   * world map owns the keyboard while open: M closes it, C centres, R resets
+   * the view, Escape closes without also pausing or muting).
+   */
+  blocked = false;
+
   onPause: (() => void) | null = null;
   onReset: (() => void) | null = null;
   onCamera: (() => void) | null = null;
@@ -66,13 +73,14 @@ export class Input {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.blocked) return;
     if (PREVENT.includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     this.keys.add(e.code);
     if (e.code === 'Escape') this.onPause?.();
     if (e.code === 'KeyR') this.onReset?.();
     if (e.code === 'KeyC') this.onCamera?.();
-    if (e.code === 'KeyM') this.onMute?.();
+    if (e.code === 'KeyN') this.onMute?.();
     if (e.code === 'KeyT') this.onSprint?.();
   };
 

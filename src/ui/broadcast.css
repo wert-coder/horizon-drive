@@ -801,3 +801,192 @@
   border-radius: 4px !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48) !important;
 }
+
+/* ==========================================================================
+   Touch + narrow-screen layout
+   The Broadcast HUD is authored for a 16:9 desktop viewport; on phones the
+   on-screen thumb controls own the bottom corners, so the minimap, race
+   panel and telemetry dash reflow around them instead of covering them.
+   ========================================================================== */
+
+/* Touch title: the keyboard legend must never be forced back on over the
+   touch-aware one (the base ui.css rule has no !important). */
+body.hd-touch-enabled .hd-menu-root .hd-legend-desktop {
+  display: none !important;
+}
+
+body.hd-touch-enabled .hd-menu-root .hd-legend-touch {
+  display: flex !important;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bgp-border);
+  max-width: 400px;
+  font-size: 10px;
+  color: var(--bgp-muted);
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  body.hd-touch-enabled .hd-menu-root .hd-title .hd-legend-touch {
+    display: none !important;
+  }
+  /* Short landscape phones (844x390): tighten the title lockup so all eight
+     saved-game actions (Continue + New Drive + 3 pairs) fit above the fold
+     without shrinking touch targets. */
+  .hd-menu-root .hd-title-content {
+    padding: 10px 32px !important;
+    gap: 10px !important;
+  }
+  .hd-menu-root .hd-title-brand {
+    font-size: clamp(2rem, 7vh, 2.4rem) !important;
+    margin-top: 0 !important;
+  }
+  .hd-menu-root .hd-tagline {
+    display: none !important;
+  }
+  .hd-menu-root .hd-title .hd-actions {
+    margin-top: 0 !important;
+    gap: 6px !important;
+  }
+  .hd-menu-root .hd-title .hd-btn {
+    padding: 8px 12px !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .hd-menu-root .hd-title-content {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 18px 16px !important;
+    gap: 12px !important;
+  }
+  .hd-menu-root .hd-title-brand {
+    font-size: clamp(2rem, 11vw, 2.6rem) !important;
+  }
+  .hd-menu-root .hd-tagline {
+    font-size: 12px !important;
+    margin-top: 4px !important;
+  }
+  .hd-menu-root .hd-title .hd-actions {
+    width: 100% !important;
+    max-width: 100% !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 6px !important;
+  }
+  .hd-menu-root .hd-title .hd-btn {
+    padding: 9px 10px !important;
+  }
+  .hd-menu-root .hd-title .hd-btn-label {
+    font-size: 11.5px !important;
+    letter-spacing: 0.05em !important;
+  }
+  body.hd-touch-enabled .hd-menu-root .hd-legend-touch {
+    margin-top: 0;
+    max-width: 100%;
+  }
+}
+
+/* Touch driving HUD: drop the location/terrain label from the timing strip
+   (it overflows a 390 px portrait viewport) and shrink the minimap chrome. */
+body.hd-touch-enabled .bgp-timing-loc {
+  display: none;
+}
+
+body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .hd-distance,
+body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .bgp-map-resize {
+  display: none !important;
+}
+
+body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .hd-map-mode {
+  font-size: 6px;
+  padding: 2px 5px;
+}
+
+/* Landscape touch: minimap tucks under the race panel at the top-right,
+   clear of the camera/pause cluster, steer pad and pedal cluster. */
+body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl {
+  left: auto !important;
+  right: 12px !important;
+  top: 118px !important;
+  bottom: auto !important;
+  padding: 0;
+  pointer-events: none;
+}
+
+body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .hd-map {
+  width: 112px !important;
+  height: 112px !important;
+}
+
+/* Touch dash on landscape phones: slightly slimmer so it clears both thumbs. */
+body.hd-touch-live .bgp-dash {
+  width: 330px;
+  bottom: 14px;
+}
+
+@media (orientation: portrait) {
+  /* Portrait touch: race panel sits under the top strip on the right; the
+     minimap drops to the left column below the camera/pause cluster. */
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-race {
+    top: 76px;
+    right: 12px;
+    width: 226px;
+    padding: 9px 11px 8px;
+  }
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-race .hd-race-grid {
+    gap: 6px;
+  }
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-race .hd-race-lap,
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-race .hd-race-time,
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-race .hd-race-total {
+    font-size: 15px;
+  }
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl {
+    left: 12px !important;
+    right: auto !important;
+    top: 148px !important;
+    bottom: auto !important;
+  }
+  body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .hd-map {
+    width: 126px !important;
+    height: 126px !important;
+  }
+  /* Compact telemetry dash lifted above the thumb pedals (steer/pedals own
+     the bottom ~170 px in portrait). */
+  body.hd-touch-live .bgp-dash {
+    bottom: 176px;
+    width: 300px;
+    padding: 6px 10px 5px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-leds {
+    margin-bottom: 4px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-dash-body {
+    grid-template-columns: 16px 1fr 48px 1fr 16px;
+    gap: 7px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-gear-box {
+    height: 40px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-gear-num {
+    font-size: 30px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-speed-num {
+    font-size: 25px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-pedal-track {
+    height: 32px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-steer-track {
+    width: 150px;
+    margin-bottom: 5px;
+  }
+  body.hd-touch-live .bgp-dash .bgp-dash-foot {
+    margin-top: 4px;
+    padding-top: 4px;
+    font-size: 8px;
+  }
+  body.hd-touch-live .bgp-dash {
+    bottom: 176px !important;
+  }
+}

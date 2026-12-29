@@ -361,6 +361,100 @@ check(
   `healthy ${healthyRun.speedKph.toFixed(1)} > heavy ${heavyRun.speedKph.toFixed(1)} > critical ${criticalRun.speedKph.toFixed(1)} km/h`,
 );
 
+/* Zone damage refines the stage-wide effects by where impacts landed:
+   engine bay -> less power + lower top speed + faster leak; front bodywork ->
+   less steering lock + pull; side panels -> pull toward the weaker flank +
+   drag; rear -> looser rear axle. Deterministic fixed-step simulation. */
+await page.evaluate(() => window.__HD__.simPause(true));
+const zoneAccel = (zones) =>
+  page.evaluate((z) => {
+    const hd = window.__HD__;
+    hd.endlessJump(0);
+    hd.setHp(100);
+    hd.setZoneDamage(z);
+    for (let i = 0; i < 300; i++) hd.simStep(1 / 60, { throttle: 1 });
+    const out = hd.snapshot();
+    return { speedKph: out.speedKph, speedCapKph: out.speedCapKph, surface: out.surface };
+  }, zones);
+const cleanAccel = await zoneAccel({});
+const engineAccel = await zoneAccel({ engine: 1 });
+check(
+  'engine zone damage cuts top speed (-14%) and real acceleration',
+  Math.abs(engineAccel.speedCapKph - 175 * 0.86) < 0.6 &&
+    engineAccel.speedKph < cleanAccel.speedKph - 6 &&
+    engineAccel.surface === 'asphalt',
+  JSON.stringify({ clean: round2(cleanAccel.speedKph), engine: round2(engineAccel.speedKph), cap: engineAccel.speedCapKph }),
+);
+const critEngineCap = await page.evaluate(() => {
+  const hd = window.__HD__;
+  hd.setHp(15);
+  hd.setZoneDamage({ engine: 1 });
+  return hd.snapshot().speedCapKph;
+});
+check(
+  'stage and engine-zone speed caps compose (critical stage + engine zone)',
+  Math.abs(critEngineCap - 175 * 0.75 * 0.86) < 0.6,
+  `cap=${critEngineCap} (expected ${round2(175 * 0.75 * 0.86)})`,
+);
+const steerAfter = (zones, input) =>
+  page.evaluate(([z, steer]) => {
+    const hd = window.__HD__;
+    hd.endlessJump(0);
+    hd.setHp(100);
+    hd.setZoneDamage(z);
+    for (let i = 0; i < 45; i++) hd.simStep(1 / 60, { steer });
+    return hd.snapshot().cockpit.steerAngle;
+  }, [zones, input]);
+const steerClean = await steerAfter({}, 0);
+const steerFront = await steerAfter({ front: 1 }, 0);
+const steerLeft = await steerAfter({ left: 1 }, 0);
+const steerRight = await steerAfter({ right: 1 }, 0);
+check(
+  'front zone damage pulls the steering and side zones pull toward the damaged flank',
+  Math.abs(steerClean) < 0.002 &&
+    Math.abs(steerFront) > 0.006 &&
+    steerRight > 0.004 &&
+    steerLeft < -0.004 &&
+    steerRight - steerLeft > 0.01,
+  JSON.stringify({
+    clean: +steerClean.toFixed(4),
+    front: +steerFront.toFixed(4),
+    left: +steerLeft.toFixed(4),
+    right: +steerRight.toFixed(4),
+  }),
+);
+const lockClean = await steerAfter({}, 1);
+const lockFront = await steerAfter({ front: 1 }, 1);
+check(
+  'front zone damage reduces steering lock by ~22%',
+  Math.abs(lockClean) > 0.05 && Math.abs(lockFront) < Math.abs(lockClean) * 0.85,
+  `clean=${lockClean.toFixed(4)} front=${lockFront.toFixed(4)} ratio=${(Math.abs(lockFront / lockClean)).toFixed(3)}`,
+);
+const coastSpeed = (zones) =>
+  page.evaluate((z) => {
+    const hd = window.__HD__;
+    hd.endlessJump(0);
+    hd.setHp(100);
+    hd.setZoneDamage(z);
+    const s0 = hd.snapshot();
+    hd.debugSetMotion(Math.sin(s0.heading) * 25, Math.cos(s0.heading) * 25);
+    for (let i = 0; i < 90; i++) hd.simStep(1 / 60, {});
+    return hd.snapshot().speedKph;
+  }, zones);
+const coastClean = await coastSpeed({});
+const coastSide = await coastSpeed({ left: 1, right: 1 });
+check(
+  'side zone damage adds coasting drag',
+  coastClean - coastSide > 0.3,
+  `clean=${round2(coastClean)} km/h side=${round2(coastSide)} km/h over 1.5 s`,
+);
+await page.evaluate(() => {
+  window.__HD__.setHp(100);
+  window.__HD__.setZoneDamage({});
+  window.__HD__.simPause(false);
+});
+await sleep(200);
+
 // Healthy car on tarmac under boost: zero passive wear.
 await page.evaluate(() => window.__HD__.endlessJump(0));
 await sleep(250);

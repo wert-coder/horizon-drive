@@ -67,8 +67,8 @@ const CAM_BOOM_MIN = 0.9;
 /* Mode 3 — driver eye (first-person cockpit). */
 /** Resting downward pitch (~2.0 deg): level horizon, clear windscreen. */
 const DRIVER_PITCH_DOWN = 0.035;
-/** Max extra speed FOV kick inside the cockpit for real high-speed tunnel/bridge rush. */
-const DRIVER_FOV_KICK = 11.5;
+/** Max extra speed FOV kick inside the cockpit (subtle; keeps the cabin framing steady). */
+const DRIVER_FOV_KICK = 4.0;
 /** How much of the FOV slider delta applies to the cockpit lens. */
 const DRIVER_SLIDER_WEIGHT = 0.6;
 /** Look-into-corner yaw per radian of steering angle (+ left). */
@@ -78,6 +78,8 @@ const DRIVER_LOOK_SIDE = 0.022;
 const DRIVER_LOOK_MAX = 0.2;
 /** Head lean against lateral g (rad, clamped). */
 const DRIVER_HEAD_GAIN = 0.0012;
+/** Steering-input lean component so the head still leans when the tyres understeer (off-camber / low grip). */
+const DRIVER_HEAD_STEER = 0.0075;
 const DRIVER_HEAD_MAX = 0.035;
 /** Fraction of the body's suspension pitch / roll the camera follows. */
 const DRIVER_BODY_PITCH = 0.85;
@@ -664,8 +666,14 @@ export class ChaseCamera {
     const kLook = step > 0 ? 1 - Math.exp(-9 * step) : 1;
     this.driverLookYaw += (lookTarget - this.driverLookYaw) * kLook;
 
-    /* Head leans gently with cornering load. */
-    const headTarget = clamp(-latAccel * DRIVER_HEAD_GAIN, -DRIVER_HEAD_MAX, DRIVER_HEAD_MAX);
+    /* Head leans gently with cornering load (plus a small steering-driven
+     * component so grip-limited corners still read as a lean). */
+    const speedLean = Math.min(1, Math.abs(vF) / 8);
+    const headTarget = clamp(
+      -(latAccel * DRIVER_HEAD_GAIN + steer * speedLean * DRIVER_HEAD_STEER),
+      -DRIVER_HEAD_MAX,
+      DRIVER_HEAD_MAX,
+    );
     const kHead = step > 0 ? 1 - Math.exp(-LEAN_RATE * step) : 1;
     this.driverHeadRoll += (headTarget - this.driverHeadRoll) * kHead;
 

@@ -95,7 +95,14 @@ const arc = await page.evaluate(() => {
       devs.push((road.points[k][0] - a[0]) * lx + (road.points[k][1] - a[1]) * lz);
     }
     const spread = Math.max(...devs) - Math.min(...devs);
-    if (!best || spread < best.spread) best = { a, yaw, devs, spread, length };
+    /* Steering probes hold full lock for 300 ms, which sweeps the car toward
+     * the outside of the lane. Pick a gentle single left-hand bend whose edge
+     * opens outward with the car (the same shape as the original outer ring);
+     * the straightest segment on the 14 km corniche runs tight against a
+     * delineator and guardrail within 30 m, so it cannot host the probe. */
+    const bend = spread >= 7.5 && spread <= 8.7 && devs[2] >= 0.95 * spread;
+    const score = bend ? 0 : 1 + Math.abs(spread - 8.2);
+    if (!best || score < best.score) best = { a, yaw, devs, spread, length, score };
   }
   const offset = (Math.max(...best.devs) + Math.min(...best.devs)) / 2;
   return { a: best.a, yaw: best.yaw, offset, spread: best.spread, length: best.length };

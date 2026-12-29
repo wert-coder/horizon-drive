@@ -40,12 +40,16 @@ HORIZON`. Previous release `v0.6.0` (`94e68f2`), live bundle
 `94de786c-e64c-42db-965b-3dbc97574568`; `v0.5.5` (`836bf4b`), live bundle
 `assets/index-BvL1GYGt.js` + `assets/index-C4xuPU-M.css`, Worker version
 `676f43ef-69b7-4139-a9ac-388bec650b8a`; `v0.5.4` (`955c926`). Core
-`v0.5.0` (`e04bc37`). **Last updated:** 2026-12-27 (W22, speed FX and fleet
-realism merged to `main`, not deployed; Surroundings Overhaul plan approved;
-HUD/UI/UX direction revised to "Pit Board" with rendered mockups pending
-sign-off; four follow-up plans added — M8 Road Character & Air-Time, M9
-Mobile Touch Controls & Maps, M10 Performance Optimization, M11 Rendering &
-Visuals Overhaul — planning only, docs only).
+`v0.5.0` (`e04bc37`). **Broadcast Relaunch** is complete on `feat/broadcast-relaunch` (branched
+from `main` `274af5d`, includes `fix/w23-qa-01-02`; `docs/plans/relaunch-
+realism.md`, `docs/handoffs/broadcast-relaunch.md`) — **not merged to `main`,
+not deployed, awaiting approval**. **Last updated:** 2026-12-29 (relaunch
+branch ready for review; W22, speed FX and fleet realism remain merged on
+`main`, not deployed; Surroundings Overhaul plan approved; HUD/UI/UX
+direction revised to "Pit Board" with rendered mockups pending sign-off;
+follow-up plans M8 Road Character & Air-Time, M9 Mobile Touch Controls &
+Maps, M10 Performance Optimization, M11 Rendering & Visuals Overhaul remain
+planning only).
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -408,13 +412,35 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   cockpit interiors and persisted camera settings.
 - Lighting: procedural PMREM studio-sky IBL feeds clearcoat paint and glass;
   paint/glass tuned for the game's tone mapping.
-- World: 4 km² terrain with carved road beds, 10 splines — 3+3-lane highway
+- **Broadcast Relaunch (`feat/broadcast-relaunch`, awaiting approval)**:
+  Broadcast UI base on the repository (zip design-system origin "Browser GP"
+  rebranded on screen to HORIZON DRIVE — title lockup and HUD timing strip;
+  system fonts, no remote requests, worker/wrangler/QA/saves kept, handling +
+  bridge constants
+  restored from `main`, stunts disabled, ±3060 boundary). Real Amalfi Coast
+  naming/cartography: 17 GPS landmarks + 3 gallerie pins (20), SS163 ×3 /
+  SS366 / SP1 / SP2 / SP7 / SP208 shields, real biome + HUD labels, rebuilt
+  full-screen map (`M`, pan/zoom 1–4.5×, Tab/Enter/F/X/R/0/C keyboard, GPS
+  route + ETA, mode-gated fast travel, legend, scale, north, live
+  coordinates) and a shared 2048² satellite-hillshade relief (incremental
+  slice-baked job on the title screen, open-sea flood fill, no inland lakes)
+  read by both the world map and the driving radar. Zone damage (engine/
+  front/rear/left/right) cuts power, top speed, steering lock, brakes, axle
+  grip and adds drag/pull, cleared on fresh runs; `qa-damage` 48 checks.
+  Endings audit: sprint `isEngaged()` finish-state context, `R`/`T` retry,
+  `M` map / `N` mute / `U` units (map owns keys while open), phone results
+  fonts raised and verified. `check`, `check:worker`, `test:worker` 2/2,
+  `build`, serial matrix and `qa:race` 102/102 green; `qa-race.mjs`
+  untouched. `main` and live production untouched.
+- World: 6.4 km square terrain (±3060 m playable boundary ring) with carved
+  road beds, 12 splines — 3+3-lane highway
   (20 m) with raised median barrier and profile-driven guardrails, mountain
   pass with double yellow (12 m), town loop with curbs (11 m), valley forest
-  loop (11 m) + 1+1 connectors — procedural
+  loop (11 m) + 8 two-way connectors — procedural
   asphalt/lane textures driven by shared `RoadProfile` tables (3.167 m
   highway lanes, 1+1 double-yellow two-lane roads, town curbs), 3.4k trees, shrubs, rocks, 40–72 building town with
-  landmark set, valley ranger cabin + fire lookout, guardrails, power lines,
+  landmark set (Amalfi Coast landmarks + 3 gallerie on the relaunch branch),
+  valley ranger cabin + fire lookout, guardrails, power lines,
   sign gantries, billboards, wind turbines, radio mast, night lights, clouds,
   day/night cycle, stars, bloom. Nature is chunk-instanced (trees/rocks 900 m,
   grass/flowers 1200 m) so far chunks leave the main pass.
@@ -576,7 +602,7 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   the horn; dynamic colliders with low damage.
 - Controls: WASD/arrows drive, X handbrake/drift, Shift boost, Space horn,
   C camera (cycles CHASE → FAR → HOOD → DRIVER, toast + persisted), T
-  sprint, R reset, M mute, Esc pause; gamepad stick + RT/LT +
+  sprint, R reset, M world map, N mute, U units, Esc pause; gamepad stick + RT/LT +
   A/B/X/Start; touch controls on phones/tablets (`?touch=1` forces the
   layer): steering bottom-left, BRAKE + GAS bottom-right with a BOOST /
   DRIFT / HORN row above them, camera + pause under the top-left status
@@ -737,7 +763,15 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **v0.7.0 is released** (tag `v0.7.0`, release commit `8c94f03`, Worker
+0. **Broadcast Relaunch is ready for review on `feat/broadcast-relaunch`**
+   (branched from `main` `274af5d`; includes `fix/w23-qa-01-02`):
+   Broadcast UI base, real Amalfi map + shared 2048² relief for world map and
+   radar, zone-damage crash physics, endings/sprint fixes, phone results/
+   layout fixes, working multiplayer — full serial local matrix + `qa:race`
+   102/102 green. `main` and production untouched; merge/deploy only after
+   explicit approval. Details: `docs/plans/relaunch-realism.md`,
+   `docs/handoffs/broadcast-relaunch.md`.
+1. **v0.7.0 is released** (tag `v0.7.0`, release commit `8c94f03`, Worker
    version `bad093f9-7be2-4b6c-ab30-0605dbb51325`, live QA green; recorded in
    `docs/STATE.md` + `docs/QA.md` + `docs/handoffs/v0.7.0.md`). Post-release
    docs + live-QA harness latency fixes (`qa:garage` phone-landscape wait,
