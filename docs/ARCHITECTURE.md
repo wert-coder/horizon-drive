@@ -434,8 +434,8 @@ in `src/core/types.ts` are additive and optional.
   `data-wasted="title|cause|vehicle"`) sits inside `.hd-menu-root` before
   `.hd-menu` (`z-index: 0` under `.hd-menu` `z-index: 1`): red/desaturated
   grade, letterbox bars, vignette, `RUN TERMINATED` kicker, `GAME OVER` title
-  slam, cause/vehicle footer, blackout fade; hidden state snaps so handoff
-  cuts cleanly. `body.hd-wasted-active #game` desaturates the canvas
+  slam (internal identifiers keep the `wasted` prefix), cause/vehicle
+  footer, blackout fade; hidden state snaps so handoff cuts cleanly. `body.hd-wasted-active #game` desaturates the canvas
   (transition only while active). `finishWasted` restores the chase camera
   (`setCockpitActive(true)`, `snap()`), removes the overlay, shows HUD and
   opens Game Over. `beginDrive`/`quitToTitle`/`exitMultiplayerWorld` clear
@@ -1100,10 +1100,12 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   copy, Game Over label and `R`/`T` retry in Sprint context after the finish
   card; `isActive()` still locks fast travel for live timed runs.
 
-## v0.9 multiplayer tracks, car-car collisions & join/lobby UI (feature branch, awaiting approval)
+## v0.9 multiplayer tracks, car-car collisions & join/lobby UI (merged to `main` `98f0e75`, deployed with crash cue `c5f929e`; release/tag pending)
 
-Implemented on `feat/mp-v09-tracks-collisions-ui` (base `d468a75`); not
-released (package 0.8.0, footer `V0.8`, production v0.8.0). Plan
+Implemented on `feat/mp-v09-tracks-collisions-ui` (base `d468a75`), merged
+to `main` at `98f0e75` and deployed live 2026-12-30 as part of the
+`c5f929e` build. Not released/tagged: package `0.8.0`, footer `V0.8`;
+v0.9.0 release prep + tag pending approval. Plan
 `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
 `docs/handoffs/v0.9.0.md`.
 

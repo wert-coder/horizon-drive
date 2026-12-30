@@ -11,7 +11,15 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
-### Fatal crash slow-motion "GAME OVER" cue & crash audio/logic (`feat/crash-slowmo-wasted`, on top of v0.9)
+### Fatal crash slow-motion "GAME OVER" cue & crash audio/logic (`feat/crash-slowmo-wasted`, merged to `main` `c5f929e` and deployed 2026-12-30; unreleased; on top of v0.9)
+
+Merged to `main` at `c5f929e` (`b09f569` feature + `c5f929e` title/deploy
+follow-up) and live; **untagged/unreleased** (`package.json` stays 0.8.0,
+footer `V0.8`; v0.9.0 release prep + tag await approval). Live bundle
+`assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css`; live QA green
+(`qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:circuit` 35/35,
+`qa:damage` 52/52, `qa:mobile` 20/20, `qa:endless` 19/19, `qa:sprint`
+PASS, `qa:preview` 21/21).
 
 #### Added
 
@@ -76,9 +84,9 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
   `docs/TASKS.md`, `docs/QA.md`, `docs/ARCHITECTURE.md`,
   `docs/RELEASES.md`.
 
-### v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (feature
-branch `feat/mp-v09-tracks-collisions-ui`; version/footer stay v0.8.0 until
-release prep).
+### v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (merged
+to `main` `98f0e75`, deployed with the crash cue `c5f929e` 2026-12-30;
+version/footer stay v0.8.0, tag `v0.9.0` pending approval).
 
 ### Added
 

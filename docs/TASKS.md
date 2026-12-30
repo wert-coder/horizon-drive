@@ -644,13 +644,15 @@ at `e81652c`, merged to `main`; not deployed — production stays v0.7.0.
 - [ ] FR-07 Deploy fleet realism + live QA (part of the v0.8.0 release;
       production stays v0.7.0)
 
-## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (merged to main; release pending approval)
+## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (merged to main and deployed with crash cue; release/tag pending approval)
 
 Plan: `docs/plans/v0.9-mp-tracks-collisions-ui.md`; handoff:
 `docs/handoffs/v0.9.0.md`. Branch `feat/mp-v09-tracks-collisions-ui`
-merged to `main` at `98f0e75` (pushed). **Not released:** no tag
-`v0.9.0`, `package.json` stays 0.8.0, title footer stays `V0.8`,
-production stays v0.8.0 until approval.
+merged to `main` at `98f0e75` (pushed); v0.9 code is live as part of the
+`c5f929e` deploy (2026-12-30). **Not released:** no tag `v0.9.0`,
+`package.json` stays 0.8.0, title footer stays `V0.8`; version/footer
+bump, full 17-suite release matrix, tag and post-release docs await
+approval.
 
 - [x] V09-01 Shared track catalogue + track rules (`src/shared/track.ts`,
       `src/shared/race-rules.ts`, `src/shared/protocol.ts`): `ring` loop
@@ -698,16 +700,18 @@ production stays v0.8.0 until approval.
 - [ ] V09-10 Release prep (`release: v0.9.0`): version/footer bump,
       CHANGELOG `[0.9.0]`, full 17-suite serial local matrix on release
       build — pending approval
-- [ ] V09-11 Tag `v0.9.0`, deploy + live QA — pending explicit approval
-      (v0.9 code already merged to `main` `98f0e75`; `package.json` 0.8.0,
-      footer `V0.8`, live stays v0.8.0 until then)
+- [ ] V09-11 Tag `v0.9.0` + post-release docs — pending explicit approval
+      (v0.9 code already merged to `main` `98f0e75` and deployed live at
+      `c5f929e` with the crash cue; `package.json` 0.8.0, footer `V0.8`;
+      live QA on the `c5f929e` build already green — see `docs/QA.md`)
 
-## Fatal crash slow-motion GAME OVER cue (`feat/crash-slowmo-wasted`, implemented; awaiting approval)
+## Fatal crash slow-motion GAME OVER cue (`feat/crash-slowmo-wasted`, merged + deployed; release pending)
 
 Plan: `docs/plans/crash-slowmo-wasted.md`; handoff:
 `docs/handoffs/crash-slowmo-wasted.md`. Branch from `main` at `98f0e75`
-(after v0.9 merge). Not merged, not released: `package.json` stays 0.8.0,
-title footer stays `V0.8`, production stays v0.8.0.
+(after v0.9 merge), merged to `main` at `c5f929e` (after `b09f569`) and
+deployed live 2026-12-30. Not tagged/released: `package.json` stays 0.8.0,
+title footer stays `V0.8`; v0.9.0 release prep/tag remains pending.
 
 - [x] CS-01 GAME OVER state machine (`src/main.ts`, `src/core/types.ts`):
       `Mode` adds `'wasted'`; fatal wreck captures summary/stats and
@@ -743,8 +747,20 @@ title footer stays `V0.8`, production stays v0.8.0.
       issues
 - [x] CS-07 Docs: plan + handoff, CHANGELOG, STATE, TASKS, QA,
       ARCHITECTURE, RELEASES
-- [ ] CS-08 Merge to `main`, tag/deploy + live QA — pending explicit
-      approval
+- [x] CS-08 Merge to `main` (`b09f569`, `c5f929e`), deploy (`c5f929e`
+      live: `assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css`) and
+      live QA (9 suites green: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash`
+      11/11, `qa:circuit` 35/35, `qa:damage` 52/52, `qa:mobile` 20/20,
+      `qa:endless` 19/19, `qa:sprint` PASS, `qa:preview` 21/21; live
+      probe + real guardrail-collision fatal-crash probe confirmed the
+      slow-motion cue). Not tagged/released.
+- [x] CS-09 Title feedback (`c5f929e`): slow-motion card title changed
+      from WASTED to `GAME OVER` after user feedback, internal `wasted`
+      identifiers kept; desktop/phone/landscape sizing retuned and
+      verified; live QA re-run green.
+- [ ] CS-10 v0.9.0 release prep, tag `v0.9.0` + post-release docs —
+      awaiting explicit approval (applies to combined v0.9 + crash cue
+      production build; `package.json` 0.8.0, footer `V0.8`).
 
 ## Future milestone — Surroundings Overhaul (approved 2026-12-27)
 
