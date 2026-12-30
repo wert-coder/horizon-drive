@@ -11,7 +11,68 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
-v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (feature
+### Fatal crash slow-motion "WASTED" cue & crash audio/logic (`feat/crash-slowmo-wasted`, on top of v0.9)
+
+#### Added
+
+- **WASTED cinematic before Game Over**: fatal single-player wrecks now
+  enter a 4.2 s real-time slow-motion cue (`mode = 'wasted'`, world/car
+  simulation at 0.2×, neutral controls locked, HUD/telemetry hidden,
+  world map and pause menu closed) before the Game Over menu opens. The
+  `GameOverSummary` and run stats freeze at the fatal hit; Game Over and
+  the wrecked HUD open only at handoff (~4.2 s), with existing mode-aware
+  labels and restart behavior in Free Roam, Endless, Sprint and Time
+  Trial. Cleanup on restart/title/MP exit.
+- **WASTED overlay** (`src/ui/menus.ts`, `src/ui/ui.css`,
+  `src/style.css`): non-interactive `.hd-wasted` inside `.hd-menu-root`
+  under the menu shell (`[data-wasted-root]`, `data-view="wasted"`,
+  `data-wasted="title|cause|vehicle"`) with red/desaturated grade,
+  letterbox bars, vignette, `RUN TERMINATED` kicker, title slam,
+  cause/vehicle footer and blackout fade before handoff; canvas
+  desaturation via `body.hd-wasted-active #game` (transition only while
+  active); reduced-motion static fallback and phone/landscape variants.
+  `Menus.showWasted` / `hideWasted` / `isWastedOpen`.
+- **Wreck cinematic camera** (`src/main.ts`): captures the camera offset
+  at trigger (cockpit/hood falls back to chase-style behind-car framing),
+  smooth anchor follow, orbit sweep, pull-back + rise, FOV ease to 52,
+  0.5 s decaying impact jitter, terrain clamp; reduced-motion disables
+  orbit/zoom/jitter; chase camera restored at handoff.
+- **Fatal crash logic & wreck slide** (`src/vehicle/car.ts`): fatal
+  impacts emit `onCrash`/`onImpact` before `wreck(damageKind)` so crash
+  audio/FX still play while already-wrecked shells stay silent;
+  `beginFatalSlowmo`, `setWreckBrakeScale` (1..12× `WRECK_BRAKE`) sizes
+  the brake assist so the wreck stops inside the cue; `stopWreckMotion`
+  zeroes residual velocity/yaw/slip at handoff; brake scale resets on
+  reset/restore/heal.
+- **Crash & WASTED audio** (`src/audio/engine-audio.ts`): `crash()`
+  reworked into layered sub-bass punch, low thud, kind-scaled material
+  crunch, metal ring, glass shards, debris tails and sparkle scaled by
+  intensity and HP loss; new `wasted()` fatal stinger at trigger;
+  `gameOver()` retained for compatibility but no longer called at
+  handoff (no double stinger). MP crash hits use the new `crash()`.
+- **Snapshot/QA**: `Mode` adds `'wasted'`; `SessionFlags.wasted`;
+  `snapshot().wasted { active, elapsed, duration, remaining, timeScale,
+  overlayVisible }`; `gameOver` stays `mode === 'gameover'`. `qa:damage`
+  extended to 52 checks (immediate WASTED cue/overlay/summary freeze/
+  controls lock, mid-cue title reveal with frozen stats, handoff clears
+  overlay + opens Game Over, direct wreck WASTED-first); `qa:circuit`
+  extended to 35 checks (Time Trial wreck shows WASTED first, then Game
+  Over/restart after resuming the QA clock).
+
+#### Changed
+
+- `triggerGameOver` now starts the WASTED cue instead of opening Game
+  Over immediately; Game Over state and `gameOver` snapshot flags are
+  set only at handoff. Multiplayer early return (`mpInWorld`) unchanged.
+- `qa:damage` Game Over checks wait for `mode === 'gameover'` instead of
+  a fixed 500–700 ms sleep; `qa:circuit` unpauses the QA clock so the
+  real-time cue completes before the Game Over assertions.
+- Docs: `docs/plans/crash-slowmo-wasted.md`,
+  `docs/handoffs/crash-slowmo-wasted.md`, `docs/STATE.md`,
+  `docs/TASKS.md`, `docs/QA.md`, `docs/ARCHITECTURE.md`,
+  `docs/RELEASES.md`.
+
+### v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (feature
 branch `feat/mp-v09-tracks-collisions-ui`; version/footer stay v0.8.0 until
 release prep).
 

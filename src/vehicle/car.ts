@@ -178,6 +178,8 @@ const CRASH_RESPONSE: Record<ImpactKind, CrashResponse> = {
   boundary: { loss: 0.7, refSpeed: 26 },
 };
 const WRECK_BRAKE = 10.5;
+/** Upper bound for the fatal slow-motion brake assist (multiplier on WRECK_BRAKE). */
+const WRECK_BRAKE_MAX_SCALE = 12;
 const CRASH_TANGENT_KEEP = 0.72;
 /** Thin rails keep more tangential speed and a gentler normal loss. */
 const RAIL_RESPONSE: CrashResponse = { loss: 0.42, refSpeed: 26 };
@@ -429,6 +431,8 @@ export class Car {
   private hp = this.spec.maxHp;
   private wrecked = false;
   private wreckCause: string | null = null;
+  /** Fatal slow-motion only: shortens the wrecked car's slide before Game Over. */
+  private wreckBrakeScale = 1;
   private invulnUntil = -1;
   /** W22: server-authoritative HP (multiplayer) — local crash/leak damage never mutates HP. */
   private serverDamage = false;
@@ -1323,6 +1327,50 @@ export class Car {
     return this.wreckCause;
   }
 
+  /**
+   * Fatal slow-motion: scale the wrecked car's automatic braking so the
+   * slowed world still rolls to a believable stop before Game Over opens.
+   * 1 = normal single-player wreck braking; clamped to 1..12.
+   */
+  setWreckBrakeScale(scale: number): void {
+    this.wreckBrakeScale = clamp(finite(scale, 1), 1, WRECK_BRAKE_MAX_SCALE);
+  }
+
+  /**
+   * Begin the slow-motion wreck slide: size the brake assist from the
+   * current planar speed so the car stops within `stopSimSeconds` of
+   * slowed simulation time instead of sliding on through the cinematic.
+   */
+  beginFatalSlowmo(stopSimSeconds: number): void {
+    if (!this.wrecked) return;
+    const v = Math.hypot(this.vel.x, this.vel.z);
+    const stop = Math.max(0.12, finite(stopSimSeconds, 0.6));
+    this.wreckBrakeScale = clamp(v / (WRECK_BRAKE * stop), 1, WRECK_BRAKE_MAX_SCALE);
+  }
+
+  /**
+   * Bring a wrecked car to rest at the slow-motion -> Game Over handoff so
+   * the Game Over backdrop is still and run stats stay frozen.
+   */
+  stopWreckMotion(): void {
+    if (!this.wrecked) return;
+    this.vel.x = 0;
+    this.vel.z = 0;
+    this.yawRate = 0;
+    this.impactYawRate = 0;
+    this.crashHold = 0;
+    this.drifting = false;
+    this.latFyF = 0;
+    this.latFyR = 0;
+    this.alphaF = 0;
+    this.alphaR = 0;
+    this.prevPos.copy(this.pos);
+    this.prevYaw = this.yaw;
+    this.renderPos.copy(this.pos);
+    this.renderYaw = this.yaw;
+    this.syncTelemetry();
+  }
+
   isInvulnerable(): boolean {
     return this.time < this.invulnUntil;
   }
@@ -1402,6 +1450,7 @@ export class Car {
     this.hp = this.spec.maxHp;
     this.wrecked = false;
     this.wreckCause = null;
+    this.wreckBrakeScale = 1;
     this.invulnUntil = -1;
     this.leakRateNow = 0;
     this.damageSide = 1;
@@ -1459,6 +1508,7 @@ export class Car {
     }
     this.wrecked = false;
     this.wreckCause = null;
+    this.wreckBrakeScale = 1;
     this.leakRateNow = 0;
     this.clearZoneDamage();
     this.applyDamageVisual(true);
@@ -1898,6 +1948,7 @@ export class Car {
     this.lastBoundaryCrash = -10;
     this.crashHold = 0;
     this.impactYawRate = 0;
+    this.wreckBrakeScale = 1;
     this.airTime = 0;
     this.airStartX = this.pos.x;
     this.airStartZ = this.pos.z;
@@ -2396,8 +2447,9 @@ export class Car {
       if (vF > topCap) vF = Math.max(topCap, vF - (vF - topCap) * Math.min(1, 8 * h));
       if (vF < -MAX_REVERSE_SPEED) vF = -MAX_REVERSE_SPEED;
     } else {
-      vF -= clamp(vF, -WRECK_BRAKE * h, WRECK_BRAKE * h);
-      vL -= clamp(vL, -WRECK_BRAKE * h, WRECK_BRAKE * h);
+      const wreckBrake = WRECK_BRAKE * this.wreckBrakeScale;
+      vF -= clamp(vF, -wreckBrake * h, wreckBrake * h);
+      vL -= clamp(vL, -wreckBrake * h, wreckBrake * h);
       aLong = 0;
     }
 
@@ -3588,6 +3640,7 @@ export class Car {
       this.probeHpLoss = hpLoss;
       this.probeDirection = direction;
     }
+    let fatalHit = false;
     if (hpLoss > 0) {
       if (Math.abs(localLat) > 0.08) this.damageSide = localLat >= 0 ? 1 : -1;
       const zAmt = clamp(hpLoss / Math.max(25, this.spec.maxHp * 0.45), 0.02, 0.45);
@@ -3606,11 +3659,14 @@ export class Car {
       if (!this.serverDamage || this.probeActive) {
         this.hp = Math.max(0, this.hp - hpLoss);
         this.applyDamageVisual();
-        if (this.hp <= 0 && !this.probeActive) this.wreck(damageKind);
+        if (this.hp <= 0 && !this.probeActive) fatalHit = true;
       }
     }
 
-    if (!this.probeActive) {
+    /* Fire the impact event before the fatal wreck handoff: a wrecked car
+     * still lets the crash audio/HUD react to the blow that killed it, while
+     * later contacts on the already-wrecked shell stay silent. */
+    if (!this.probeActive && !this.wrecked) {
       this.onCrash?.(intensity, kind);
       this.onImpact?.({
         kind: collider?.tag ?? kind,
@@ -3636,6 +3692,7 @@ export class Car {
     this.joltRollVel = clamp(this.joltRollVel, -9, 9);
 
     this.spawnCrashBurst(cx, cy, cz, intensity, kind, nx, nz);
+    if (fatalHit) this.wreck(damageKind);
   }
 
   private applyDamageVisual(force = false): void {

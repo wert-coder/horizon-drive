@@ -69,7 +69,15 @@ output {
   background: #05070c;
 }
 
-/* Layer stack: canvas 0 < HUD 10 < Sprint 15 < menus 20 < boot 50. */
+/* Fatal-crash slow-motion grade while the WASTED cinematic plays. The
+   transition lives only on the active state so normal driving never keeps a
+   compositing transition attached to the WebGL canvas. */
+body.hd-wasted-active #game {
+  filter: saturate(0.26) contrast(1.12) brightness(0.8);
+  transition: filter 0.7s ease;
+}
+
+/* Layer stack: canvas 0 < HUD 10 < Sprint 15 < menu root (WASTED + menus) 20 < boot 50. */
 .hud {
   position: fixed;
   inset: 0;

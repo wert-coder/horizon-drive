@@ -958,7 +958,7 @@ check(
   }),
 );
 
-// ── Wreck -> Game Over -> restart Time Trial ─────────────────────────────
+// ── Wreck -> WASTED slow-mo -> Game Over -> restart Time Trial ───────────
 const wreck = await page.evaluate((helper) => {
   const { HD, L, drive, skipCountdown, pipState } = eval(helper);
   HD.raceRestart();
@@ -967,8 +967,29 @@ const wreck = await page.evaluate((helper) => {
   const before = HD.raceState();
   HD.setHp(0);
   const snap = HD.snapshot();
+  const root = document.querySelector('[data-wasted-root]');
+  const title = document.querySelector('[data-wasted="title"]');
+  const go = document.querySelector('.hd-gameover');
+  const menu = document.querySelector('.hd-menu');
+  const hud = document.querySelector('.hd-root');
+  const cs = root ? getComputedStyle(root) : null;
+  const titleCs = title ? getComputedStyle(title) : null;
   const ui = {
-    active: document.querySelector('.hd-gameover')?.classList.contains('hd-active') ?? false,
+    wastedActive: !!root && root.classList.contains('hd-active'),
+    wastedVisible:
+      !!root &&
+      !!cs &&
+      root.classList.contains('hd-active') &&
+      cs.display !== 'none' &&
+      cs.visibility !== 'hidden',
+    wastedTitle: title?.textContent?.trim() ?? '',
+    wastedCause: document.querySelector('[data-wasted="cause"]')?.textContent?.trim() ?? '',
+    wastedVehicle: document.querySelector('[data-wasted="vehicle"]')?.textContent?.trim() ?? '',
+    wastedButtons: root ? root.querySelectorAll('button, a, input, [tabindex]').length : -1,
+    wastedPointer: cs?.pointerEvents ?? '',
+    active: !!go && go.classList.contains('hd-active'),
+    menuOpen: !!menu && menu.classList.contains('hd-open'),
+    hudVisible: !!hud && hud.classList.contains('visible'),
     modeLabel: document.querySelector('[data-go="run-mode"]')?.textContent ?? '',
     restartSub: document.querySelector('[data-go="restart-sub"]')?.textContent ?? '',
     cause: document.querySelector('[data-go="cause"]')?.textContent ?? '',
@@ -976,19 +997,85 @@ const wreck = await page.evaluate((helper) => {
   return { before, snap, ui };
 }, DRIVE_HELPER);
 check(
-  'wrecking in Time Trial opens Game Over with Time Trial mode/restart copy',
+  'wrecking in Time Trial starts the WASTED slow-motion cue before Game Over',
   wreck.before.started === true &&
-    wreck.snap.mode === 'gameover' &&
-    wreck.snap.gameOver === true &&
+    wreck.snap.mode === 'wasted' &&
+    wreck.snap.gameOver === false &&
+    wreck.snap.sessionFlags?.wasted === true &&
+    wreck.snap.sessionFlags?.gameOver === false &&
+    wreck.snap.wasted?.active === true &&
+    wreck.snap.wasted?.overlayVisible === true &&
+    wreck.snap.controlsLocked === true &&
     wreck.snap.playMode === 'time-trial' &&
     wreck.snap.gameOverSummary?.runMode === 'time-trial' &&
     wreck.snap.gameOverSummary?.vehicleId === wreck.snap.vehicleId &&
     wreck.snap.circuit.active === true &&
-    wreck.ui.active &&
-    wreck.ui.modeLabel === 'HORIZON RING TIME TRIAL' &&
-    wreck.ui.restartSub.includes('RESTART TIME TRIAL') &&
-    wreck.ui.restartSub.includes('FRESH CAR'),
+    wreck.ui.wastedActive &&
+    wreck.ui.wastedVisible &&
+    wreck.ui.wastedTitle === 'WASTED' &&
+    wreck.ui.wastedCause === 'CHASSIS FAILURE' &&
+    wreck.ui.wastedVehicle === 'HORIZON GT' &&
+    wreck.ui.wastedButtons === 0 &&
+    wreck.ui.wastedPointer === 'none' &&
+    wreck.ui.active === false &&
+    wreck.ui.menuOpen === false &&
+    wreck.ui.hudVisible === false,
   JSON.stringify(wreck.ui),
+);
+// The deterministic QA clock is paused; resume it so the real-time cue ends.
+await page.evaluate(() => window.__HD__.simPause(false));
+await page.waitForFunction(
+  () =>
+    window.__HD__?.snapshot().mode === 'gameover' &&
+    window.__HD__.snapshot().wasted?.active === false,
+  null,
+  { timeout: 15000 },
+);
+await sleep(220);
+const gameOver = await page.evaluate(() => {
+  const snap = window.__HD__.snapshot();
+  const go = document.querySelector('.hd-gameover');
+  const root = document.querySelector('[data-wasted-root]');
+  const title = document.querySelector('[data-wasted="title"]');
+  const cs = root ? getComputedStyle(root) : null;
+  const titleCs = title ? getComputedStyle(title) : null;
+  return {
+    snap,
+    ui: {
+      active: !!go && go.classList.contains('hd-active'),
+      overlayGone:
+        !root ||
+        !root.classList.contains('hd-active') ||
+        !cs ||
+        cs.visibility === 'hidden' ||
+        parseFloat(cs.opacity) === 0,
+      titleHidden:
+        !title || !titleCs || titleCs.visibility === 'hidden' || parseFloat(titleCs.opacity) === 0,
+      modeLabel: document.querySelector('[data-go="run-mode"]')?.textContent ?? '',
+      restartSub: document.querySelector('[data-go="restart-sub"]')?.textContent ?? '',
+      cause: document.querySelector('[data-go="cause"]')?.textContent ?? '',
+      menuOpen: !!document.querySelector('.hd-menu')?.classList.contains('hd-open'),
+    },
+  };
+});
+check(
+  'wrecking in Time Trial opens Game Over with Time Trial mode/restart copy',
+  gameOver.snap.mode === 'gameover' &&
+    gameOver.snap.gameOver === true &&
+    gameOver.snap.playMode === 'time-trial' &&
+    gameOver.snap.gameOverSummary?.runMode === 'time-trial' &&
+    gameOver.snap.gameOverSummary?.vehicleId === gameOver.snap.vehicleId &&
+    gameOver.snap.circuit.active === true &&
+    gameOver.snap.wasted?.overlayVisible === false &&
+    gameOver.snap.sessionFlags?.gameOver === true &&
+    gameOver.ui.active &&
+    gameOver.ui.overlayGone &&
+    gameOver.ui.titleHidden &&
+    gameOver.ui.menuOpen &&
+    gameOver.ui.modeLabel === 'HORIZON RING TIME TRIAL' &&
+    gameOver.ui.restartSub.includes('RESTART TIME TRIAL') &&
+    gameOver.ui.restartSub.includes('FRESH CAR'),
+  JSON.stringify(gameOver.ui),
 );
 await page.locator('.hd-gameover.hd-active [data-action="gameover-restart"]').click();
 await page.waitForFunction(() => window.__HD__.snapshot().mode === 'playing', null, { timeout: 8000 });

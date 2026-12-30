@@ -37,6 +37,10 @@ import {
  *    mp-quick, mp-create, mp-join, mp-copy, mp-laps, mp-ready, mp-start,
  *    mp-rematch, mp-leave, mp-vehicle, mp-paint, leave-cancel,
  *    leave-confirm
+ *  - `[data-wasted-root]` / `.hd-wasted.hd-active`: fatal slow-motion WASTED
+ *    cinematic shown before Game Over (`showWasted` / `hideWasted`), with
+ *    `[data-wasted="cause|vehicle|title"]` readouts. Not a menu view and
+ *    never focusable / interactive.
  *  - `[data-view="results"]`: W22 multiplayer results overlay, driven by
  *    `showMultiplayerResults` / `hideMultiplayerResults`; reuses
  *    `mp-rematch` (host, scoped to the results view) and `mp-leave`, with
@@ -163,6 +167,21 @@ const GO_SVG = `
 `;
 
 const MENU_HTML = `
+  <section class="hd-wasted" data-wasted-root data-view="wasted" aria-hidden="true">
+    <div class="hd-wasted-grade" aria-hidden="true"></div>
+    <div class="hd-wasted-bars" aria-hidden="true"><i></i><i></i></div>
+    <div class="hd-wasted-vignette" aria-hidden="true"></div>
+    <div class="hd-wasted-stack">
+      <div class="hd-wasted-kicker"><span class="hd-wasted-kicker-line"></span>RUN TERMINATED<span class="hd-wasted-kicker-line"></span></div>
+      <div class="hd-wasted-title" data-wasted="title" data-text="WASTED">WASTED</div>
+      <div class="hd-wasted-rule" aria-hidden="true"></div>
+      <div class="hd-wasted-cause" data-wasted="cause">CHASSIS FAILURE</div>
+    </div>
+    <div class="hd-wasted-foot" aria-hidden="true">
+      <span data-wasted="vehicle">HORIZON GT</span><i></i><span>IMPACT FATAL</span>
+    </div>
+    <div class="hd-wasted-fade" aria-hidden="true"></div>
+  </section>
   <div class="hd-menu" role="dialog" aria-modal="true" aria-label="Main menu" aria-hidden="true">
     <section class="hd-view hd-title" data-view="title" aria-label="Main menu">
       <div class="hd-title-scrim" aria-hidden="true"></div>
@@ -950,6 +969,9 @@ export class Menus {
   private external: GameSettings;
   private settings: GameSettings;
   private readonly overlay: HTMLElement;
+  private readonly wastedEl: HTMLElement;
+  private readonly wastedCauseEl: HTMLElement;
+  private readonly wastedVehicleEl: HTMLElement;
   private readonly views: Record<MenuView, HTMLElement>;
   private readonly titleActionButtons: HTMLButtonElement[];
   private readonly continueBtn: HTMLButtonElement;
@@ -1062,6 +1084,9 @@ export class Menus {
   private previousView: RootView = 'title';
   /** Pending fade-out cleanup after hide(); 0 = none. */
   private closeTimer = 0;
+  /** WASTED cinematic overlay: fade-out cleanup timer + logical open flag. */
+  private wastedTimer = 0;
+  private wastedOpen = false;
 
   constructor(root: HTMLElement, private cb: MenuCallbacks, settings: GameSettings) {
     this.external = settings;
@@ -1074,6 +1099,9 @@ export class Menus {
     const dialog = root.querySelector('.hd-menu');
     if (!(dialog instanceof HTMLElement)) throw new Error('Menus: failed to build overlay');
     this.overlay = dialog;
+    this.wastedEl = this.must<HTMLElement>('[data-wasted-root]', root);
+    this.wastedCauseEl = this.must<HTMLElement>('[data-wasted="cause"]', root);
+    this.wastedVehicleEl = this.must<HTMLElement>('[data-wasted="vehicle"]', root);
 
     this.views = {
       title: this.must<HTMLElement>('[data-view="title"]'),
@@ -1610,6 +1638,61 @@ export class Menus {
               ? 'RESTART HORIZON RING RACE'
               : 'FRESH CAR &middot; FULL INTEGRITY';
     this.showView('gameover');
+  }
+
+  /**
+   * Fatal crash cinematic: the slow-motion WASTED card shown before Game
+   * Over. It is a sibling of `.hd-menu` (never a focusable menu view) and
+   * cuts to black before Game Over opens. Re-triggering restarts the CSS
+   * timeline.
+   */
+  showWasted(cause: string, vehicleId = 'gt'): void {
+    if (this.wastedTimer) {
+      window.clearTimeout(this.wastedTimer);
+      this.wastedTimer = 0;
+    }
+    const spec = specOf(clampVehicleId(vehicleId, 'gt'));
+    this.wastedCauseEl.textContent = gameOverCauseLabel(cause);
+    this.wastedVehicleEl.textContent = spec.name.toUpperCase();
+    this.wastedEl.classList.remove('hd-active', 'hd-leaving');
+    // Force a reflow so the CSS keyframes restart on a repeat wreck.
+    void this.wastedEl.offsetWidth;
+    this.wastedOpen = true;
+    this.wastedEl.classList.add('hd-active');
+    document.body.classList.add('hd-wasted-active');
+  }
+
+  /** Clear the WASTED overlay (instant at handoff; optional 0.6 s fade). */
+  hideWasted(immediate = false): void {
+    if (this.wastedTimer) {
+      window.clearTimeout(this.wastedTimer);
+      this.wastedTimer = 0;
+    }
+    this.wastedOpen = false;
+    document.body.classList.remove('hd-wasted-active');
+    if (!this.wastedEl.classList.contains('hd-active')) {
+      this.wastedEl.classList.remove('hd-leaving');
+      return;
+    }
+    if (immediate) {
+      this.wastedEl.classList.remove('hd-active', 'hd-leaving');
+      return;
+    }
+    this.wastedEl.classList.add('hd-leaving');
+    this.wastedTimer = window.setTimeout(() => {
+      this.wastedTimer = 0;
+      if (this.wastedOpen) return;
+      this.wastedEl.classList.remove('hd-active', 'hd-leaving');
+    }, 600);
+  }
+
+  /** True while the WASTED cinematic is active (not leaving). */
+  isWastedOpen(): boolean {
+    return (
+      this.wastedOpen &&
+      this.wastedEl.classList.contains('hd-active') &&
+      !this.wastedEl.classList.contains('hd-leaving')
+    );
   }
 
   showPause(runMode: PlayMode = 'free'): void {

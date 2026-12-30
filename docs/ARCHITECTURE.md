@@ -399,15 +399,50 @@ in `src/core/types.ts` are additive and optional.
   and HP classes drive colours/vignette; `crash()` shows a directional
   `-N HP` popup. Audio (`src/audio/engine-audio.ts`) adds rough running,
   misfire pops, boost gain scaled by health, critical chime, fire crackle,
-  Game Over stinger and HP-loss-scaled crash crunch.
+  Game Over stinger, a layered HP-loss-scaled `crash()` (sub-bass punch,
+  low thud, kind-scaled material crunch, metal ring, glass shards, debris
+  tails, sparkle) and the fatal `wasted()` stinger.
 - **Game Over + save (`src/main.ts`, `src/ui/menus.ts`, `src/save/save.ts`)**:
-  a wreck enters `mode = 'gameover'`, builds a `GameOverSummary` and opens
-  the `gameover` menu view (`RESTART` → fresh run, `TITLE` → title). During
-  Game Over the world and wreck FX keep updating with neutral controls while
-  run stats freeze and autosave stops. A wrecked car is never written;
-  `saveGame` refuses `mode === 'gameover'`, `wrecked` or `hp <= 0`; save v2
-  rejects wrecked HP and clamps low HP up to `ceil(25% maxHp)` on load. R
-  repositions without repairing and never escapes Game Over or a wreck.
+  a fatal single-player wreck enters the WASTED slow-motion cue first
+  (below); when it ends, `mode = 'gameover'` opens the `gameover` menu view
+  (`RESTART` → fresh run, `TITLE` → title) with the `GameOverSummary`
+  frozen at the fatal hit. During Game Over the world and wreck FX keep
+  updating with neutral controls while run stats freeze and autosave
+  stops. A wrecked car is never written; `saveGame` refuses
+  `mode === 'gameover'`, `wrecked` or `hp <= 0` (a wrecked shell also
+  fails the `wrecked`/`hp` checks during WASTED); save v2 rejects wrecked
+  HP and clamps low HP up to `ceil(25% maxHp)` on load. R repositions
+  without repairing and never escapes Game Over or a wreck.
+- **Fatal slow-motion WASTED cue (`src/main.ts`, `src/vehicle/car.ts`,
+  `src/ui/menus.ts`, `src/ui/ui.css`, `src/style.css`)**:
+  `triggerGameOver` captures the summary and enters `mode = 'wasted'` for
+  4.2 s real time (`wastedStartMs = performance.now()`, `wastedElapsed`
+  live-derived): world/car step at `simDt = dt * 0.2` with neutral
+  controls, `sky.update(..., simDt)`, stats/sessionTime frozen, HUD/
+  telemetry hidden, pause menu/world map closed, `audio.wasted()` once,
+  cockpit shell off. `Car.handleCrash` fires `onCrash`/`onImpact` before
+  `wreck(damageKind)` (fatal impacts keep audio/FX; already-wrecked shells
+  stay silent); `beginFatalSlowmo(0.605)` scales `WRECK_BRAKE` (1..12×)
+  from current speed so the wreck stops inside the cue; `stopWreckMotion()`
+  zeroes planar velocity/yaw/slip at handoff. Cinematic camera
+  (`applyWastedCamera`): captures the exterior offset at trigger
+  (cockpit/hood within 3.2 m falls back to chase-style behind-car framing),
+  smooth anchor follow, 0.34 rad orbit, +1.7 m pull, +0.65 m rise, FOV
+  eased to 52, 0.5 s decaying jitter, terrain clamp `ground + 0.55`,
+  static under `prefers-reduced-motion`; allocation-free. Non-interactive
+  `.hd-wasted` (`[data-wasted-root]`, `data-view="wasted"`,
+  `data-wasted="title|cause|vehicle"`) sits inside `.hd-menu-root` before
+  `.hd-menu` (`z-index: 0` under `.hd-menu` `z-index: 1`): red/desaturated
+  grade, letterbox bars, vignette, `RUN TERMINATED` kicker, `WASTED` title
+  slam, cause/vehicle footer, blackout fade; hidden state snaps so handoff
+  cuts cleanly. `body.hd-wasted-active #game` desaturates the canvas
+  (transition only while active). `finishWasted` restores the chase camera
+  (`setCockpitActive(true)`, `snap()`), removes the overlay, shows HUD and
+  opens Game Over. `beginDrive`/`quitToTitle`/`exitMultiplayerWorld` clear
+  WASTED state; `Menus.showWasted`/`hideWasted`/`isWastedOpen`; snapshot
+  adds `sessionFlags.wasted` and `wasted { active, elapsed, duration,
+  remaining, timeScale, overlayVisible }` while `gameOver` stays
+  `mode === 'gameover'`.
 
 ## Driver-eye POV, cockpits and camera settings (W15)
 
@@ -866,7 +901,7 @@ dependencies, network assets or QA threshold changes; public APIs
 
 ## State machine (main.ts)
 
-`title → playing ↔ paused → title`, `playing → gameover → playing (RESTART) | title`
+`title → playing ↔ paused → title`, `playing → wasted → gameover → playing (RESTART) | title`
 
 - Title: menus visible, car parked at spawn, sky ambient; the chase rig's
   cockpit stays inactive so the parked car is always exterior-only even when
@@ -877,6 +912,10 @@ dependencies, network assets or QA threshold changes; public APIs
   other world's groups. Session stats (`distanceKm`, `topSpeedKph`,
   `driftScore`, `sessionTime`) accumulate here only.
 - Paused: menus visible, sim frozen, save on entry.
+- WASTED: fatal single-player wreck; 4.2 s real-time slow-motion cue
+  (world/car at 0.2×, neutral controls locked, HUD hidden, `.hd-wasted`
+  overlay, orbit/pull-back camera, `audio.wasted()`), summary/stats frozen
+  at trigger, Game Over not yet open. Ends in `finishWasted` handoff.
 - Game Over: wrecked car, Game Over overlay, controls locked, world/FX and
   audio still update, session stats frozen, no autosave/save; RESTART starts
   a fresh run, TITLE returns to the title without saving.

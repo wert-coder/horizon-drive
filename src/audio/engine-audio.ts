@@ -5,9 +5,9 @@ import { clampVehicleId, specOf } from '../shared/vehicle-specs';
  * Procedural WebAudio for Horizon Drive.
  *
  * The graph is built once from `init()` (a user gesture). `update()` only
- * schedules parameter ramps, never creates nodes. Crashes, gates, the finish
- * sting and UI ticks are short one-shots that clean themselves up via
- * `onended`. Everything is synthesised: no samples, no network, no assets.
+ * schedules parameter ramps, never creates nodes. Crashes, the WASTED slow-mo
+ * cue, gates, the finish sting and UI ticks are short one-shots that clean
+ * themselves up via `onended`. Everything is synthesised: no samples, no network, no assets.
  *
  * Master chain: layers -> compressor/limiter -> master gain -> destination.
  * A `worldBus` fades all continuous gameplay layers on pause while one-shots
@@ -743,22 +743,65 @@ export class EngineAudio {
     const isTree = k === 'tree';
     const isPole = k === 'pole';
     const isTraffic = k === 'traffic';
-    const isHeavy = k === 'building' || k === 'rock' || k === 'boundary';
+    const isBarrier =
+      k === 'guardrail' || k === 'rail' || k === 'boundary' || k === 'median';
+    const isHeavy = k === 'building' || k === 'rock' || k === 'wall' || k === 'pier';
+    const isSoft = k === 'bench' || k === 'bale' || k === 'animal';
+    const isMetal = isPole || isTraffic || isBarrier;
     const pitch = rand(0.9, 1.12);
-    const hpLoss = typeof hpDelta === 'number' && Number.isFinite(hpDelta) ? Math.max(0, hpDelta) : 0;
-    const crunchScale = hpLoss > 0 ? clamp(0.72 + hpLoss / 26, 0.72, 1.45) : 1;
-    const lvl = clamp(level * rand(0.92, 1.06) * crunchScale, 0, 1.3);
-    const bodyScale = isTree ? 0.78 : isTraffic ? 0.72 : isPole ? 0.8 : isHeavy ? 1.15 : 1;
+    const hpLoss =
+      typeof hpDelta === 'number' && Number.isFinite(hpDelta) ? Math.max(0, hpDelta) : 0;
+    const crunchScale = hpLoss > 0 ? clamp(0.72 + hpLoss / 26, 0.72, 1.48) : 1;
+    const lvl = clamp(level * rand(0.92, 1.06) * crunchScale, 0, 1.35);
+    const bodyScale = isTree
+      ? 0.8
+      : isTraffic
+        ? 0.86
+        : isSoft
+          ? 0.62
+          : isPole
+            ? 0.82
+            : isHeavy
+              ? 1.2
+              : isBarrier
+                ? 0.92
+                : 1;
+    const bright = isSoft ? 0.45 : 1;
 
-    // Low body thud: pitch drops fast, the weight of the car.
+    // 0. Leading-edge transient: sharp sheet-metal / stone crack.
+    this.playNoise({
+      start: now,
+      attack: 0.001,
+      decay: 0.032 + level * 0.035,
+      peak: (0.26 + level * 0.14) * lvl * bright * (isTree ? 0.7 : 1),
+      filterType: 'highpass',
+      freq: rand(2600, 4200),
+      endFreq: rand(950, 1400),
+      q: 0.75,
+      destination: dest,
+      rate: rand(0.9, 1.3),
+    });
+
+    // 1. Sub-bass punch: the mass of the car stopping against something solid.
+    this.playTone({
+      type: 'sine',
+      freq: (66 + level * 20) * pitch,
+      endFreq: (22 + level * 6) * pitch,
+      start: now,
+      attack: 0.005,
+      decay: 0.36 + level * 0.5,
+      peak: 0.34 * lvl * bodyScale,
+      destination: dest,
+    });
+    // 2. Low body thud + mid knock (the audible weight of the hit).
     this.playTone({
       type: 'sine',
       freq: (88 + level * 22) * pitch,
       endFreq: (30 + level * 8) * pitch,
       start: now,
       attack: 0.004,
-      decay: 0.26 + level * 0.3,
-      peak: 0.46 * lvl * bodyScale,
+      decay: 0.25 + level * 0.28,
+      peak: 0.4 * lvl * bodyScale,
       destination: dest,
     });
     this.playTone({
@@ -767,69 +810,203 @@ export class EngineAudio {
       endFreq: (52 + level * 10) * pitch,
       start: now + 0.002,
       attack: 0.003,
-      decay: 0.15 + level * 0.18,
-      peak: 0.18 * lvl * bodyScale,
+      decay: 0.15 + level * 0.19,
+      peak: 0.19 * lvl * bodyScale,
       destination: dest,
     });
-    if (isHeavy) {
+
+    // 3. Material-specific crunch + structural layers.
+    if (isTree) {
+      // Woody splintering knock + bark/leaf rustle.
       this.playTone({
-        type: 'sine',
-        freq: (56 + level * 10) * pitch,
-        endFreq: 24,
-        start: now,
-        attack: 0.008,
-        decay: 0.5 + level * 0.45,
-        peak: 0.3 * lvl,
+        type: 'triangle',
+        freq: rand(170, 230) * pitch,
+        endFreq: 64,
+        start: now + 0.004,
+        attack: 0.003,
+        decay: 0.16 + level * 0.12,
+        peak: 0.19 * lvl * bodyScale,
         destination: dest,
       });
-    }
-
-    // Crunch: bright noise for metal/stone, woody bandpass for trees.
-    if (isTree) {
       this.playNoise({
         start: now,
         attack: 0.001,
-        decay: 0.09 + level * 0.08,
-        peak: 0.3 * lvl,
+        decay: 0.085 + level * 0.08,
+        peak: 0.33 * lvl,
         filterType: 'bandpass',
         freq: rand(900, 1400),
         endFreq: 520,
-        q: 3.2,
+        q: 3.4,
         destination: dest,
       });
       this.playNoise({
-        start: now + 0.01,
-        attack: 0.01,
+        start: now + 0.03,
+        attack: 0.03,
         decay: 0.6 + level * 0.45,
-        peak: 0.055 * lvl,
+        peak: 0.07 * lvl,
         filterType: 'highpass',
-        freq: 2800,
-        endFreq: 5000,
+        freq: 2600,
+        endFreq: 5400,
         q: 0.6,
         destination: dest,
         rate: rand(0.9, 1.15),
       });
+    } else if (isSoft) {
+      // Dull low-energy thump for bales / benches / light obstacles.
+      this.playNoise({
+        start: now,
+        attack: 0.008,
+        decay: 0.18 + level * 0.14,
+        peak: 0.2 * lvl,
+        filterType: 'lowpass',
+        freq: rand(380, 520),
+        endFreq: 150,
+        q: 0.8,
+        destination: dest,
+        rate: rand(0.8, 1.05),
+      });
     } else {
+      // Metal / stone broadband crunch.
       this.playNoise({
         start: now,
         attack: 0.002,
         decay: 0.17 + level * 0.2,
         peak: (0.24 + level * 0.14) * lvl,
         filterType: 'highpass',
-        freq: rand(2100, 2800),
-        endFreq: 1200,
-        q: 0.7,
+        freq: rand(1900, 2800),
+        endFreq: rand(900, 1300),
+        q: 0.75,
         destination: dest,
         rate: rand(0.85, 1.2),
       });
+      if (isMetal) {
+        // Mid "crumpling panel" bandpass + a short metallic scrape.
+        this.playNoise({
+          start: now + 0.003,
+          attack: 0.004,
+          decay: 0.16 + level * 0.17,
+          peak: (0.18 + level * 0.12) * lvl,
+          filterType: 'bandpass',
+          freq: rand(1500, 2300),
+          endFreq: rand(420, 640),
+          q: 1.25,
+          destination: dest,
+          rate: rand(0.8, 1.1),
+        });
+        this.playNoise({
+          start: now + 0.022,
+          attack: 0.012,
+          decay: 0.16 + level * 0.18,
+          peak: 0.085 * lvl * crunchScale,
+          filterType: 'bandpass',
+          freq: rand(3100, 4200),
+          endFreq: rand(1300, 1900),
+          q: 2.4,
+          destination: dest,
+          rate: rand(0.9, 1.2),
+        });
+      }
     }
 
-    // Debris / gravel rattle tail.
+    // 4. Heavy structures: deep boom + low rumble + delayed settle thump.
+    if (isHeavy) {
+      this.playTone({
+        type: 'sine',
+        freq: (54 + level * 10) * pitch,
+        endFreq: 22,
+        start: now,
+        attack: 0.008,
+        decay: 0.55 + level * 0.5,
+        peak: 0.26 * lvl,
+        destination: dest,
+      });
+      this.playNoise({
+        start: now + 0.01,
+        attack: 0.006,
+        decay: 0.48 + level * 0.35,
+        peak: 0.17 * lvl,
+        filterType: 'lowpass',
+        freq: 430,
+        endFreq: 140,
+        q: 0.8,
+        destination: dest,
+      });
+      this.playTone({
+        type: 'sine',
+        freq: 76 * pitch,
+        endFreq: 28,
+        start: now + 0.055,
+        attack: 0.01,
+        decay: 0.34,
+        peak: 0.16 * lvl,
+        destination: dest,
+      });
+    } else if (isBarrier && k !== 'median') {
+      this.playNoise({
+        start: now + 0.01,
+        attack: 0.006,
+        decay: 0.38 + level * 0.28,
+        peak: 0.13 * lvl,
+        filterType: 'lowpass',
+        freq: 380,
+        endFreq: 135,
+        q: 0.8,
+        destination: dest,
+      });
+    }
+
+    // 5. Inharmonic metal ring (poles / traffic / guardrails).
+    if (isMetal) {
+      const base = (
+        isPole
+          ? rand(430, 560)
+          : isTraffic
+            ? rand(300, 430)
+            : rand(520, 720)
+      ) * pitch;
+      const partials = isPole
+        ? [1, 2.37, 4.13, 5.91]
+        : isTraffic
+          ? [1, 1.83, 2.71, 3.96, 5.31]
+          : [1, 2.08, 3.27];
+      const ringBase = isPole ? 0.62 : isTraffic ? 0.34 : 0.3;
+      const partialLevel = isTraffic ? 1.1 : isPole ? 1 : 0.8;
+      for (let i = 0; i < partials.length; i++) {
+        this.playTone({
+          type: 'sine',
+          freq: base * partials[i],
+          endFreq: base * partials[i] * 0.993,
+          start: now + 0.002 + i * 0.0015,
+          attack: 0.002,
+          decay: Math.max(0.16, ringBase + level * 0.5 - i * 0.06),
+          peak: Math.max(0.018, (0.088 - i * 0.013) * lvl * partialLevel),
+          destination: dest,
+        });
+      }
+    }
+
+    // 6. Glass / shard sprinkle for traffic and hard structure hits.
+    if ((isTraffic || isHeavy) && level > 0.28) {
+      this.playNoise({
+        start: now + 0.035 + level * 0.02,
+        attack: 0.006,
+        decay: 0.24 + level * 0.18,
+        peak: 0.06 * lvl * crunchScale,
+        filterType: 'highpass',
+        freq: 5400,
+        endFreq: 7600,
+        q: 0.65,
+        destination: dest,
+        rate: rand(0.95, 1.3),
+      });
+    }
+
+    // 7. Debris / gravel rattle tail, settling in two waves.
     this.playNoise({
       start: now + 0.02,
       attack: 0.012,
-      decay: 0.5 + level * 0.5,
-      peak: 0.11 * lvl,
+      decay: 0.52 + level * 0.52,
+      peak: 0.115 * lvl,
       filterType: 'bandpass',
       freq: rand(620, 900),
       endFreq: rand(260, 380),
@@ -837,44 +1014,28 @@ export class EngineAudio {
       destination: dest,
       rate: rand(0.75, 1.1),
     });
-
-    if (isPole || isTraffic) {
-      const base = (isPole ? rand(430, 560) : rand(300, 420)) * pitch;
-      const partials = isPole ? [1, 2.37, 4.13] : [1, 1.83, 2.71];
-      for (let i = 0; i < partials.length; i++) {
-        this.playTone({
-          type: 'sine',
-          freq: base * partials[i],
-          endFreq: base * partials[i] * 0.995,
-          start: now + 0.002 + i * 0.001,
-          attack: 0.002,
-          decay: (isPole ? 0.55 : 0.28) + level * 0.45 - i * 0.06,
-          peak: (0.085 - i * 0.022) * lvl * (isTraffic ? 1.15 : 1),
-          destination: dest,
-        });
-      }
-    }
-
-    if (isHeavy && k !== 'boundary') {
+    if (level > 0.25) {
       this.playNoise({
-        start: now + 0.01,
-        attack: 0.006,
-        decay: 0.45 + level * 0.3,
-        peak: 0.17 * lvl,
-        filterType: 'lowpass',
-        freq: 420,
-        endFreq: 160,
-        q: 0.8,
+        start: now + 0.11 + level * 0.06,
+        attack: 0.01,
+        decay: 0.26 + level * 0.24,
+        peak: 0.055 * lvl,
+        filterType: 'bandpass',
+        freq: rand(1500, 2400),
+        endFreq: rand(420, 620),
+        q: 1.1,
         destination: dest,
+        rate: rand(0.8, 1.15),
       });
     }
 
-    if (!isTree && level > 0.3) {
+    // 8. Bright sparkle on hard hits.
+    if (!isTree && !isSoft && level > 0.3) {
       this.playNoise({
         start: now + 0.01,
         attack: 0.003,
         decay: 0.2 + level * 0.18,
-        peak: 0.06 * lvl,
+        peak: 0.062 * lvl,
         filterType: 'highpass',
         freq: 4600,
         endFreq: 6800,
@@ -998,6 +1159,171 @@ export class EngineAudio {
         destination: dest,
       });
     }
+  }
+
+  /**
+   * Fatal-crash slow-motion cue ("WASTED"): sub drop, inharmonic wreck ring,
+   * a pressure riser, a low title-impact boom and a sparse minor-key motif
+   * timed to the ~4 s cinematic. One-shot, self-cleaning, null-safe.
+   */
+  wasted(): void {
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const now = this.now() + 0.03;
+
+    // Sub drop: the world loses speed and the engine dies.
+    this.playTone({
+      type: 'sine',
+      freq: 86,
+      endFreq: 24,
+      start: now,
+      attack: 0.008,
+      decay: 2.2,
+      peak: 0.36,
+      destination: dest,
+    });
+    this.playTone({
+      type: 'sine',
+      freq: 52,
+      endFreq: 21,
+      start: now + 0.02,
+      attack: 0.02,
+      decay: 2.7,
+      peak: 0.28,
+      destination: dest,
+    });
+
+    // Strained metal ring left hanging in slow motion.
+    const partials = [1, 2.03, 2.87, 4.19];
+    for (let i = 0; i < partials.length; i++) {
+      const f = 98 * partials[i];
+      this.playTone({
+        type: 'sine',
+        freq: f,
+        endFreq: f * 0.985,
+        start: now + 0.01 + i * 0.006,
+        attack: 0.004,
+        decay: 2.4 - i * 0.35,
+        peak: 0.055 - i * 0.011,
+        destination: dest,
+      });
+    }
+
+    // Low-passed pressure riser leading into the title slam.
+    this.playNoise({
+      start: now + 0.3,
+      attack: 0.5,
+      decay: 0.48,
+      peak: 0.11,
+      filterType: 'lowpass',
+      freq: 180,
+      endFreq: 900,
+      q: 1.5,
+      destination: dest,
+      rate: 0.55,
+    });
+
+    // Title impact (~0.9 s): deep boom + dark minor pad hit.
+    const hit = now + 0.86;
+    this.playTone({
+      type: 'sine',
+      freq: 74,
+      endFreq: 26,
+      start: hit,
+      attack: 0.006,
+      decay: 1.65,
+      peak: 0.32,
+      destination: dest,
+    });
+    this.playTone({
+      type: 'sawtooth',
+      freq: 49,
+      endFreq: 32,
+      start: hit,
+      attack: 0.03,
+      decay: 1.4,
+      peak: 0.075,
+      filterFreq: 260,
+      filterQ: 0.7,
+      destination: dest,
+    });
+    this.playNoise({
+      start: hit - 0.02,
+      attack: 0.004,
+      decay: 0.36,
+      peak: 0.15,
+      filterType: 'lowpass',
+      freq: 520,
+      endFreq: 120,
+      q: 0.8,
+      destination: dest,
+      rate: 0.7,
+    });
+    const notes = [146.83, 110.0, 87.31];
+    for (let i = 0; i < notes.length; i++) {
+      const f = notes[i];
+      this.playTone({
+        type: 'triangle',
+        freq: f,
+        endFreq: f * 0.94,
+        start: hit + i * 0.07,
+        attack: 0.02,
+        decay: 1.85 - i * 0.18,
+        peak: 0.135 - i * 0.02,
+        filterFreq: 900,
+        filterQ: 0.8,
+        destination: dest,
+      });
+      this.playTone({
+        type: 'sine',
+        freq: f * 0.5,
+        endFreq: f * 0.47,
+        start: hit + i * 0.07,
+        attack: 0.025,
+        decay: 2.1 - i * 0.18,
+        peak: 0.11 - i * 0.015,
+        destination: dest,
+      });
+    }
+
+    // Slow heartbeat under the hold.
+    for (let i = 0; i < 3; i++) {
+      const t = now + 1.78 + i * 0.62;
+      this.playTone({
+        type: 'sine',
+        freq: 58,
+        endFreq: 34,
+        start: t,
+        attack: 0.012,
+        decay: 0.34,
+        peak: 0.18 - i * 0.04,
+        destination: dest,
+      });
+      this.playTone({
+        type: 'sine',
+        freq: 50,
+        endFreq: 30,
+        start: t + 0.2,
+        attack: 0.012,
+        decay: 0.28,
+        peak: 0.11 - i * 0.026,
+        destination: dest,
+      });
+    }
+
+    // Hush into the Game Over handoff.
+    this.playNoise({
+      start: now + 3.2,
+      attack: 0.18,
+      decay: 0.6,
+      peak: 0.09,
+      filterType: 'lowpass',
+      freq: 820,
+      endFreq: 90,
+      q: 0.8,
+      destination: dest,
+      rate: 0.6,
+    });
   }
 
   /** Bright ascending chime when passing a Horizon Sprint gate. */

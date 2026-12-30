@@ -114,11 +114,60 @@ const menuState = () =>
       titleBtn: document.querySelectorAll('.hd-gameover [data-action="gameover-title"]').length,
     };
   });
+const wastedState = () =>
+  page.evaluate(() => {
+    const root = document.querySelector('[data-wasted-root]');
+    const title = document.querySelector('[data-wasted="title"]');
+    const cause = document.querySelector('[data-wasted="cause"]');
+    const vehicle = document.querySelector('[data-wasted="vehicle"]');
+    const goView = document.querySelector('[data-view="gameover"]');
+    const menu = document.querySelector('.hd-menu');
+    const hud = document.querySelector('.hd-root');
+    const cs = root ? getComputedStyle(root) : null;
+    const ts = title ? getComputedStyle(title) : null;
+    const r = root?.getBoundingClientRect();
+    const tr = title?.getBoundingClientRect();
+    return {
+      active: !!root && root.classList.contains('hd-active'),
+      leaving: !!root && root.classList.contains('hd-leaving'),
+      visible:
+        !!root &&
+        !!cs &&
+        root.classList.contains('hd-active') &&
+        cs.display !== 'none' &&
+        cs.visibility !== 'hidden' &&
+        !!r &&
+        r.width > 0 &&
+        r.height > 0,
+      pointerEvents: cs?.pointerEvents ?? '',
+      titleText: title?.textContent?.trim() ?? '',
+      titleVisible:
+        !!title &&
+        !!ts &&
+        ts.display !== 'none' &&
+        ts.visibility !== 'hidden' &&
+        parseFloat(ts.opacity) > 0.9 &&
+        !!tr &&
+        tr.width > 0 &&
+        tr.height > 0,
+      cause: cause?.textContent?.trim() ?? '',
+      vehicle: vehicle?.textContent?.trim() ?? '',
+      buttons: root ? root.querySelectorAll('button, a, input, select, [tabindex]').length : -1,
+      bodyClass: document.body.classList.contains('hd-wasted-active'),
+      gameoverActive: !!goView && goView.classList.contains('hd-active'),
+      menuOpen: !!menu && menu.classList.contains('hd-open'),
+      hudVisible: !!hud && hud.classList.contains('visible'),
+    };
+  });
 async function clickAction(action) {
   await page.locator(`button[data-action="${action}"]:visible`).first().click();
 }
 async function waitMode(mode, timeout = 8000) {
   await page.waitForFunction((m) => window.__HD__?.snapshot().mode === m, mode, { timeout });
+}
+async function waitGameOver(timeout = 15000) {
+  await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'gameover', null, { timeout });
+  await sleep(180);
 }
 async function runStageAccel(hp, ms = 2200) {
   await page.evaluate(() => window.__HD__.endlessJump(0));
@@ -550,10 +599,96 @@ check(
   JSON.stringify({ maxLeak: round2(maxLeak), maxSpeed: round2(maxWreckSpeed), hp: wreckSnap?.hp }),
 );
 
-await sleep(500);
+const wastedStart = wreckSnap;
+const wastedUi = await wastedState();
+check(
+  'fatal wreck starts the slow-motion WASTED cue immediately with the run summary frozen',
+  !!wastedStart &&
+    wastedStart.mode === 'wasted' &&
+    wastedStart.gameOver === false &&
+    wastedStart.wasted?.active === true &&
+    wastedStart.wasted?.overlayVisible === true &&
+    wastedStart.wasted?.timeScale === 0.2 &&
+    wastedStart.wasted?.duration === 4.2 &&
+    wastedStart.wasted?.elapsed < 0.5 &&
+    wastedStart.sessionFlags?.wasted === true &&
+    wastedStart.sessionFlags?.gameOver === false &&
+    wastedStart.controlsLocked === true &&
+    wastedStart.gameOverSummary?.vehicleId === 'gt' &&
+    wastedStart.gameOverSummary?.cause === 'leak' &&
+    wastedStart.gameOverSummary?.distanceKm > 0.01 &&
+    wastedStart.gameOverSummary?.topSpeedKph > 15 &&
+    wastedStart.gameOverSummary?.playTime > 0.5 &&
+    (wastedStart.gameOverSummary?.driftScore ?? -1) >= 0 &&
+    wastedUi.active &&
+    wastedUi.visible &&
+    !wastedUi.leaving &&
+    wastedUi.titleText === 'WASTED' &&
+    wastedUi.cause === 'CRITICAL ENGINE LEAK' &&
+    wastedUi.vehicle === 'HORIZON GT' &&
+    wastedUi.buttons === 0 &&
+    wastedUi.pointerEvents === 'none' &&
+    wastedUi.bodyClass &&
+    wastedUi.gameoverActive === false &&
+    wastedUi.menuOpen === false &&
+    wastedUi.hudVisible === false,
+  JSON.stringify({ mode: wastedStart?.mode, wasted: wastedStart?.wasted, ui: wastedUi }),
+);
+
+// Mid-cue: the WASTED title slams in while the car is still in slow motion
+// and Game Over stays hidden.
+await page.waitForFunction(
+  () => {
+    const el = document.querySelector('[data-wasted="title"]');
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    const elapsed = window.__HD__?.snapshot().wasted?.elapsed ?? 0;
+    return elapsed > 0.85 && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.9;
+  },
+  null,
+  { timeout: 6000 },
+);
+const wastedMid = await snap();
+const wastedMidUi = await wastedState();
+check(
+  'WASTED title reveals mid-cue while Game Over and controls stay locked out',
+  wastedMid.mode === 'wasted' &&
+    wastedMid.gameOver === false &&
+    wastedMid.wasted?.active === true &&
+    wastedMid.wasted?.elapsed > 0.8 &&
+    wastedMid.wasted?.elapsed < 3.8 &&
+    wastedMid.controlsLocked === true &&
+    Math.abs(wastedMid.sessionTime - wastedStart.sessionTime) < 0.05 &&
+    wastedMid.distanceKm === wastedStart.distanceKm &&
+    wastedMid.topSpeedKph === wastedStart.topSpeedKph &&
+    wastedMidUi.titleVisible &&
+    wastedMidUi.gameoverActive === false &&
+    wastedMidUi.menuOpen === false &&
+    wastedMidUi.hudVisible === false,
+  JSON.stringify({ elapsed: wastedMid.wasted?.elapsed, session: wastedMid.sessionTime, ui: wastedMidUi }),
+);
+
+await waitGameOver();
 s = await snap();
 let menu = await menuState();
 h = await hudState();
+const wastedAfter = await wastedState();
+check(
+  'WASTED hands off to Game Over and clears the cinematic overlay',
+  s.mode === 'gameover' &&
+    s.gameOver === true &&
+    s.wasted?.active === false &&
+    s.wasted?.overlayVisible === false &&
+    s.sessionFlags?.wasted === false &&
+    s.sessionFlags?.gameOver === true &&
+    wastedAfter.active === false &&
+    wastedAfter.titleVisible === false &&
+    !wastedAfter.bodyClass &&
+    wastedAfter.gameoverActive === true &&
+    wastedAfter.menuOpen === true &&
+    wastedAfter.hudVisible === true,
+  JSON.stringify({ mode: s.mode, wasted: s.wasted, after: wastedAfter }),
+);
 const summary = s.gameOverSummary;
 const summaryOk =
   s.mode === 'gameover' &&
@@ -781,9 +916,27 @@ await page.keyboard.up('KeyW');
 await sleep(120);
 const preWreck = await snap();
 await setHp(0);
-await sleep(700);
+const wastedBeforeGameOver = await snap();
+const wastedBeforeUi = await wastedState();
+await waitGameOver();
 s = await snap();
 menu = await menuState();
+check(
+  'direct wreck shows WASTED first and holds Game Over back until the cue ends',
+  wastedBeforeGameOver.mode === 'wasted' &&
+    wastedBeforeGameOver.gameOver === false &&
+    wastedBeforeGameOver.wasted?.active === true &&
+    wastedBeforeGameOver.wasted?.overlayVisible === true &&
+    wastedBeforeGameOver.gameOverSummary?.cause === 'damage' &&
+    wastedBeforeGameOver.controlsLocked === true &&
+    wastedBeforeUi.active &&
+    wastedBeforeUi.visible &&
+    wastedBeforeUi.gameoverActive === false &&
+    wastedBeforeUi.menuOpen === false &&
+    wastedBeforeUi.cause === 'CHASSIS FAILURE' &&
+    wastedBeforeUi.buttons === 0,
+  JSON.stringify({ mode: wastedBeforeGameOver.mode, ui: wastedBeforeUi }),
+);
 check(
   'direct wreck in the resumed run opens Game Over with distance/top-speed/time, cause CHASSIS FAILURE',
   s.mode === 'gameover' &&
@@ -863,7 +1016,7 @@ await sleep(900);
 await page.keyboard.up('KeyW');
 await sleep(120);
 await setHp(0);
-await sleep(550);
+await waitGameOver();
 s = await snap();
 menu = await menuState();
 check(
@@ -900,7 +1053,7 @@ await page.evaluate(() => window.__HD__.endlessStart(0));
 await waitMode('playing');
 await sleep(650);
 await setHp(0);
-await sleep(550);
+await waitGameOver();
 s = await snap();
 menu = await menuState();
 check(
@@ -952,7 +1105,7 @@ check(
   JSON.stringify({ playMode: s.playMode, sprint: s.sprint.status, gate: s.sprint.gateIndex }),
 );
 await setHp(0);
-await sleep(550);
+await waitGameOver();
 s = await snap();
 menu = await menuState();
 check(

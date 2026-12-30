@@ -32,25 +32,47 @@ finish-state/retry fixes and phone results readability. Details:
 `docs/plans/relaunch-realism.md`, `docs/handoffs/broadcast-relaunch.md`,
 `docs/handoffs/v0.8.0.md`.
 
-**Active work — v0.9.0 on `feat/mp-v09-tracks-collisions-ui`** (branched
-from `main` at `d468a75`, the v0.8.0 post-release docs commit; **not
-merged, not tagged, not deployed; live stays v0.8.0**): redesigned Horizon
-Ring (2,738.08 m, 1,369 samples, continuous 1,370-capsule walls), shared
-track catalogue + canonical Endless path, Endless Highway 3/5 km
-multiplayer sprint with sprint HUD, protocol v1 track/distance config with
-host-only Worker coercion, physical remote-car colliders + `reportCarHit`
-symmetric damage, redesigned setup/lobby UI, updated later-milestone plan.
-`package.json` stays 0.8.0 and title footer stays `V0.8 · AMALFI COAST`
-until release prep. Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`,
-handoff `docs/handoffs/v0.9.0.md`, QA record in `docs/QA.md`. Branch local
-QA green: `qa:race` 119/119, `qa:circuit` 34/34, `qa:roads` 113/113,
-`qa:solid` 79/79, `qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview` 21/21,
-`qa:endless` 19/19, `qa:damage` 48/48, `qa:mobile` 20/20, `qa:lanes`
-27/27, `qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build
-pass. Awaiting approval to run release prep, full 17-suite matrix, merge,
-tag, deploy and live QA.
+**v0.9.0 code merged to `main` (`98f0e75`), pushed; release pending**
+(2026-12-30): v0.9 (redesigned Horizon Ring 2,738.08 m / 1,369 samples /
+1,370-capsule walls, shared track catalogue + canonical Endless path,
+Endless Highway 3/5 km multiplayer sprint with sprint HUD, protocol v1
+track/distance config with host-only Worker coercion, physical
+remote-car colliders + `reportCarHit` symmetric damage, redesigned
+setup/lobby UI, updated later-milestone plan) is on `main` at `98f0e75`
+(`feat/mp-v09-tracks-collisions-ui` merged and pushed at user request).
+**Not released:** no tag `v0.9.0`, `package.json` stays 0.8.0, title
+footer stays `V0.8 · AMALFI COAST`, production stays v0.8.0; release prep,
+full 17-suite matrix, tag, deploy and live QA await explicit approval.
+Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
+`docs/handoffs/v0.9.0.md`, branch QA record in `docs/QA.md` (`qa:race`
+119/119, `qa:circuit` 34/34, `qa:roads` 113/113, `qa:solid` 79/79,
+`qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview` 21/21, `qa:endless`
+19/19, `qa:damage` 48/48, `qa:mobile` 20/20, `qa:lanes` 27/27,
+`qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build pass).
 
-**Last updated:** 2026-12-29.
+**Active work — fatal crash slow-motion WASTED cue on
+`feat/crash-slowmo-wasted`** (branched from `main` at `98f0e75`; **not
+merged, not tagged, not deployed; live stays v0.8.0**): 4.2 s real-time
+slow-motion WASTED cinematic shown immediately after a fatal single-player
+wreck before Game Over opens (0.2× world/car simulation, brake-assist
+wreck slide, orbit/pull-back/zoom wreck camera, non-interactive
+`.hd-wasted` overlay with letterbox/red grade/title slam/blackout, HUD
+hidden, summary + stats frozen at trigger, controls locked); fatal impact
+ordering fix so crash audio/FX still play; layered `audio.crash()` +
+`audio.wasted()` stinger; `Mode` adds `'wasted'`, `SessionFlags.wasted`,
+`snapshot().wasted`; MP still bypasses single-player Game Over
+(`mpInWorld`). Plan `docs/plans/crash-slowmo-wasted.md`, handoff
+`docs/handoffs/crash-slowmo-wasted.md`, QA record in `docs/QA.md`. Local
+QA green on final build (`assets/index-DcisBGCP.js` 1,425.21 kB /
+412.08 kB gzip + `assets/index-8UZ2HW6L.css` 159.83 kB / 29.23 kB gzip):
+`qa:damage` 52/52, `qa:circuit` 35/35, `qa:race` 119/119, `qa:crash`
+11/11, `qa:solid` 79/79, `qa:mobile` 20/20, `qa:pov` 106/106, `qa:endless`
+19/19, `qa:aaa` 22/22, `qa:lanes` 27/27, `qa:roads` PASS, `qa:sprint`
+PASS, `qa:preview` 21/21, `qa:smoke` PASS; `check`/`check:worker`/
+`test:worker` 2/2/build pass; 0 console issues. Awaiting approval to merge,
+tag/deploy and live QA.
+
+**Last updated:** 2026-12-30.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 

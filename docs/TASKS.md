@@ -644,12 +644,13 @@ at `e81652c`, merged to `main`; not deployed — production stays v0.7.0.
 - [ ] FR-07 Deploy fleet realism + live QA (part of the v0.8.0 release;
       production stays v0.7.0)
 
-## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (implemented; awaiting approval)
+## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (merged to main; release pending approval)
 
 Plan: `docs/plans/v0.9-mp-tracks-collisions-ui.md`; handoff:
-`docs/handoffs/v0.9.0.md`. Branch `feat/mp-v09-tracks-collisions-ui` from
-`main` at `d468a75` (post-v0.8.0 docs). Not released: `package.json` stays
-0.8.0, title footer stays `V0.8`, production stays v0.8.0 until approval.
+`docs/handoffs/v0.9.0.md`. Branch `feat/mp-v09-tracks-collisions-ui`
+merged to `main` at `98f0e75` (pushed). **Not released:** no tag
+`v0.9.0`, `package.json` stays 0.8.0, title footer stays `V0.8`,
+production stays v0.8.0 until approval.
 
 - [x] V09-01 Shared track catalogue + track rules (`src/shared/track.ts`,
       `src/shared/race-rules.ts`, `src/shared/protocol.ts`): `ring` loop
@@ -697,8 +698,53 @@ Plan: `docs/plans/v0.9-mp-tracks-collisions-ui.md`; handoff:
 - [ ] V09-10 Release prep (`release: v0.9.0`): version/footer bump,
       CHANGELOG `[0.9.0]`, full 17-suite serial local matrix on release
       build — pending approval
-- [ ] V09-11 Merge to `main`, tag `v0.9.0`, deploy + live QA — pending
-      explicit approval (main untouched until then)
+- [ ] V09-11 Tag `v0.9.0`, deploy + live QA — pending explicit approval
+      (v0.9 code already merged to `main` `98f0e75`; `package.json` 0.8.0,
+      footer `V0.8`, live stays v0.8.0 until then)
+
+## Fatal crash slow-motion WASTED cue (`feat/crash-slowmo-wasted`, implemented; awaiting approval)
+
+Plan: `docs/plans/crash-slowmo-wasted.md`; handoff:
+`docs/handoffs/crash-slowmo-wasted.md`. Branch from `main` at `98f0e75`
+(after v0.9 merge). Not merged, not released: `package.json` stays 0.8.0,
+title footer stays `V0.8`, production stays v0.8.0.
+
+- [x] CS-01 WASTED state machine (`src/main.ts`, `src/core/types.ts`):
+      `Mode` adds `'wasted'`; fatal wreck captures summary/stats and
+      starts 4.2 s real-time cue (0.2× sim, neutral controls, HUD/telemetry
+      hidden, world map/pause closed); `finishWasted` hands off to Game
+      Over with existing labels/restart; cleanup in `beginDrive`/
+      `quitToTitle`/`exitMultiplayerWorld`; `SessionFlags.wasted` +
+      `snapshot().wasted`; MP early return preserved
+- [x] CS-02 Wreck camera (`src/main.ts`): captured exterior offset
+      (cockpit/hood fallback), anchor follow, orbit + pull-back + rise,
+      FOV ease 52, 0.5 s jitter, terrain clamp, reduced-motion static
+      fallback, chase restore at handoff
+- [x] CS-03 Crash logic & wreck slide (`src/vehicle/car.ts`): fatal hits
+      fire `onCrash`/`onImpact` before `wreck()`; wrecked shells stay
+      silent; `beginFatalSlowmo` / `setWreckBrakeScale` (1..12) /
+      `stopWreckMotion`; resets on reset/restore/heal
+- [x] CS-04 WASTED overlay + grade (`src/ui/menus.ts`, `src/ui/ui.css`,
+      `src/style.css`): non-interactive `.hd-wasted` under `.hd-menu`
+      (`[data-wasted-root]`, `data-view="wasted"`, `data-wasted=
+      "title|cause|vehicle"`), letterbox/bars/vignette/title slam/cause/
+      vehicle footer/blackout, canvas desaturation only while active,
+      phone/landscape + reduced-motion variants, instant handoff clear
+- [x] CS-05 Crash & WASTED audio (`src/audio/engine-audio.ts`): layered
+      `crash()` (sub punch, thud, material crunch, metal ring, glass,
+      debris, sparkle; kind/intensity/HP-scaled) + `wasted()` stinger;
+      `gameOver()` kept but not called at handoff
+- [x] CS-06 QA: `qa:damage` 52/52 (4 new WASTED checks), `qa:circuit`
+      35/35 (WASTED-first Time Trial wreck), `qa:race` 119/119;
+      `qa:crash` 11/11, `qa:solid` 79/79, `qa:mobile` 20/20, `qa:pov`
+      106/106, `qa:endless` 19/19, `qa:aaa` 22/22, `qa:lanes` 27/27,
+      `qa:roads` PASS, `qa:sprint` PASS, `qa:preview` 21/21, `qa:smoke`
+      PASS; `check`/`check:worker`/`test:worker` 2/2/build pass; 0 console
+      issues
+- [x] CS-07 Docs: plan + handoff, CHANGELOG, STATE, TASKS, QA,
+      ARCHITECTURE, RELEASES
+- [ ] CS-08 Merge to `main`, tag/deploy + live QA — pending explicit
+      approval
 
 ## Future milestone — Surroundings Overhaul (approved 2026-12-27)
 

@@ -1105,6 +1105,7 @@
 .hd-menu {
   position: absolute;
   inset: 0;
+  z-index: 1;
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
@@ -4299,6 +4300,356 @@ body.hd-touch-live .hd-toasts {
     margin-left: auto;
     padding: 4px 10px 4px;
     font-size: 7px;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   WASTED — fatal crash slow-motion cinematic
+   Sits under `.hd-menu` inside the menu root: plays over the slowed world,
+   blacks out, then fades while Game Over opens. Never interactive.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.hd-wasted {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none !important;
+  opacity: 0;
+  visibility: hidden;
+  /* Hidden state snaps: the handoff to Game Over cuts cleanly from black. */
+  transition: none;
+}
+
+.hd-wasted * {
+  pointer-events: none !important;
+}
+
+.hd-wasted.hd-active {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 0.2s ease,
+    visibility 0s linear 0s;
+}
+
+.hd-wasted.hd-active.hd-leaving {
+  opacity: 0;
+  transition:
+    opacity 0.55s ease,
+    visibility 0s linear 0.55s;
+}
+
+.hd-wasted-grade {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 72% 68% at 50% 50%, rgba(116, 12, 5, 0) 0%, rgba(116, 12, 5, 0.16) 48%, rgba(24, 2, 1, 0.64) 100%),
+    linear-gradient(180deg, rgba(21, 3, 2, 0.42) 0%, rgba(58, 8, 4, 0.14) 45%, rgba(8, 1, 1, 0.58) 100%);
+  opacity: 0;
+  transition: opacity 0.55s ease;
+}
+
+.hd-wasted.hd-active .hd-wasted-grade {
+  opacity: 1;
+}
+
+.hd-wasted-bars i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: clamp(46px, 11vh, 112px);
+  background: linear-gradient(180deg, #020101, #080202);
+  box-shadow: 0 0 28px rgba(0, 0, 0, 0.75);
+  transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hd-wasted-bars i:first-child {
+  top: 0;
+  transform: translateY(-101%);
+  border-bottom: 1px solid rgba(255, 88, 42, 0.16);
+}
+
+.hd-wasted-bars i:last-child {
+  bottom: 0;
+  transform: translateY(101%);
+  border-top: 1px solid rgba(255, 88, 42, 0.16);
+}
+
+.hd-wasted.hd-active .hd-wasted-bars i {
+  transform: translateY(0);
+}
+
+.hd-wasted-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: radial-gradient(ellipse 76% 72% at 50% 50%, transparent 42%, rgba(146, 10, 2, 0.34) 76%, rgba(18, 0, 0, 0.9) 100%);
+  opacity: 0;
+}
+
+.hd-wasted.hd-active .hd-wasted-vignette {
+  animation: hd-wasted-breathe 2.6s ease-in-out 0.25s infinite both;
+}
+
+.hd-wasted-stack {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 5vw;
+  text-align: center;
+  transform: translateY(-0.6vh);
+}
+
+.hd-wasted-kicker {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1vw, 14px);
+  font-family: var(--hd-font-mono);
+  font-size: clamp(8px, 0.9vw, 11px);
+  font-weight: 600;
+  letter-spacing: 0.46em;
+  text-transform: uppercase;
+  color: #ffd1be;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.85);
+  opacity: 0;
+}
+
+.hd-wasted-kicker-line {
+  display: block;
+  width: clamp(24px, 4vw, 54px);
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 114, 68, 0.85));
+}
+
+.hd-wasted-kicker-line:last-child {
+  transform: scaleX(-1);
+}
+
+.hd-wasted.hd-active .hd-wasted-kicker {
+  animation: hd-wasted-rise 0.55s var(--hd-ease-out) 0.62s both;
+}
+
+.hd-wasted-title {
+  position: relative;
+  margin: clamp(6px, 1vh, 14px) 0 0;
+  font-family: var(--hd-font);
+  font-size: clamp(58px, 14.2vw, 194px);
+  font-weight: 900;
+  line-height: 0.82;
+  letter-spacing: 0.015em;
+  text-transform: uppercase;
+  color: #ffeadf;
+  text-shadow:
+    0 2px 0 #c22a10,
+    0 5px 0 #7e1207,
+    0 9px 0 rgba(28, 2, 0, 0.92),
+    0 0 34px rgba(255, 74, 30, 0.62),
+    0 0 120px rgba(255, 48, 14, 0.38);
+  opacity: 0;
+  transform: scale(1.42) translateY(0.02em);
+  transform-origin: 50% 52%;
+  filter: blur(12px);
+}
+
+.hd-wasted.hd-active .hd-wasted-title {
+  animation: hd-wasted-slam 0.72s cubic-bezier(0.12, 0.9, 0.22, 1) 0.86s both;
+}
+
+.hd-wasted-rule {
+  width: min(460px, 48vw);
+  height: 2px;
+  margin-top: clamp(10px, 2vh, 22px);
+  background: linear-gradient(90deg, transparent, rgba(255, 172, 134, 0.8), #ff5b2e, rgba(255, 172, 134, 0.8), transparent);
+  box-shadow: 0 0 22px rgba(255, 70, 30, 0.65);
+  opacity: 0;
+  transform: scaleX(0.2);
+}
+
+.hd-wasted.hd-active .hd-wasted-rule {
+  animation: hd-wasted-rule 0.65s var(--hd-ease-out) 1.04s both;
+}
+
+.hd-wasted-cause {
+  margin-top: clamp(10px, 1.6vh, 16px);
+  font-family: var(--hd-font-mono);
+  font-size: clamp(9px, 1vw, 12px);
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: #ffc5aa;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
+  opacity: 0;
+}
+
+.hd-wasted.hd-active .hd-wasted-cause {
+  animation: hd-wasted-rise 0.55s var(--hd-ease-out) 1.24s both;
+}
+
+.hd-wasted-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: max(clamp(18px, 4.5vh, 46px), env(safe-area-inset-bottom, 0px));
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-family: var(--hd-font-mono);
+  font-size: clamp(7px, 0.8vw, 9px);
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: rgba(255, 222, 208, 0.52);
+  opacity: 0;
+}
+
+.hd-wasted-foot i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #ff5b2e;
+  box-shadow: 0 0 8px rgba(255, 91, 46, 0.9);
+}
+
+.hd-wasted.hd-active .hd-wasted-foot {
+  animation: hd-wasted-rise 0.5s var(--hd-ease-out) 1.4s both;
+}
+
+.hd-wasted-fade {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: #050101;
+  opacity: 0;
+}
+
+.hd-wasted.hd-active .hd-wasted-fade {
+  animation: hd-wasted-blackout 0.62s ease 3.3s forwards;
+}
+
+@keyframes hd-wasted-slam {
+  0% {
+    opacity: 0;
+    transform: scale(1.42) translateY(0.02em);
+    filter: blur(12px);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(0.965);
+    filter: blur(0);
+  }
+  74% {
+    transform: scale(1.018);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes hd-wasted-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hd-wasted-rule {
+  from {
+    opacity: 0;
+    transform: scaleX(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes hd-wasted-breathe {
+  0%,
+  100% {
+    opacity: 0.74;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes hd-wasted-blackout {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 520px) {
+  .hd-wasted-title {
+    font-size: clamp(52px, 16vw, 96px);
+  }
+
+  .hd-wasted-rule {
+    width: min(300px, 64vw);
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .hd-wasted-title {
+    font-size: clamp(46px, 11vw, 92px);
+    margin-top: 4px;
+  }
+
+  .hd-wasted-rule {
+    margin-top: 8px;
+  }
+
+  .hd-wasted-cause {
+    margin-top: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hd-wasted-bars i {
+    transition: none;
+  }
+
+  .hd-wasted.hd-active .hd-wasted-kicker,
+  .hd-wasted.hd-active .hd-wasted-rule,
+  .hd-wasted.hd-active .hd-wasted-cause,
+  .hd-wasted.hd-active .hd-wasted-foot {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .hd-wasted.hd-active .hd-wasted-title {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+
+  .hd-wasted.hd-active .hd-wasted-vignette {
+    animation: none;
+    opacity: 0.92;
+  }
+
+  .hd-wasted.hd-active .hd-wasted-fade {
+    animation: hd-wasted-blackout 0.35s ease 3.58s forwards;
   }
 }
 

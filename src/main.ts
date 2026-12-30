@@ -555,10 +555,35 @@ const mpSample: RaceLocalSample = {
 /** Mirrors car.ts STATIC_SAG (GRAVITY / 75) for ground-contact elevation. */
 const MP_STATIC_SAG = 9.81 / 75;
 
-type Mode = 'title' | 'playing' | 'paused' | 'gameover';
+type Mode = 'title' | 'playing' | 'paused' | 'wasted' | 'gameover';
 let mode: Mode = 'title';
 let gameOverSummary: GameOverSummary | null = null;
 let sessionTime = 0;
+
+/* Fatal crash slow-motion ("WASTED") cue: real-time length, simulation time
+ * scale and the wreck-slide fraction the brake assist stops within. Game Over
+ * opens only when this cue finishes. */
+const WASTED_DURATION = 4.2;
+const WASTED_TIME_SCALE = 0.2;
+const WASTED_SLIDE_FRACTION = 0.72;
+const WASTED_CAMERA_ORBIT = 0.34;
+const WASTED_CAMERA_PULL = 1.7;
+const WASTED_CAMERA_RISE = 0.65;
+const WASTED_CAMERA_FOV = 52;
+let wastedElapsed = 0;
+let wastedStartMs = 0;
+let wastedCamAzimuth = 0;
+let wastedCamRadius = 7.4;
+let wastedCamHeight = 2.6;
+let wastedCamFovStart = 62;
+let reducedMotion = false;
+try {
+  reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+} catch {
+  reducedMotion = false;
+}
+const wastedAnchor = new THREE.Vector3();
+const wastedLook = new THREE.Vector3();
 
 /** Keep HUD/audio/wind specs in sync with the active car. */
 function syncVehicleRefs(): void {
@@ -699,6 +724,9 @@ function applyCameraSettings(): void {
 
 function beginDrive(): void {
   mode = 'playing';
+  wastedElapsed = 0;
+  car.setWreckBrakeScale(1);
+  menus.hideWasted(true);
   menus.hide();
   hud.setVisible(true);
   telemetryHud.setVisible(true);
@@ -938,6 +966,8 @@ function exitMultiplayerWorld(): void {
   mp.setWorldActive(false);
   car.setServerDamageAuthority(false);
   menus.hideMultiplayerResults();
+  menus.hideWasted(true);
+  wastedElapsed = 0;
   if (circuit.active) exitCircuit();
   if (endless.active) exitEndless();
   car.setVehicle(garageVehicle, garagePaint);
@@ -1198,18 +1228,87 @@ function restartGame(): void {
   else startNew();
 }
 
-/** Enter the single-player Game Over state. Never saves the wrecked car. */
+/** Cinematic slow-motion camera for the WASTED cue (allocation-free). */
+function applyWastedCamera(dt: number): void {
+  const target = car.telemetry.position;
+  const follow = reducedMotion ? 1 : 1 - Math.exp(-7 * dt);
+  wastedAnchor.x += (target.x - wastedAnchor.x) * follow;
+  wastedAnchor.y += (target.y - wastedAnchor.y) * follow;
+  wastedAnchor.z += (target.z - wastedAnchor.z) * follow;
+
+  const p = THREE.MathUtils.clamp(wastedElapsed / WASTED_DURATION, 0, 1);
+  const ease = p * p * (3 - 2 * p);
+  const az = wastedCamAzimuth + (reducedMotion ? 0 : WASTED_CAMERA_ORBIT * ease);
+  const radius = wastedCamRadius + (reducedMotion ? 0 : WASTED_CAMERA_PULL * ease);
+  const height = wastedCamHeight + (reducedMotion ? 0 : WASTED_CAMERA_RISE * ease);
+  let cx = wastedAnchor.x + Math.sin(az) * radius;
+  let cz = wastedAnchor.z + Math.cos(az) * radius;
+  let cy = wastedAnchor.y + height;
+  const ground = world.heightAt(cx, cz);
+  if (Number.isFinite(ground) && cy < ground + 0.55) cy = ground + 0.55;
+
+  // Short impact jitter that settles as the slow-mo takes hold.
+  const kick = reducedMotion
+    ? 0
+    : 0.11 * Math.max(0, 1 - wastedElapsed / 0.5) ** 2;
+  if (kick > 0) {
+    cx += Math.sin(wastedElapsed * 53) * kick;
+    cy += Math.cos(wastedElapsed * 41) * kick * 0.8;
+    cz += Math.cos(wastedElapsed * 47) * kick;
+  }
+
+  camera.position.set(cx, cy, cz);
+  wastedLook.set(wastedAnchor.x, wastedAnchor.y + 0.86, wastedAnchor.z);
+  camera.lookAt(wastedLook);
+
+  const targetFov = reducedMotion
+    ? wastedCamFovStart
+    : wastedCamFovStart + (WASTED_CAMERA_FOV - wastedCamFovStart) * ease;
+  if (Math.abs(camera.fov - targetFov) > 0.01) {
+    camera.fov = targetFov;
+    camera.updateProjectionMatrix();
+  }
+}
+
+/** The WASTED cue ends: plant the wreck and hand off to the Game Over view. */
+function finishWasted(): void {
+  if (mode !== 'wasted') return;
+  wastedElapsed = WASTED_DURATION;
+  car.stopWreckMotion();
+  car.setWreckBrakeScale(1);
+  const summary: GameOverSummary = gameOverSummary ?? {
+    vehicleId: car.getVehicleId(),
+    distanceKm: stats.distanceKm,
+    topSpeedKph: stats.topSpeedKph,
+    driftScore: stats.driftScore,
+    cause: car.getWreckCause() ?? 'damage',
+    playTime: sessionTime,
+    runMode: activeRunMode(),
+  };
+  mode = 'gameover';
+  chase.setCockpitActive(true);
+  chase.snap();
+  menus.hideWasted(true);
+  hud.setVisible(true);
+  telemetryHud.setVisible(false);
+  menus.showGameOver(summary);
+}
+
+/**
+ * Enter the single-player fatal crash sequence: populate the run summary and
+ * start the slow-motion WASTED cue immediately. Game Over opens only when the
+ * cue ends (`finishWasted`). Never saves the wrecked car.
+ */
 function triggerGameOver(cause: string): void {
-  if (mode === 'gameover' || mode === 'title') return;
+  if (mode === 'wasted' || mode === 'gameover' || mode === 'title') return;
   if (mpInWorld) {
     // W21: respawn/results arrive in W22. Keep the multiplayer race running
     // (no single-player Game Over overlay); Esc -> leave race is available.
     return;
   }
   const runMode = activeRunMode();
-  mode = 'gameover';
   const spec = car.getVehicleSpec();
-  gameOverSummary = {
+  const summary: GameOverSummary = {
     vehicleId: spec.id,
     distanceKm: stats.distanceKm,
     topSpeedKph: stats.topSpeedKph,
@@ -1218,12 +1317,49 @@ function triggerGameOver(cause: string): void {
     playTime: sessionTime,
     runMode,
   };
+  gameOverSummary = summary;
+  if (mode === 'paused') menus.hide();
+  mode = 'wasted';
+  wastedElapsed = 0;
+  wastedStartMs = performance.now();
+  car.beginFatalSlowmo(WASTED_DURATION * WASTED_TIME_SCALE * WASTED_SLIDE_FRACTION);
+
+  // Capture the camera's current framing so the cue pulls back smoothly from it.
+  const pos = car.telemetry.position;
+  wastedAnchor.copy(pos);
+  const dx = camera.position.x - pos.x;
+  const dz = camera.position.z - pos.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist >= 3.2) {
+    wastedCamAzimuth = Math.atan2(dx, dz);
+    wastedCamRadius = THREE.MathUtils.clamp(dist, 4.2, 9.8);
+    wastedCamHeight = THREE.MathUtils.clamp(camera.position.y - pos.y, 1.2, 5.5);
+  } else {
+    // Cockpit / hood: fall back to a chase-style framing behind the car.
+    const fwd = car.telemetry.forward;
+    wastedCamAzimuth = Math.atan2(fwd.x, fwd.z) + Math.PI;
+    wastedCamRadius = 7.4;
+    wastedCamHeight = 2.5;
+  }
+  wastedCamFovStart = THREE.MathUtils.clamp(
+    Number.isFinite(camera.fov) ? camera.fov : 62,
+    46,
+    84,
+  );
+
   touch.setActive(false);
   audio.setHorn(false);
   audio.setPaused(false);
-  audio.gameOver();
-  hud.toast('WRECKED');
-  menus.showGameOver(gameOverSummary);
+  audio.wasted();
+  if (worldMap.isOpen()) {
+    worldMap.setOpen(false, pos.x, pos.z, 0);
+    input.blocked = false;
+  }
+  // Exterior view for the cinematic even if the player drove in cockpit view.
+  chase.setCockpitActive(false);
+  hud.setVisible(false);
+  telemetryHud.setVisible(false);
+  menus.showWasted(cause, spec.id);
 }
 
 /**
@@ -1257,6 +1393,8 @@ function quitToTitle(saveProgress = true): void {
   syncVehicleRefs();
   car.reset(s.position, s.yaw);
   mode = 'title';
+  wastedElapsed = 0;
+  menus.hideWasted(true);
   // The title orbit is an exterior view: never keep the cockpit shell hidden.
   chase.setCockpitActive(false);
   chase.snap();
@@ -1533,11 +1671,13 @@ engine.onFrame((dt) => {
   }
   car.setNight(effectiveNight);
   engine.setEnvironmentIntensity(0.9 - 0.62 * effectiveNight);
-  const cockpitView = chase.isDriverMode();
+  const cockpitView = chase.isDriverMode() && mode !== 'wasted';
   const fxSpec = car.getVehicleSpec();
+  const fxSpeedKph =
+    mode === 'wasted' ? car.telemetry.speedKph * WASTED_TIME_SCALE : car.telemetry.speedKph;
   engine.setSpeedFx(
-    car.telemetry.speedKph,
-    car.telemetry.boosting,
+    fxSpeedKph,
+    mode === 'playing' && car.telemetry.boosting,
     dt,
     fxSpec.hudMaxKph,
     cockpitView,
@@ -1561,24 +1701,26 @@ engine.onFrame((dt) => {
   touch.setActive(mode === 'playing' && !mpLeavePrompt && !resultsOpen);
   audio.setHorn(mode === 'playing' && !mpLeavePrompt && !resultsOpen && input.controls.horn);
 
-  if (mode === 'playing' || mode === 'gameover') {
+  if (mode === 'playing' || mode === 'wasted' || mode === 'gameover') {
     /* World and fleet move first, then the player resolves against the
        colliders for this frame. This keeps solid traffic truly solid: a car
        can no longer advance into the player after the player has already
-       been pushed out for the frame. In Game Over the wreck stays the star:
-       controls are locked, the world keeps running and the car keeps
+       been pushed out for the frame. In WASTED the world runs at slow-motion
+       while the cue plays in real time; in Game Over the wreck stays the
+       star: controls are locked, the world keeps running and the car keeps
        burning/smoking while the overlay is up. */
     const playing = mode === 'playing';
+    const simDt = mode === 'wasted' ? dt * WASTED_TIME_SCALE : dt;
     // Leave-race confirmation & open world map keep the world alive with neutral controls.
     const controls =
       playing && !mpLeavePrompt && !resultsOpen && !worldMap.isOpen()
         ? input.controls
         : neutralControls;
-    stepWorldAndCar(dt, controls, playing);
+    stepWorldAndCar(simDt, controls, playing);
     // Circuit time of day is fixed for the race; sky still follows the car.
-    sky.update(circuit.active ? 0 : dt, car.telemetry.position);
+    sky.update(circuit.active ? 0 : simDt, car.telemetry.position);
 
-    /* onWreck may have flipped mode to 'gameover' inside car.update. */
+    /* onWreck flips mode to 'wasted' inside car.update; run stats freeze. */
     if (mode === 'playing') {
       sessionTime += dt;
       const speed = Math.max(0, car.telemetry.speedKph);
@@ -1598,29 +1740,40 @@ engine.onFrame((dt) => {
           }
         }
       }
+    } else if (mode === 'wasted') {
+      // Real-time cue (matches the CSS timeline), independent of frame dt.
+      wastedElapsed = Math.min(
+        WASTED_DURATION,
+        Math.max(0, (performance.now() - wastedStartMs) / 1000),
+      );
+      applyWastedCamera(dt);
+      if (wastedElapsed >= WASTED_DURATION) finishWasted();
     }
 
     audio.update(car.telemetry, dt);
 
-    const data: HudData = {
-      telemetry: car.telemetry,
-      fps,
-      timeOfDay: sky.timeOfDay,
-      distanceKm: stats.distanceKm,
-      driftScore: stats.driftScore,
-      cameraMode: chase.getMode(),
-      wrecked: car.isWrecked(),
-      race: currentRaceHud(),
-    };
-    hud.update(data);
-    telemetryHud.setVisible(mode === 'playing' && !worldMap.isOpen());
-    telemetryHud.update(dt, car.telemetry, stats.driftScore);
+    /* Hidden during the WASTED cinematic; returns for Game Over. */
+    if (mode === 'playing' || mode === 'gameover') {
+      const data: HudData = {
+        telemetry: car.telemetry,
+        fps,
+        timeOfDay: sky.timeOfDay,
+        distanceKm: stats.distanceKm,
+        driftScore: stats.driftScore,
+        cameraMode: chase.getMode(),
+        wrecked: car.isWrecked(),
+        race: currentRaceHud(),
+      };
+      hud.update(data);
+      telemetryHud.setVisible(mode === 'playing' && !worldMap.isOpen());
+      telemetryHud.update(dt, car.telemetry, stats.driftScore);
 
-    if (mode === 'playing' && !mpInWorld) {
-      autosaveTimer -= dt;
-      if (autosaveTimer <= 0) {
-        autosaveTimer = 20;
-        if (!car.isWrecked()) saveGame(true);
+      if (mode === 'playing' && !mpInWorld) {
+        autosaveTimer -= dt;
+        if (autosaveTimer <= 0) {
+          autosaveTimer = 20;
+          if (!car.isWrecked()) saveGame(true);
+        }
       }
     }
   } else {
@@ -1663,7 +1816,11 @@ engine.onFrame((dt) => {
   wind.setSuppressed(chase.isDriverMode());
   wind.update(
     dt,
-    mode === 'playing' ? car.telemetry.speedKph : 0,
+    mode === 'playing'
+      ? car.telemetry.speedKph
+      : mode === 'wasted'
+        ? car.telemetry.speedKph * WASTED_TIME_SCALE
+        : 0,
     mode === 'playing' && car.telemetry.boosting,
   );
 });
@@ -2147,11 +2304,16 @@ function createRoadsDebug(roads: Roads): RoadsDebugHook {
 // Debug/QA handle (read-only snapshot of live game state + QA helpers).
 window.__HD__ = {
   snapshot: () => {
+    const wastedLive =
+      mode === 'wasted'
+        ? Math.min(WASTED_DURATION, Math.max(0, (performance.now() - wastedStartMs) / 1000))
+        : wastedElapsed;
     const sessionFlags: SessionFlags = {
       mode: activeRunMode(),
       worldKind: circuit.active ? 'circuit' : endless.active ? 'endless' : 'static',
       paused: mode === 'paused',
       wrecked: car.isWrecked(),
+      wasted: mode === 'wasted',
       gameOver: mode === 'gameover',
       raceActive: circuit.active && (mpInWorld ? mp.isWorldPhase() : race.isActive()),
     };
@@ -2172,6 +2334,14 @@ window.__HD__ = {
     invulnSeconds: +car.getInvulnSeconds().toFixed(2),
     gameOver: mode === 'gameover',
     gameOverSummary: gameOverSummary ? { ...gameOverSummary } : null,
+    wasted: {
+      active: mode === 'wasted',
+      elapsed: +wastedLive.toFixed(2),
+      duration: WASTED_DURATION,
+      remaining: +Math.max(0, WASTED_DURATION - wastedLive).toFixed(2),
+      timeScale: WASTED_TIME_SCALE,
+      overlayVisible: menus.isWastedOpen(),
+    },
     sessionTime: +sessionTime.toFixed(2),
     sessionFlags,
     controlsLocked:
