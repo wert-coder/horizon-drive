@@ -11,11 +11,11 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
-### Fatal crash slow-motion "WASTED" cue & crash audio/logic (`feat/crash-slowmo-wasted`, on top of v0.9)
+### Fatal crash slow-motion "GAME OVER" cue & crash audio/logic (`feat/crash-slowmo-wasted`, on top of v0.9)
 
 #### Added
 
-- **WASTED cinematic before Game Over**: fatal single-player wrecks now
+- **GAME OVER cinematic before Game Over**: fatal single-player wrecks now
   enter a 4.2 s real-time slow-motion cue (`mode = 'wasted'`, world/car
   simulation at 0.2×, neutral controls locked, HUD/telemetry hidden,
   world map and pause menu closed) before the Game Over menu opens. The
@@ -23,7 +23,7 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
   the wrecked HUD open only at handoff (~4.2 s), with existing mode-aware
   labels and restart behavior in Free Roam, Endless, Sprint and Time
   Trial. Cleanup on restart/title/MP exit.
-- **WASTED overlay** (`src/ui/menus.ts`, `src/ui/ui.css`,
+- **GAME OVER overlay** (`src/ui/menus.ts`, `src/ui/ui.css`,
   `src/style.css`): non-interactive `.hd-wasted` inside `.hd-menu-root`
   under the menu shell (`[data-wasted-root]`, `data-view="wasted"`,
   `data-wasted="title|cause|vehicle"`) with red/desaturated grade,
@@ -44,7 +44,7 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
   the brake assist so the wreck stops inside the cue; `stopWreckMotion`
   zeroes residual velocity/yaw/slip at handoff; brake scale resets on
   reset/restore/heal.
-- **Crash & WASTED audio** (`src/audio/engine-audio.ts`): `crash()`
+- **Crash & GAME OVER audio** (`src/audio/engine-audio.ts`): `crash()`
   reworked into layered sub-bass punch, low thud, kind-scaled material
   crunch, metal ring, glass shards, debris tails and sparkle scaled by
   intensity and HP loss; new `wasted()` fatal stinger at trigger;
@@ -53,17 +53,21 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 - **Snapshot/QA**: `Mode` adds `'wasted'`; `SessionFlags.wasted`;
   `snapshot().wasted { active, elapsed, duration, remaining, timeScale,
   overlayVisible }`; `gameOver` stays `mode === 'gameover'`. `qa:damage`
-  extended to 52 checks (immediate WASTED cue/overlay/summary freeze/
+  extended to 52 checks (immediate GAME OVER cue/overlay/summary freeze/
   controls lock, mid-cue title reveal with frozen stats, handoff clears
-  overlay + opens Game Over, direct wreck WASTED-first); `qa:circuit`
-  extended to 35 checks (Time Trial wreck shows WASTED first, then Game
+  overlay + opens Game Over, direct wreck GAME OVER-first); `qa:circuit`
+  extended to 35 checks (Time Trial wreck shows GAME OVER first, then Game
   Over/restart after resuming the QA clock).
 
 #### Changed
 
-- `triggerGameOver` now starts the WASTED cue instead of opening Game
-  Over immediately; Game Over state and `gameOver` snapshot flags are
-  set only at handoff. Multiplayer early return (`mpInWorld`) unchanged.
+- `triggerGameOver` now starts the slow-motion GAME OVER cue instead of
+  opening Game Over immediately; Game Over state and `gameOver` snapshot
+  flags are set only at handoff. Multiplayer early return (`mpInWorld`)
+  unchanged.
+- The slow-motion card title reads `GAME OVER` (replacing the temporary
+  WASTED label); internal identifiers keep the `wasted` prefix and the
+  title sizing was retuned for desktop/phone/landscape.
 - `qa:damage` Game Over checks wait for `mode === 'gameover'` instead of
   a fixed 500–700 ms sleep; `qa:circuit` unpauses the QA clock so the
   real-time cue completes before the Game Over assertions.

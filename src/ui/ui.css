@@ -4304,9 +4304,10 @@ body.hd-touch-live .hd-toasts {
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   WASTED — fatal crash slow-motion cinematic
+   GAME OVER — fatal crash slow-motion cinematic
    Sits under `.hd-menu` inside the menu root: plays over the slowed world,
-   blacks out, then fades while Game Over opens. Never interactive.
+   blacks out, then cuts cleanly to the Game Over menu. Never interactive.
+   (Internal identifiers keep the `wasted` prefix.)
    ══════════════════════════════════════════════════════════════════════════ */
 
 .hd-wasted {
@@ -4440,10 +4441,11 @@ body.hd-touch-live .hd-toasts {
   position: relative;
   margin: clamp(6px, 1vh, 14px) 0 0;
   font-family: var(--hd-font);
-  font-size: clamp(58px, 14.2vw, 194px);
+  font-size: clamp(52px, 12.4vw, 174px);
   font-weight: 900;
   line-height: 0.82;
-  letter-spacing: 0.015em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
   text-transform: uppercase;
   color: #ffeadf;
   text-shadow:
@@ -4599,7 +4601,7 @@ body.hd-touch-live .hd-toasts {
 
 @media (max-width: 520px) {
   .hd-wasted-title {
-    font-size: clamp(52px, 16vw, 96px);
+    font-size: clamp(44px, 13.6vw, 86px);
   }
 
   .hd-wasted-rule {

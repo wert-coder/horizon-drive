@@ -5,7 +5,7 @@ import { clampVehicleId, specOf } from '../shared/vehicle-specs';
  * Procedural WebAudio for Horizon Drive.
  *
  * The graph is built once from `init()` (a user gesture). `update()` only
- * schedules parameter ramps, never creates nodes. Crashes, the WASTED slow-mo
+ * schedules parameter ramps, never creates nodes. Crashes, the GAME OVER slow-mo
  * cue, gates, the finish sting and UI ticks are short one-shots that clean
  * themselves up via `onended`. Everything is synthesised: no samples, no network, no assets.
  *
@@ -1162,7 +1162,7 @@ export class EngineAudio {
   }
 
   /**
-   * Fatal-crash slow-motion cue ("WASTED"): sub drop, inharmonic wreck ring,
+   * Fatal-crash slow-motion cue ("GAME OVER"): sub drop, inharmonic wreck ring,
    * a pressure riser, a low title-impact boom and a sparse minor-key motif
    * timed to the ~4 s cinematic. One-shot, self-cleaning, null-safe.
    */

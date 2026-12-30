@@ -50,10 +50,10 @@ Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
 19/19, `qa:damage` 48/48, `qa:mobile` 20/20, `qa:lanes` 27/27,
 `qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build pass).
 
-**Active work — fatal crash slow-motion WASTED cue on
+**Active work — fatal crash slow-motion GAME OVER cue on
 `feat/crash-slowmo-wasted`** (branched from `main` at `98f0e75`; **not
 merged, not tagged, not deployed; live stays v0.8.0**): 4.2 s real-time
-slow-motion WASTED cinematic shown immediately after a fatal single-player
+slow-motion GAME OVER cinematic shown immediately after a fatal single-player
 wreck before Game Over opens (0.2× world/car simulation, brake-assist
 wreck slide, orbit/pull-back/zoom wreck camera, non-interactive
 `.hd-wasted` overlay with letterbox/red grade/title slam/blackout, HUD
@@ -63,8 +63,8 @@ ordering fix so crash audio/FX still play; layered `audio.crash()` +
 `snapshot().wasted`; MP still bypasses single-player Game Over
 (`mpInWorld`). Plan `docs/plans/crash-slowmo-wasted.md`, handoff
 `docs/handoffs/crash-slowmo-wasted.md`, QA record in `docs/QA.md`. Local
-QA green on final build (`assets/index-DcisBGCP.js` 1,425.21 kB /
-412.08 kB gzip + `assets/index-8UZ2HW6L.css` 159.83 kB / 29.23 kB gzip):
+QA green on final build (`assets/index-DTMn_nWo.js` 1,425.21 kB /
+412.08 kB gzip + `assets/index-Cf9uQLX4.css` 159.85 kB / 29.24 kB gzip):
 `qa:damage` 52/52, `qa:circuit` 35/35, `qa:race` 119/119, `qa:crash`
 11/11, `qa:solid` 79/79, `qa:mobile` 20/20, `qa:pov` 106/106, `qa:endless`
 19/19, `qa:aaa` 22/22, `qa:lanes` 27/27, `qa:roads` PASS, `qa:sprint`

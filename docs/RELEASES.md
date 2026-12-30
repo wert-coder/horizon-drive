@@ -19,7 +19,7 @@ W18 road/streaming work ships without waiting on the circuit or backend.
 | **v0.9.0** | V09-01…V09-07 (+ v0.9 fixes) | Multiplayer tracks, car-car collisions & lobby UI | Redesigned Horizon Ring (2,738.08 m), shared track catalogue + canonical Endless path, Endless Highway 3/5 km multiplayer sprint with sprint HUD, protocol v1 track/distance config with host-only Worker coercion, physical remote-car colliders + `reportCarHit` symmetric damage, redesigned setup/lobby UI (quick race, room-code join card, track/distance/laps controls), updated later-milestone plan | **Code merged to `main` (`98f0e75`), pushed; release pending approval** (not tagged, not deployed; `package.json` stays 0.8.0, footer `V0.8`, production stays v0.8.0). Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff `docs/handoffs/v0.9.0.md`; local QA green (`qa:race` 119/119) |
 
 **Post-v0.9 feature branch** `feat/crash-slowmo-wasted` (from `main`
-`98f0e75`): fatal crash slow-motion **WASTED** cue before Game Over plus
+`98f0e75`): fatal crash slow-motion **GAME OVER** cue before Game Over plus
 crash audio/logic improvements (`docs/plans/crash-slowmo-wasted.md`,
 `docs/handoffs/crash-slowmo-wasted.md`); awaiting approval, no release
 version assigned yet (`package.json` stays 0.8.0, footer `V0.8`).

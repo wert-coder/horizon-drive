@@ -560,7 +560,7 @@ let mode: Mode = 'title';
 let gameOverSummary: GameOverSummary | null = null;
 let sessionTime = 0;
 
-/* Fatal crash slow-motion ("WASTED") cue: real-time length, simulation time
+/* Fatal crash slow-motion ("GAME OVER") cue: real-time length, simulation time
  * scale and the wreck-slide fraction the brake assist stops within. Game Over
  * opens only when this cue finishes. */
 const WASTED_DURATION = 4.2;
@@ -1228,7 +1228,7 @@ function restartGame(): void {
   else startNew();
 }
 
-/** Cinematic slow-motion camera for the WASTED cue (allocation-free). */
+/** Cinematic slow-motion camera for the GAME OVER cue (allocation-free). */
 function applyWastedCamera(dt: number): void {
   const target = car.telemetry.position;
   const follow = reducedMotion ? 1 : 1 - Math.exp(-7 * dt);
@@ -1270,7 +1270,7 @@ function applyWastedCamera(dt: number): void {
   }
 }
 
-/** The WASTED cue ends: plant the wreck and hand off to the Game Over view. */
+/** The GAME OVER cue ends: plant the wreck and hand off to the Game Over view. */
 function finishWasted(): void {
   if (mode !== 'wasted') return;
   wastedElapsed = WASTED_DURATION;
@@ -1296,7 +1296,7 @@ function finishWasted(): void {
 
 /**
  * Enter the single-player fatal crash sequence: populate the run summary and
- * start the slow-motion WASTED cue immediately. Game Over opens only when the
+ * start the slow-motion GAME OVER cue immediately. Game Over opens only when the
  * cue ends (`finishWasted`). Never saves the wrecked car.
  */
 function triggerGameOver(cause: string): void {
@@ -1705,7 +1705,7 @@ engine.onFrame((dt) => {
     /* World and fleet move first, then the player resolves against the
        colliders for this frame. This keeps solid traffic truly solid: a car
        can no longer advance into the player after the player has already
-       been pushed out for the frame. In WASTED the world runs at slow-motion
+       been pushed out for the frame. During the slow-motion cue the world runs at 0.2×
        while the cue plays in real time; in Game Over the wreck stays the
        star: controls are locked, the world keeps running and the car keeps
        burning/smoking while the overlay is up. */
@@ -1752,7 +1752,7 @@ engine.onFrame((dt) => {
 
     audio.update(car.telemetry, dt);
 
-    /* Hidden during the WASTED cinematic; returns for Game Over. */
+    /* Hidden during the GAME OVER cinematic; returns for Game Over. */
     if (mode === 'playing' || mode === 'gameover') {
       const data: HudData = {
         telemetry: car.telemetry,

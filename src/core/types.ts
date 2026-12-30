@@ -587,7 +587,7 @@ export interface SessionFlags {
   worldKind: WorldKind;
   paused: boolean;
   wrecked: boolean;
-  /** True during the fatal slow-motion WASTED cue before Game Over opens. */
+  /** True during the fatal slow-motion GAME OVER cue before Game Over opens. */
   wasted: boolean;
   gameOver: boolean;
   raceActive: boolean;

@@ -37,7 +37,7 @@ import {
  *    mp-quick, mp-create, mp-join, mp-copy, mp-laps, mp-ready, mp-start,
  *    mp-rematch, mp-leave, mp-vehicle, mp-paint, leave-cancel,
  *    leave-confirm
- *  - `[data-wasted-root]` / `.hd-wasted.hd-active`: fatal slow-motion WASTED
+ *  - `[data-wasted-root]` / `.hd-wasted.hd-active`: fatal slow-motion GAME OVER
  *    cinematic shown before Game Over (`showWasted` / `hideWasted`), with
  *    `[data-wasted="cause|vehicle|title"]` readouts. Not a menu view and
  *    never focusable / interactive.
@@ -173,7 +173,7 @@ const MENU_HTML = `
     <div class="hd-wasted-vignette" aria-hidden="true"></div>
     <div class="hd-wasted-stack">
       <div class="hd-wasted-kicker"><span class="hd-wasted-kicker-line"></span>RUN TERMINATED<span class="hd-wasted-kicker-line"></span></div>
-      <div class="hd-wasted-title" data-wasted="title" data-text="WASTED">WASTED</div>
+      <div class="hd-wasted-title" data-wasted="title" data-text="GAME OVER">GAME OVER</div>
       <div class="hd-wasted-rule" aria-hidden="true"></div>
       <div class="hd-wasted-cause" data-wasted="cause">CHASSIS FAILURE</div>
     </div>
@@ -1084,7 +1084,7 @@ export class Menus {
   private previousView: RootView = 'title';
   /** Pending fade-out cleanup after hide(); 0 = none. */
   private closeTimer = 0;
-  /** WASTED cinematic overlay: fade-out cleanup timer + logical open flag. */
+  /** GAME OVER cinematic overlay: fade-out cleanup timer + logical open flag. */
   private wastedTimer = 0;
   private wastedOpen = false;
 
@@ -1641,7 +1641,7 @@ export class Menus {
   }
 
   /**
-   * Fatal crash cinematic: the slow-motion WASTED card shown before Game
+   * Fatal crash cinematic: the slow-motion GAME OVER card shown before Game
    * Over. It is a sibling of `.hd-menu` (never a focusable menu view) and
    * cuts to black before Game Over opens. Re-triggering restarts the CSS
    * timeline.
@@ -1662,7 +1662,7 @@ export class Menus {
     document.body.classList.add('hd-wasted-active');
   }
 
-  /** Clear the WASTED overlay (instant at handoff; optional 0.6 s fade). */
+  /** Clear the GAME OVER overlay (instant at handoff; optional 0.6 s fade). */
   hideWasted(immediate = false): void {
     if (this.wastedTimer) {
       window.clearTimeout(this.wastedTimer);
@@ -1686,7 +1686,7 @@ export class Menus {
     }, 600);
   }
 
-  /** True while the WASTED cinematic is active (not leaving). */
+  /** True while the GAME OVER cinematic is active (not leaving). */
   isWastedOpen(): boolean {
     return (
       this.wastedOpen &&

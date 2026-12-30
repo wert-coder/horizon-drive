@@ -1,4 +1,4 @@
-# Handoff — fatal crash slow-motion WASTED cue & crash audio/logic
+# Handoff — fatal crash slow-motion GAME OVER cue & crash audio/logic
 
 Status: **implemented and locally verified on feature branch
 `feat/crash-slowmo-wasted`** (base `main` at `98f0e75`, after v0.9 merged).
@@ -10,7 +10,7 @@ Plan: [`docs/plans/crash-slowmo-wasted.md`](../plans/crash-slowmo-wasted.md).
 
 ## Scope delivered
 
-- **WASTED slow-motion state** (`src/main.ts`, `src/core/types.ts`):
+- **GAME OVER slow-motion state** (`src/main.ts`, `src/core/types.ts`):
   `Mode` adds `'wasted'`; `triggerGameOver(cause)` captures
   `GameOverSummary` at the fatal hit and starts a 4.2 s real-time cue
   immediately (world/car simulation at 0.2×, neutral controls, controls
@@ -21,7 +21,7 @@ Plan: [`docs/plans/crash-slowmo-wasted.md`](../plans/crash-slowmo-wasted.md).
   `mode === 'gameover'`. `finishWasted()` plants the wreck, restores the
   chase camera, removes the overlay and opens Game Over with the existing
   labels/restart flow. `beginDrive`, `quitToTitle` and
-  `exitMultiplayerWorld` clear WASTED state.
+  `exitMultiplayerWorld` clear GAME OVER state.
 - **Wreck camera** (`src/main.ts`): exterior offset captured at trigger
   (cockpit/hood falls back to chase-style behind-car framing), smooth
   anchor follow, 0.34 rad orbit, +1.7 m pull-back, +0.65 m rise, FOV
@@ -36,7 +36,7 @@ Plan: [`docs/plans/crash-slowmo-wasted.md`](../plans/crash-slowmo-wasted.md).
   `restoreForNewRun` and healthy `setHp`. Multiplayer still bypasses
   single-player Game Over via `triggerGameOver`'s `mpInWorld` early
   return; the reworked `audio.crash()` applies to MP hits.
-- **WASTED overlay** (`src/ui/menus.ts`, `src/ui/ui.css`,
+- **GAME OVER overlay** (`src/ui/menus.ts`, `src/ui/ui.css`,
   `src/style.css`): non-interactive `.hd-wasted` inside `.hd-menu-root`
   before `.hd-menu` (`z-index: 0` under `.hd-menu` `z-index: 1`;
   `[data-wasted-root]`, `data-view="wasted"`, `data-wasted="title|cause|
@@ -52,18 +52,18 @@ Plan: [`docs/plans/crash-slowmo-wasted.md`](../plans/crash-slowmo-wasted.md).
   `wasted()` fatal stinger plays once at trigger; `gameOver()` kept for
   compatibility (not called at handoff).
 - **QA** (`scripts/qa-damage.mjs`, `scripts/qa-circuit.mjs`):
-  `qa:damage` adds 4 WASTED checks (immediate cue/overlay/summary freeze/
+  `qa:damage` adds 4 GAME OVER checks (immediate cue/overlay/summary freeze/
   controls locked/HUD hidden/Game Over hidden; mid-cue title reveal with
   frozen stats; handoff clears overlay and opens Game Over + HMS; direct
-  `setHp(0)` shows WASTED first) and waits for `mode === 'gameover'`
-  before existing checks; `qa:circuit` adds a WASTED-first check in the
+  `setHp(0)` shows GAME OVER first) and waits for `mode === 'gameover'`
+  before existing checks; `qa:circuit` adds a GAME OVER-first check in the
   Time Trial wreck test, resumes the paused QA clock, then verifies the
   Time Trial Game Over copy and fresh-grid restart.
 
 ## Verification (local, branch build)
 
-Build: `assets/index-DcisBGCP.js` (1,425.21 kB, 412.08 kB gzip) +
-`assets/index-8UZ2HW6L.css` (159.83 kB, 29.23 kB gzip); boot/title footer
+Build: `assets/index-DTMn_nWo.js` (1,425.21 kB, 412.08 kB gzip) +
+`assets/index-Cf9uQLX4.css` (159.85 kB, 29.24 kB gzip); boot/title footer
 `V0.8 · AMALFI COAST`; package `0.8.0`.
 
 - `npm run check`: pass.
@@ -72,7 +72,7 @@ Build: `assets/index-DcisBGCP.js` (1,425.21 kB, 412.08 kB gzip) +
 - `npm run build`: pass.
 - `qa:damage`: **52/52** checks, 0 console issues.
 - `qa:circuit`: **35/35** checks, 0 console issues (title footer `V0.8`,
-  meta `HORIZON RING`, Time Trial wreck WASTED → Game Over → restart).
+  meta `HORIZON RING`, Time Trial wreck GAME OVER → Game Over → restart).
 - `qa:race`: **119/119** checks (local Worker/DO + Chromium, run on the
   final tree; MP flow unaffected).
 - `qa:crash`: 11/11; `qa:solid`: 79/79; `qa:mobile`: 20/20; `qa:pov`:
@@ -87,9 +87,26 @@ Build: `assets/index-DcisBGCP.js` (1,425.21 kB, 412.08 kB gzip) +
   `mode='gameover'` by T+4.4 s (`wasted.overlayVisible=false`,
   `wasted.active=false`, Game Over view active, HUD on, camera restored,
   `cockpitActive=true`). Captures at 1.5 s / 3.0 s / 3.7 s reviewed
-  (letterboxed red-graded wreck with `WASTED` / `CHASSIS FAILURE` /
+  (letterboxed red-graded wreck with `GAME OVER` / `CHASSIS FAILURE` /
   `HORIZON GT · IMPACT FATAL`, then blackout); raw shots kept in session
   temp only.
+- Phone fit probe (390×844 portrait, 844×390 landscape): T+1.6 s
+  `mode='wasted'`, `GAME OVER` opacity 1, 0 console issues; title 315.6 px
+  wide / 53.04 px font inside 390 px portrait and 542.3 px wide / 92 px
+  font inside 844 px landscape; screenshots reviewed.
+
+## Follow-up after user feedback
+
+- Slow-motion card title changed from the temporary WASTED label to
+  `GAME OVER` (the user asked for a different label); internal identifiers
+  keep the `wasted` prefix (`mode='wasted'`, `[data-wasted-root]`,
+  `snapshot().wasted`, `[data-wasted="title"]`). Title sizing retuned for
+  the longer text (desktop 12.4vw max 174 px, portrait 13.6vw max 86 px,
+  landscape 11vw max 92 px, `white-space: nowrap`) and verified on
+  desktop + phone viewports.
+- Local preview on `:4180` had been left on the pre-crash v0.9 build,
+  which is why the cue was not visible there; the preview now serves the
+  updated `main` build.
 
 ## Not re-run on this branch
 

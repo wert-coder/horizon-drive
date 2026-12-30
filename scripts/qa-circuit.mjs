@@ -958,7 +958,7 @@ check(
   }),
 );
 
-// ── Wreck -> WASTED slow-mo -> Game Over -> restart Time Trial ───────────
+// ── Wreck -> GAME OVER slow-mo -> Game Over -> restart Time Trial ───────────
 const wreck = await page.evaluate((helper) => {
   const { HD, L, drive, skipCountdown, pipState } = eval(helper);
   HD.raceRestart();
@@ -997,7 +997,7 @@ const wreck = await page.evaluate((helper) => {
   return { before, snap, ui };
 }, DRIVE_HELPER);
 check(
-  'wrecking in Time Trial starts the WASTED slow-motion cue before Game Over',
+  'wrecking in Time Trial starts the GAME OVER slow-motion cue before Game Over',
   wreck.before.started === true &&
     wreck.snap.mode === 'wasted' &&
     wreck.snap.gameOver === false &&
@@ -1012,7 +1012,7 @@ check(
     wreck.snap.circuit.active === true &&
     wreck.ui.wastedActive &&
     wreck.ui.wastedVisible &&
-    wreck.ui.wastedTitle === 'WASTED' &&
+    wreck.ui.wastedTitle === 'GAME OVER' &&
     wreck.ui.wastedCause === 'CHASSIS FAILURE' &&
     wreck.ui.wastedVehicle === 'HORIZON GT' &&
     wreck.ui.wastedButtons === 0 &&

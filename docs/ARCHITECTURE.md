@@ -403,17 +403,17 @@ in `src/core/types.ts` are additive and optional.
   low thud, kind-scaled material crunch, metal ring, glass shards, debris
   tails, sparkle) and the fatal `wasted()` stinger.
 - **Game Over + save (`src/main.ts`, `src/ui/menus.ts`, `src/save/save.ts`)**:
-  a fatal single-player wreck enters the WASTED slow-motion cue first
+  a fatal single-player wreck enters the GAME OVER slow-motion cue first
   (below); when it ends, `mode = 'gameover'` opens the `gameover` menu view
   (`RESTART` → fresh run, `TITLE` → title) with the `GameOverSummary`
   frozen at the fatal hit. During Game Over the world and wreck FX keep
   updating with neutral controls while run stats freeze and autosave
   stops. A wrecked car is never written; `saveGame` refuses
   `mode === 'gameover'`, `wrecked` or `hp <= 0` (a wrecked shell also
-  fails the `wrecked`/`hp` checks during WASTED); save v2 rejects wrecked
+  fails the `wrecked`/`hp` checks during GAME OVER); save v2 rejects wrecked
   HP and clamps low HP up to `ceil(25% maxHp)` on load. R repositions
   without repairing and never escapes Game Over or a wreck.
-- **Fatal slow-motion WASTED cue (`src/main.ts`, `src/vehicle/car.ts`,
+- **Fatal slow-motion GAME OVER cue (`src/main.ts`, `src/vehicle/car.ts`,
   `src/ui/menus.ts`, `src/ui/ui.css`, `src/style.css`)**:
   `triggerGameOver` captures the summary and enters `mode = 'wasted'` for
   4.2 s real time (`wastedStartMs = performance.now()`, `wastedElapsed`
@@ -433,13 +433,13 @@ in `src/core/types.ts` are additive and optional.
   `.hd-wasted` (`[data-wasted-root]`, `data-view="wasted"`,
   `data-wasted="title|cause|vehicle"`) sits inside `.hd-menu-root` before
   `.hd-menu` (`z-index: 0` under `.hd-menu` `z-index: 1`): red/desaturated
-  grade, letterbox bars, vignette, `RUN TERMINATED` kicker, `WASTED` title
+  grade, letterbox bars, vignette, `RUN TERMINATED` kicker, `GAME OVER` title
   slam, cause/vehicle footer, blackout fade; hidden state snaps so handoff
   cuts cleanly. `body.hd-wasted-active #game` desaturates the canvas
   (transition only while active). `finishWasted` restores the chase camera
   (`setCockpitActive(true)`, `snap()`), removes the overlay, shows HUD and
   opens Game Over. `beginDrive`/`quitToTitle`/`exitMultiplayerWorld` clear
-  WASTED state; `Menus.showWasted`/`hideWasted`/`isWastedOpen`; snapshot
+  GAME OVER state; `Menus.showWasted`/`hideWasted`/`isWastedOpen`; snapshot
   adds `sessionFlags.wasted` and `wasted { active, elapsed, duration,
   remaining, timeScale, overlayVisible }` while `gameOver` stays
   `mode === 'gameover'`.
@@ -912,7 +912,7 @@ dependencies, network assets or QA threshold changes; public APIs
   other world's groups. Session stats (`distanceKm`, `topSpeedKph`,
   `driftScore`, `sessionTime`) accumulate here only.
 - Paused: menus visible, sim frozen, save on entry.
-- WASTED: fatal single-player wreck; 4.2 s real-time slow-motion cue
+- GAME OVER: fatal single-player wreck; 4.2 s real-time slow-motion cue
   (world/car at 0.2×, neutral controls locked, HUD hidden, `.hd-wasted`
   overlay, orbit/pull-back camera, `audio.wasted()`), summary/stats frozen
   at trigger, Game Over not yet open. Ends in `finishWasted` handoff.

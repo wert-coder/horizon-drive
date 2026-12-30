@@ -1,4 +1,4 @@
-# Plan — Fatal crash slow-motion "WASTED" cue & crash audio/logic
+# Plan — Fatal crash slow-motion "GAME OVER" cue & crash audio/logic
 
 Status: implemented on `feat/crash-slowmo-wasted` (branched from `main`
 `98f0e75`, after v0.9 merged). Not merged to `main`, not tagged, not
@@ -11,7 +11,7 @@ deployed; `package.json` stays `0.8.0` and the title footer stays
   play the crash audio/FX, the wreck slides to a believable stop, and
   repeated contacts on an already-wrecked car stay silent.
 - After a fatal single-player crash, show a GTA 5-style slow-motion
-  **WASTED** cinematic immediately; open the Game Over screen/menu only
+  **GAME OVER** cinematic immediately; open the Game Over screen/menu only
   after the cue ends (about 4.2 s).
 - Keep multiplayer unchanged: `triggerGameOver` still returns early while
   `mpInWorld` (server respawn/results own MP wrecks); the reworked
@@ -40,7 +40,7 @@ deployed; `package.json` stays `0.8.0` and the title footer stays
 - `finishWasted()` plants the wreck (`car.stopWreckMotion()`,
   `car.setWreckBrakeScale(1)`), restores the chase camera
   (`chase.setCockpitActive(true)`, `chase.snap()`), sets
-  `mode = 'gameover'`, removes the WASTED overlay instantly, re-shows the
+  `mode = 'gameover'`, removes the GAME OVER overlay instantly, re-shows the
   HUD/telemetry, and opens `menus.showGameOver(summary)` (existing
   mode-aware labels and restart flow unchanged).
 - Cleanup (`menus.hideWasted(true)`, `wastedElapsed = 0`, brake scale 1) on
@@ -75,7 +75,7 @@ deployed; `package.json` stays `0.8.0` and the title footer stays
   `pointer-events: none`) sits inside `.hd-menu-root` before `.hd-menu`:
   `z-index: 0` under the menu shell (`z-index: 1`); no buttons/links/
   focusable nodes. Red/desaturated grade, letterbox bars, vignette,
-  `RUN TERMINATED` kicker, `WASTED` title slam (`data-wasted="title"`),
+  `RUN TERMINATED` kicker, `GAME OVER` title slam (`data-wasted="title"`),
   cause (`data-wasted="cause"` using `gameOverCauseLabel`) and vehicle/
   impact footer (`data-wasted="vehicle"`), then a blackout fade over the
   last ~0.9 s.
@@ -98,12 +98,12 @@ deployed; `package.json` stays `0.8.0` and the title footer stays
 
 ### QA (`scripts/qa-damage.mjs`, `scripts/qa-circuit.mjs`)
 
-- `qa:damage` 52/52: new checks assert immediate WASTED mode/overlay/
+- `qa:damage` 52/52: new checks assert immediate GAME OVER mode/overlay/
   summary freeze/controls lock/HUD hidden/Game Over hidden, mid-cue title
-  reveal with frozen stats, clean handoff to Game Over, and WASTED-first
+  reveal with frozen stats, clean handoff to Game Over, and GAME OVER-first
   after a direct `setHp(0)` wreck; existing Game Over/wrecked HUD checks
   wait for `mode === 'gameover'`.
-- `qa:circuit` 35/35: Time Trial wreck asserts WASTED first (while the QA
+- `qa:circuit` 35/35: Time Trial wreck asserts GAME OVER first (while the QA
   clock is paused), resumes the clock, then verifies Game Over Time Trial
   copy and fresh-grid restart.
 
@@ -116,7 +116,7 @@ deployed; `package.json` stays `0.8.0` and the title footer stays
 
 ## Acceptance
 
-- Fatal single-player crash immediately shows the slow-motion WASTED cue
+- Fatal single-player crash immediately shows the slow-motion GAME OVER cue
   (controls locked, HUD hidden, summary/stats frozen, Game Over not yet
   visible), then Game Over opens at ~4.2 s with existing copy, stats,
   wrecked HUD, frozen-world and restart behavior in Free Roam, Endless,

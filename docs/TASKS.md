@@ -702,14 +702,14 @@ production stays v0.8.0 until approval.
       (v0.9 code already merged to `main` `98f0e75`; `package.json` 0.8.0,
       footer `V0.8`, live stays v0.8.0 until then)
 
-## Fatal crash slow-motion WASTED cue (`feat/crash-slowmo-wasted`, implemented; awaiting approval)
+## Fatal crash slow-motion GAME OVER cue (`feat/crash-slowmo-wasted`, implemented; awaiting approval)
 
 Plan: `docs/plans/crash-slowmo-wasted.md`; handoff:
 `docs/handoffs/crash-slowmo-wasted.md`. Branch from `main` at `98f0e75`
 (after v0.9 merge). Not merged, not released: `package.json` stays 0.8.0,
 title footer stays `V0.8`, production stays v0.8.0.
 
-- [x] CS-01 WASTED state machine (`src/main.ts`, `src/core/types.ts`):
+- [x] CS-01 GAME OVER state machine (`src/main.ts`, `src/core/types.ts`):
       `Mode` adds `'wasted'`; fatal wreck captures summary/stats and
       starts 4.2 s real-time cue (0.2× sim, neutral controls, HUD/telemetry
       hidden, world map/pause closed); `finishWasted` hands off to Game
@@ -724,18 +724,18 @@ title footer stays `V0.8`, production stays v0.8.0.
       fire `onCrash`/`onImpact` before `wreck()`; wrecked shells stay
       silent; `beginFatalSlowmo` / `setWreckBrakeScale` (1..12) /
       `stopWreckMotion`; resets on reset/restore/heal
-- [x] CS-04 WASTED overlay + grade (`src/ui/menus.ts`, `src/ui/ui.css`,
+- [x] CS-04 GAME OVER overlay + grade (`src/ui/menus.ts`, `src/ui/ui.css`,
       `src/style.css`): non-interactive `.hd-wasted` under `.hd-menu`
       (`[data-wasted-root]`, `data-view="wasted"`, `data-wasted=
       "title|cause|vehicle"`), letterbox/bars/vignette/title slam/cause/
       vehicle footer/blackout, canvas desaturation only while active,
       phone/landscape + reduced-motion variants, instant handoff clear
-- [x] CS-05 Crash & WASTED audio (`src/audio/engine-audio.ts`): layered
+- [x] CS-05 Crash & GAME OVER audio (`src/audio/engine-audio.ts`): layered
       `crash()` (sub punch, thud, material crunch, metal ring, glass,
       debris, sparkle; kind/intensity/HP-scaled) + `wasted()` stinger;
       `gameOver()` kept but not called at handoff
-- [x] CS-06 QA: `qa:damage` 52/52 (4 new WASTED checks), `qa:circuit`
-      35/35 (WASTED-first Time Trial wreck), `qa:race` 119/119;
+- [x] CS-06 QA: `qa:damage` 52/52 (4 new GAME OVER checks), `qa:circuit`
+      35/35 (GAME OVER-first Time Trial wreck), `qa:race` 119/119;
       `qa:crash` 11/11, `qa:solid` 79/79, `qa:mobile` 20/20, `qa:pov`
       106/106, `qa:endless` 19/19, `qa:aaa` 22/22, `qa:lanes` 27/27,
       `qa:roads` PASS, `qa:sprint` PASS, `qa:preview` 21/21, `qa:smoke`

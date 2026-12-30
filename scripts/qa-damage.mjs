@@ -602,7 +602,7 @@ check(
 const wastedStart = wreckSnap;
 const wastedUi = await wastedState();
 check(
-  'fatal wreck starts the slow-motion WASTED cue immediately with the run summary frozen',
+  'fatal wreck starts the slow-motion GAME OVER cue immediately with the run summary frozen',
   !!wastedStart &&
     wastedStart.mode === 'wasted' &&
     wastedStart.gameOver === false &&
@@ -623,7 +623,7 @@ check(
     wastedUi.active &&
     wastedUi.visible &&
     !wastedUi.leaving &&
-    wastedUi.titleText === 'WASTED' &&
+    wastedUi.titleText === 'GAME OVER' &&
     wastedUi.cause === 'CRITICAL ENGINE LEAK' &&
     wastedUi.vehicle === 'HORIZON GT' &&
     wastedUi.buttons === 0 &&
@@ -635,7 +635,7 @@ check(
   JSON.stringify({ mode: wastedStart?.mode, wasted: wastedStart?.wasted, ui: wastedUi }),
 );
 
-// Mid-cue: the WASTED title slams in while the car is still in slow motion
+// Mid-cue: the GAME OVER title slams in while the car is still in slow motion
 // and Game Over stays hidden.
 await page.waitForFunction(
   () => {
@@ -651,7 +651,7 @@ await page.waitForFunction(
 const wastedMid = await snap();
 const wastedMidUi = await wastedState();
 check(
-  'WASTED title reveals mid-cue while Game Over and controls stay locked out',
+  'GAME OVER title reveals mid-cue while Game Over and controls stay locked out',
   wastedMid.mode === 'wasted' &&
     wastedMid.gameOver === false &&
     wastedMid.wasted?.active === true &&
@@ -674,7 +674,7 @@ let menu = await menuState();
 h = await hudState();
 const wastedAfter = await wastedState();
 check(
-  'WASTED hands off to Game Over and clears the cinematic overlay',
+  'GAME OVER hands off to Game Over and clears the cinematic overlay',
   s.mode === 'gameover' &&
     s.gameOver === true &&
     s.wasted?.active === false &&
@@ -922,7 +922,7 @@ await waitGameOver();
 s = await snap();
 menu = await menuState();
 check(
-  'direct wreck shows WASTED first and holds Game Over back until the cue ends',
+  'direct wreck shows GAME OVER first and holds Game Over back until the cue ends',
   wastedBeforeGameOver.mode === 'wasted' &&
     wastedBeforeGameOver.gameOver === false &&
     wastedBeforeGameOver.wasted?.active === true &&
