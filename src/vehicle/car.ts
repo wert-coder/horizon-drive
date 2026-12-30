@@ -43,6 +43,20 @@ import {
   type CircleContact,
   type SweepHit,
 } from '../shared/collision';
+import {
+  JUMP_MIN_AIR_TIME,
+  LANDING_CHIP_FLOOR_HP_FRAC,
+  LANDING_STATE_HOLD,
+  LANDING_VY_DAMPING,
+  LAND_GAP,
+  LAUNCH_GAP,
+  LAUNCH_GAP_HARD,
+  LAUNCH_HOLD,
+  landingChipDamage,
+  landingCompression,
+  landingScrub,
+  type AirState,
+} from '../shared/road-character';
 
 /* ------------------------------------------------------------------ */
 /* Tuning                                                              */
@@ -74,6 +88,8 @@ const MIN_CLEARANCE = 0.32;
 const STATIC_SAG = GRAVITY / 75;
 const SPRING_K = 75;
 const SPRING_DAMP = 15.5;
+/** Suspension feed-forward lag (s) when the road falls away under the car. */
+const GROUND_FF_FALL_LAG = 0.022;
 const MAX_REVERSE_SPEED = 12;
 
 /* Fallback body is authored around the GT coupe's proportions and scaled per
@@ -426,6 +442,8 @@ export class Car {
   onImpact: ((event: ImpactEvent) => void) | null = null;
   /** Fired once when HP reaches 0 (cause = damage kind). */
   onWreck: ((cause: string) => void) | null = null;
+  /** Fired once per unsuppressed landing with the signed touchdown vy (m/s). */
+  onLanding: ((landingVy: number) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
@@ -477,7 +495,11 @@ export class Car {
   private slip = 0;
   private drifting = false;
   private airborne = false;
+  private airState: AirState = 'grounded';
+  private launchHoldTimer = 0;
+  private landingHoldTimer = 0;
   private prevGround = 0;
+  private groundVyFF = 0;
   private groundInit = false;
   private surface: SurfaceType = 'asphalt';
   private groundY = 0;
@@ -517,8 +539,6 @@ export class Car {
 
   /* Overhaul state: ballistic airtime, stunt tricks, turbo, brake heat & diagnostics */
   private airTime = 0;
-  private airStartX = 0;
-  private airStartZ = 0;
   private airDistance = 0;
   private airPeakHeight = 0;
   private airPitch = 0;
@@ -528,6 +548,10 @@ export class Car {
   private airCumPitch = 0;
   private airCumRoll = 0;
   private airCumYaw = 0;
+  private lastAirTime = 0;
+  private lastAirDistance = 0;
+  private lastLandingVy = 0;
+  private lastLandingScrub = 0;
   private activeTricks: string[] = [];
   private stuntScore = 0;
   private stuntCombo = 1;
@@ -536,7 +560,6 @@ export class Car {
   private stuntEventId = 0;
   private bestJumpM = 0;
   private lastOnRamp = false;
-  private prevGroundSlope = 0;
   private turboPsi = 0;
   private brakeTemp = 0;
   private absActive = false;
@@ -720,6 +743,14 @@ export class Car {
       surface: 'asphalt',
       wheels: this.wheelWorld,
       airborne: false,
+      airState: 'grounded',
+      airTime: 0,
+      airDistance: 0,
+      airPeakHeight: 0,
+      lastAirTime: 0,
+      lastAirDistance: 0,
+      lastLandingVy: 0,
+      lastLandingScrub: 0,
       vehicleId: this.spec.id,
       hp: this.hp,
       maxHp: this.spec.maxHp,
@@ -1249,6 +1280,8 @@ export class Car {
     this.speed = 0;
     this.slip = 0;
     this.drifting = false;
+    this.resetAirState();
+    this.groundInit = false;
     this.yawRate = 0;
     this.loadTransfer = 0;
     this.handbrakeBlend = 0;
@@ -1889,6 +1922,7 @@ export class Car {
     this.pos.y = avgGround + this.spec.rideHeight - STATIC_SAG;
     this.groundY = avgGround;
     this.prevGround = avgGround;
+    this.groundVyFF = 0;
     this.groundInit = true;
     this.prevPos.copy(this.pos);
     this.prevYaw = this.yaw;
@@ -1954,25 +1988,12 @@ export class Car {
     this.crashHold = 0;
     this.impactYawRate = 0;
     this.wreckBrakeScale = 1;
-    this.airTime = 0;
-    this.airStartX = this.pos.x;
-    this.airStartZ = this.pos.z;
-    this.airDistance = 0;
-    this.airPeakHeight = 0;
-    this.airPitch = 0;
-    this.airPitchVel = 0;
-    this.airRoll = 0;
-    this.airRollVel = 0;
-    this.airCumPitch = 0;
-    this.airCumRoll = 0;
-    this.airCumYaw = 0;
-    this.activeTricks.length = 0;
+    this.resetAirState();
     this.stuntScore = 0;
     this.stuntCombo = 1;
     this.stuntComboTimer = 0;
     this.lastStunt = null;
     this.lastOnRamp = false;
-    this.prevGroundSlope = 0;
     this.turboPsi = 0;
     this.brakeTemp = 0;
     this.absActive = false;
@@ -2123,79 +2144,93 @@ export class Car {
     const fxPre = Math.sin(this.yaw);
     const fzPre = Math.cos(this.yaw);
     const vFPre = this.vel.x * fxPre + this.vel.z * fzPre;
-    const slopeAlongForward = (-(normal.x * fxPre + normal.z * fzPre)) / Math.max(0.25, normal.y);
 
-    let groundVy = this.groundInit ? (avgGround - this.prevGround) / h : 0;
+    const groundFirst = !this.groundInit;
+    let groundVy = groundFirst ? 0 : (avgGround - this.prevGround) / h;
     this.prevGround = avgGround;
     this.groundInit = true;
     groundVy = clamp(finite(groundVy, 0), -30, 30);
+    /* Suspension feed-forward: rising ground is followed immediately, but a
+     * road falling away (crest) is followed with a short lag so the damper
+     * does not drag the body over the lip. Normal road curvature changes far
+     * slower than this constant, so only sharp crests feel it. */
+    if (groundFirst || groundVy >= this.groundVyFF) this.groundVyFF = groundVy;
+    else this.groundVyFF += (groundVy - this.groundVyFF) * (h / (h + GROUND_FF_FALL_LAG));
 
-    // Ballistic ramp launch: when ascending a ramp or steep crest, preserve upward
-    // tangent velocity so leaving the lip launches cleanly on a true parabolic arc!
-    const tangentVy = vFPre > 6 ? clamp(vFPre * slopeAlongForward, -22, 28) : 0;
-    const leftRampLip = this.lastOnRamp && !onRampNow && vFPre > 8;
-    const crestPop =
-      !this.airborne &&
-      this.prevGroundSlope > 0.085 &&
-      slopeAlongForward < this.prevGroundSlope - 0.075 &&
-      vFPre > 22;
-
-    if (leftRampLip && this.vy < Math.max(tangentVy, this.prevGroundSlope * vFPre * 0.92)) {
-      this.vy = clamp(Math.max(tangentVy, this.prevGroundSlope * vFPre * 0.98), 4.5, 29);
-      this.airPitchVel = clamp(-this.vy * 0.08, -1.6, 0.8);
-    } else if (crestPop && this.vy < this.prevGroundSlope * vFPre * 0.72) {
-      this.vy = clamp(this.prevGroundSlope * vFPre * 0.82, 3.0, 22);
-    }
-
+    /* Geometry-first launch (RC-01): no scripted impulse. Spring/damper and
+     * gravity follow the road; when the surface falls away faster than the
+     * car the gap opens and the state machine below decides when it is air. */
     const targetY = avgGround + spec.rideHeight;
-    if (this.pos.y <= targetY + 0.06 && !leftRampLip && !crestPop) {
-      const springForce = SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - groundVy);
+    if (this.airState === 'landing' || this.pos.y <= targetY + 0.06) {
+      /* During the landing hold the suspension stays engaged so the car
+       * settles onto descending ground instead of chattering off it again. */
+      const springForce =
+        SPRING_K * (targetY - this.pos.y) - SPRING_DAMP * (this.vy - this.groundVyFF);
       this.vy += springForce * h;
-      // On an ascending ramp deck, match upward ramp surface velocity without sticking on descent
-      if (onRampNow && tangentVy > 0 && tangentVy > this.vy) {
-        this.vy = tangentVy;
-      }
     }
     this.vy -= GRAVITY * h;
     this.pos.y += this.vy * h;
+    /* Capture the touchdown vy before the floor clamp zeroes it. */
+    let landingVy = this.vy;
+    let floorClamped = false;
     const floor = floorGround + MIN_CLEARANCE;
     if (this.pos.y < floor) {
+      if (this.vy < 0) landingVy = this.vy;
       this.pos.y = floor;
       if (this.vy < 0) this.vy = 0;
+      floorClamped = true;
     }
-    const wasAirborne = this.airborne;
-    this.airborne = this.pos.y - avgGround > spec.rideHeight + 0.22;
-    const grounded = !this.airborne;
 
-    if (!wasAirborne && this.airborne) {
-      this.airTime = 0;
-      this.airStartX = this.pos.x;
-      this.airStartZ = this.pos.z;
-      this.airDistance = 0;
-      this.airPeakHeight = this.pos.y - avgGround;
-      this.airCumPitch = 0;
-      this.airCumRoll = 0;
-      this.airCumYaw = 0;
-      this.activeTricks.length = 0;
-      this.airPitch = clamp(-Math.atan2(this.vy, Math.max(Math.abs(vFPre), 8)) * 0.55, -0.45, 0.28);
+    /* RC-01 vertical state machine with launch/land hysteresis:
+     * grounded -> launchPending -> airborne -> landing -> grounded. */
+    const gap = this.pos.y - avgGround - spec.rideHeight;
+    switch (this.airState) {
+      case 'grounded':
+        if (gap > LAUNCH_GAP_HARD) {
+          this.enterAirborne(vFPre);
+        } else if (gap > LAUNCH_GAP) {
+          this.airState = 'launchPending';
+          this.launchHoldTimer = 0;
+        }
+        break;
+      case 'launchPending':
+        if (gap <= LAUNCH_GAP) {
+          /* Settled back onto the suspension before the hold elapsed. */
+          this.airState = 'grounded';
+          this.launchHoldTimer = 0;
+        } else if (gap > LAUNCH_GAP_HARD) {
+          this.enterAirborne(vFPre);
+        } else {
+          this.launchHoldTimer += h;
+          if (this.launchHoldTimer + 1e-9 >= LAUNCH_HOLD) this.enterAirborne(vFPre);
+        }
+        break;
+      case 'airborne':
+        if (gap <= LAND_GAP || floorClamped) {
+          this.finishLanding(landingVy);
+        }
+        break;
+      case 'landing':
+        /* Landing always resolves to grounded; a new launch needs a fresh
+         * pending/hard-gap trigger from the grounded state. */
+        this.landingHoldTimer -= h;
+        if (this.landingHoldTimer <= 0) {
+          this.landingHoldTimer = 0;
+          this.airState = 'grounded';
+        }
+        break;
     }
+    this.airborne = this.airState === 'airborne';
 
     if (this.airborne) {
       this.airTime += h;
-      const dist = Math.hypot(this.pos.x - this.airStartX, this.pos.z - this.airStartZ);
-      if (dist > this.airDistance) this.airDistance = dist;
+      this.airDistance += Math.hypot(this.vel.x, this.vel.z) * h;
       const clearH = Math.max(0, this.pos.y - avgGround);
       if (clearH > this.airPeakHeight) this.airPeakHeight = clearH;
     }
-
-    if (wasAirborne && !this.airborne) {
-      this.resolveLanding();
-      if (this.vy < 0) this.vy *= 0.08;
-      this.yawRate *= 0.72;
-    }
+    const grounded = this.airState !== 'airborne' && this.airState !== 'launchPending';
 
     this.lastOnRamp = onRampNow;
-    this.prevGroundSlope = onRampNow || slopeAlongForward > 0.04 ? Math.max(0, slopeAlongForward) : 0;
     this.biomeNow = this.world.biomeAt ? this.world.biomeAt(this.pos.x, this.pos.z) : 'valley';
 
     /* ---------------- Local frame + steering ---------------- */
@@ -2266,7 +2301,8 @@ export class Car {
     this.boosting = wantBoost;
     if (wantBoost) {
       this.boost = Math.max(0, this.boost - spec.boostDrain * h);
-    } else {
+    } else if (grounded) {
+      /* RC-01: boost drain AND regen are grounded-only; airtime is free. */
       this.boost = Math.min(1, this.boost + spec.boostRegen * h);
     }
 
@@ -2659,10 +2695,16 @@ export class Car {
     this.groundY = centerGround;
     const endFloor = centerGround + MIN_CLEARANCE;
     if (this.pos.y < endFloor) {
+      const endVy = this.vy;
       this.pos.y = endFloor;
       if (this.vy < 0) this.vy = 0;
+      if (this.airState === 'airborne') {
+        /* End-of-step safety floor hit: still exactly one landing event. */
+        this.finishLanding(endVy);
+        this.speed = Math.hypot(this.vel.x, this.vel.z);
+      }
     }
-    this.airborne = this.pos.y - centerGround > spec.rideHeight + 0.18;
+    this.airborne = this.airState === 'airborne';
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
 
     /* ---------------- Passive damage over time ---------------- */
@@ -2720,19 +2762,114 @@ export class Car {
     this.activeTricks = tricks;
   }
 
-  /** Score jump distance/tricks and reward boost on clean landing. */
-  private resolveLanding(): void {
-    if (this.airTime < 0.42 || this.airDistance < 8) {
-      this.activeTricks = [];
-      this.airTime = 0;
-      this.airDistance = 0;
-      this.airPeakHeight = 0;
-      this.airPitch = 0;
-      this.airRoll = 0;
-      this.airPitchVel = 0;
-      this.airRollVel = 0;
-      return;
+  /** Begin a flight: reset live air bookkeeping and adopt the nose attitude. */
+  private enterAirborne(vFPre: number): void {
+    this.airState = 'airborne';
+    this.launchHoldTimer = 0;
+    this.landingHoldTimer = 0;
+    this.airTime = 0;
+    this.airDistance = 0;
+    this.airPeakHeight = Math.max(0, this.pos.y - this.groundY);
+    this.airCumPitch = 0;
+    this.airCumRoll = 0;
+    this.airCumYaw = 0;
+    this.activeTricks.length = 0;
+    this.airPitch = clamp(-Math.atan2(this.vy, Math.max(Math.abs(vFPre), 8)) * 0.55, -0.45, 0.28);
+    this.airPitchVel = 0;
+    this.airRoll = 0;
+    this.airRollVel = 0;
+  }
+
+  /** Clear live flight/trick state (does not touch last-flight diagnostics). */
+  private clearLiveAir(): void {
+    this.airTime = 0;
+    this.airDistance = 0;
+    this.airPeakHeight = 0;
+    this.airPitch = 0;
+    this.airPitchVel = 0;
+    this.airRoll = 0;
+    this.airRollVel = 0;
+    this.airCumPitch = 0;
+    this.airCumRoll = 0;
+    this.airCumYaw = 0;
+    this.activeTricks.length = 0;
+  }
+
+  /** Full vertical-state reset used by reset(), teleports and vehicle swaps. */
+  private resetAirState(): void {
+    this.airState = 'grounded';
+    this.airborne = false;
+    this.launchHoldTimer = 0;
+    this.landingHoldTimer = 0;
+    this.clearLiveAir();
+    this.lastAirTime = 0;
+    this.lastAirDistance = 0;
+    this.lastLandingVy = 0;
+    this.lastLandingScrub = 0;
+  }
+
+  /**
+   * Exactly one touchdown handler per flight: vy damping, speed scrub,
+   * suspension compression, chip damage, stunt resolution and camera hook.
+   */
+  private finishLanding(landingVy: number): void {
+    const airTime = this.airTime;
+    const airDistance = this.airDistance;
+    const airPeakHeight = this.airPeakHeight;
+    const vy = Number.isFinite(landingVy) ? landingVy : 0;
+    this.lastLandingVy = vy;
+    if (airTime + 1e-9 >= JUMP_MIN_AIR_TIME) {
+      this.lastAirTime = airTime;
+      this.lastAirDistance = airDistance;
     }
+    this.airState = 'landing';
+    this.landingHoldTimer = LANDING_STATE_HOLD;
+    this.launchHoldTimer = 0;
+    this.airborne = false;
+
+    /* Touchdown damping keeps its long-standing 0.1 factor; speed scrub is a
+     * single horizontal scale applied once per flight. */
+    if (this.vy < 0) this.vy *= LANDING_VY_DAMPING;
+    const scrub = landingScrub(vy);
+    this.lastLandingScrub = scrub;
+    if (scrub > 0) {
+      const scale = 1 - scrub;
+      this.vel.x *= scale;
+      this.vel.z *= scale;
+    }
+    this.yawRate *= 0.72;
+
+    /* No landing FX/damage/score while wrecked or respawn-invulnerable. */
+    const suppressed = this.wrecked || this.isInvulnerable();
+    if (!suppressed) {
+      const comp = landingCompression(vy);
+      if (comp > 0) {
+        /* Visual suspension compression into the existing jolt/heave springs. */
+        this.joltPitchVel = clamp(this.joltPitchVel + comp * 0.18, -9, 9);
+        this.suspHeaveVel -= comp * 0.032;
+      }
+      if (!this.serverDamage) {
+        const loss = landingChipDamage(this.spec.maxHp, this.hp, vy);
+        if (loss > 0) {
+          this.hp = Math.max(this.spec.maxHp * LANDING_CHIP_FLOOR_HP_FRAC, this.hp - loss);
+          this.applyDamageVisual();
+        }
+      }
+      this.resolveLanding({ airTime, airDistance, airPeakHeight, landingVy: vy });
+      if (!this.wrecked && vy < 0) this.onLanding?.(vy);
+    }
+    this.clearLiveAir();
+  }
+
+  /** Score jump distance/tricks and reward boost on clean landing. */
+  private resolveLanding(flight: {
+    airTime: number;
+    airDistance: number;
+    airPeakHeight: number;
+    landingVy: number;
+  }): void {
+    const { airTime, airDistance, airPeakHeight, landingVy } = flight;
+    if (airTime + 1e-9 < 0.42 || airDistance < 8) return;
 
     const wrapErr = (a: number): number => {
       let r = a % (Math.PI * 2);
@@ -2745,10 +2882,10 @@ export class Car {
     const badLanding = pitchErr > 1.05 || rollErr > 1.15;
     const cleanLanding = pitchErr < 0.42 && rollErr < 0.42;
 
-    if (this.airDistance > this.bestJumpM) this.bestJumpM = this.airDistance;
+    if (airDistance > this.bestJumpM) this.bestJumpM = airDistance;
 
     if (badLanding && !this.wrecked) {
-      const impact = clamp(Math.abs(this.vy) * 0.45 + (pitchErr + rollErr) * 5, 4, 22);
+      const impact = clamp(Math.abs(landingVy) * 0.45 + (pitchErr + rollErr) * 5, 4, 22);
       if (!this.serverDamage) {
         this.hp = Math.max(
           0,
@@ -2763,7 +2900,7 @@ export class Car {
       this.stuntComboTimer = 0;
       this.lastStunt = {
         label: 'ROUGH LANDING',
-        detail: `${Math.round(this.airDistance)}m · ${this.airTime.toFixed(1)}s`,
+        detail: `${Math.round(airDistance)}m · ${airTime.toFixed(1)}s`,
         points: 0,
         tier: 'fail',
       };
@@ -2771,7 +2908,7 @@ export class Car {
       this.onCrash?.(clamp(impact / 24, 0.2, 0.65), 'rock');
     } else {
       const basePts =
-        Math.round(this.airDistance * 18 + this.airPeakHeight * 55 + this.activeTricks.length * 420) +
+        Math.round(airDistance * 18 + airPeakHeight * 55 + this.activeTricks.length * 420) +
         (cleanLanding ? 250 : 0);
       const pts = Math.round(basePts * this.stuntCombo);
       this.stuntScore += pts;
@@ -2787,26 +2924,12 @@ export class Car {
             : 'AIRTIME';
       this.lastStunt = {
         label: headline,
-        detail: `${Math.round(this.airDistance)}m · ${this.airTime.toFixed(1)}s${cleanLanding ? ' · +BOOST' : ''}`,
+        detail: `${Math.round(airDistance)}m · ${airTime.toFixed(1)}s${cleanLanding ? ' · +BOOST' : ''}`,
         points: pts,
         tier: pts >= 2200 ? 'epic' : pts >= 900 ? 'great' : 'normal',
       };
       this.stuntEventId++;
-      // Small landing punch into suspension
-      this.joltPitchVel += clamp(Math.abs(this.vy) * 0.22, 0.4, 2.8);
     }
-
-    this.activeTricks = [];
-    this.airTime = 0;
-    this.airDistance = 0;
-    this.airPeakHeight = 0;
-    this.airPitch = 0;
-    this.airRoll = 0;
-    this.airPitchVel = 0;
-    this.airRollVel = 0;
-    this.airCumPitch = 0;
-    this.airCumRoll = 0;
-    this.airCumYaw = 0;
   }
 
   private computeRpm(vF: number, ratio: number): number {
@@ -3763,9 +3886,14 @@ export class Car {
     t.escActive = this.escActive;
     t.zoneDamage = this.zoneDamage;
     t.onRamp = this.lastOnRamp;
+    t.airState = this.airState;
     t.airTime = this.airTime;
     t.airDistance = this.airDistance;
     t.airPeakHeight = this.airPeakHeight;
+    t.lastAirTime = this.lastAirTime;
+    t.lastAirDistance = this.lastAirDistance;
+    t.lastLandingVy = this.lastLandingVy;
+    t.lastLandingScrub = this.lastLandingScrub;
     t.stuntScore = this.stuntScore;
     t.stuntCombo = this.stuntCombo;
     t.stuntComboTimer = this.stuntComboTimer;

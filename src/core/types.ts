@@ -1,5 +1,8 @@
 import type * as THREE from 'three';
 import type { TrackId } from '../shared/track';
+import type { AirState } from '../shared/road-character';
+
+export type { AirState };
 
 /** Surface types used for grip, particles and audio. */
 export type SurfaceType = 'asphalt' | 'dirt' | 'grass' | 'sand';
@@ -279,12 +282,22 @@ export interface CarTelemetry {
   zoneDamage?: ZoneDamage;
   /** True when currently driving on an engineered stunt launch ramp. */
   onRamp?: boolean;
-  /** Live airtime duration in seconds (0 while grounded). */
+  /** RC-01 vertical state machine phase; `airborne` is `airState === 'airborne'`. */
+  airState?: AirState;
+  /** Live airtime duration in seconds (0 while grounded / in landing hold). */
   airTime?: number;
-  /** Horizontal jump distance covered during current/last airtime (m). */
+  /** Horizontal jump distance integrated during the current flight (m). */
   airDistance?: number;
   /** Peak clearance height above ground during current/last jump (m). */
   airPeakHeight?: number;
+  /** Air time of the last counted jump (airTime >= 0.25 s). */
+  lastAirTime?: number;
+  /** Horizontal distance of the last counted jump (airTime >= 0.25 s, m). */
+  lastAirDistance?: number;
+  /** Signed vertical velocity at the last touchdown (negative = descending, m/s). */
+  lastLandingVy?: number;
+  /** Fractional horizontal speed scrub applied at the last touchdown (0..0.035). */
+  lastLandingScrub?: number;
   /** Cumulative stunt & trick score for the run. */
   stuntScore?: number;
   /** Active trick combo multiplier (1..10). */

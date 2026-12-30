@@ -895,7 +895,7 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       counts (Free Roam 4 jump-grade + ~9 character features; Endless
       seeded deck; Sprint inherits highway; Ring flat), landing/damage/cue
       rules (docs only)
-- [ ] RC-01 Phase 1 — shared feature contract (`src/shared/road-character.ts`
+- [x] RC-01 Phase 1 — shared feature contract (`src/shared/road-character.ts`
       + catalog/deck data skeleton) and car vertical state machine
       (`grounded→launchPending→airborne→landing→grounded` hysteresis,
       single landing event, airTime/airDistance telemetry, landing scrape

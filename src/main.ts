@@ -19,6 +19,25 @@ import { Terrain } from './world/terrain';
 import { Roads } from './world/roads';
 import type { RoadSurfaceHit } from './world/roads';
 import { profileFor, type RoadProfile } from './shared/road-profile';
+import {
+  ROAD_CATALOG,
+  ROAD_FEATURE_KINDS,
+  activeFeatureAt,
+  endlessDeckHash,
+  endlessDeckWindow,
+  endlessFeatureGrade,
+  endlessFeatureLift,
+  evaluateFeature,
+  evaluateRoadCharacter,
+  featureEnd,
+  featureFootprint,
+  roadCatalogHash,
+  type AirState,
+  type EndlessDeckWindow,
+  type RoadFeature,
+  type RoadFeatureKind,
+  type RoadFeatureSample,
+} from './shared/road-character';
 import { PropSystem } from './world/props';
 import { AmalfiStructures } from './world/amalfi';
 import { StuntPark, type RampSample } from './world/stunts';
@@ -139,6 +158,64 @@ const rampSampleScratch: RampSample = {
   kind: 'kicker',
 };
 
+/* QA-only synthetic road-character profile (`__HD__.setAirtimeProfile`).
+ * Inert unless a spec is installed: all world samplers bypass it when null.
+ * Surface is `baseY + Σ feature lift` along +Z from `z0`, with an analytic
+ * normal from the summed feature grade. No three.js/world mutation. */
+const QA_AIRTIME_DEFAULT_BASE_Y = 600;
+interface AirtimeProfileState {
+  baseY: number;
+  z0: number;
+  features: RoadFeature[];
+}
+let qaAirtimeProfile: AirtimeProfileState | null = null;
+const qaAirtimeFeatureSample: RoadFeatureSample = { lift: 0, grade: 0, active: false };
+const qaAirtimeFeatureTmp: RoadFeatureSample = { lift: 0, grade: 0, active: false };
+function qaAirtimeEval(z: number): RoadFeatureSample {
+  qaAirtimeFeatureSample.lift = 0;
+  qaAirtimeFeatureSample.grade = 0;
+  qaAirtimeFeatureSample.active = false;
+  const profile = qaAirtimeProfile;
+  if (!profile) return qaAirtimeFeatureSample;
+  const s = z - profile.z0;
+  for (let i = 0; i < profile.features.length; i++) {
+    const f = profile.features[i];
+    const tmp = evaluateFeature(f, s, qaAirtimeFeatureTmp);
+    if (tmp.active) {
+      qaAirtimeFeatureSample.lift += tmp.lift;
+      qaAirtimeFeatureSample.grade += tmp.grade;
+      qaAirtimeFeatureSample.active = true;
+    }
+  }
+  return qaAirtimeFeatureSample;
+}
+function qaAirtimeActiveFeature(z: number): RoadFeature | null {
+  const profile = qaAirtimeProfile;
+  if (!profile) return null;
+  const s = z - profile.z0;
+  for (let i = 0; i < profile.features.length; i++) {
+    const f = profile.features[i];
+    const u = s - f.start;
+    if (u > 0 && u < featureFootprint(f)) return f;
+  }
+  return null;
+}
+function summarizeAirtimeFeature(f: RoadFeature): AirtimeFeatureSummary {
+  return {
+    id: f.id,
+    kind: f.kind,
+    splineId: f.splineId,
+    start: f.start,
+    end: featureEnd(f),
+    ramp: f.ramp,
+    top: f.top,
+    down: f.down,
+    height: f.height,
+    waves: f.waves ?? 0,
+  };
+}
+const airtimeRoadScratch: RoadSurfaceHit[] = [];
+
 const world: WorldSampler = {
   get size() {
     return circuit.active ? circuit.size : endless.active ? endless.size : terrain.size;
@@ -149,6 +226,7 @@ const world: WorldSampler = {
     return endless.active ? undefined : props.playableHalf;
   },
   heightAt(x, z) {
+    if (qaAirtimeProfile) return qaAirtimeProfile.baseY + qaAirtimeEval(z).lift;
     if (circuit.active) return circuit.heightAt(x, z);
     if (endless.active) return endless.heightAt(x, z);
     const ground = terrain.heightAt(x, z);
@@ -158,6 +236,12 @@ const world: WorldSampler = {
     return ground;
   },
   normalAt(x, z, out) {
+    if (qaAirtimeProfile) {
+      /* Surface y = f(z): tangent (0, f′(z), 1), normal ∝ (0, 1, −f′(z)). */
+      const grade = qaAirtimeEval(z).grade;
+      const target = out ?? new THREE.Vector3();
+      return target.set(0, 1, -grade).normalize();
+    }
     if (circuit.active) return circuit.normalAt(x, z, out);
     if (endless.active) return endless.normalAt(x, z, out);
     const ground = terrain.heightAt(x, z);
@@ -168,6 +252,7 @@ const world: WorldSampler = {
     return terrain.normalAt(x, z, out);
   },
   surfaceAt(x, z) {
+    if (qaAirtimeProfile) return 'asphalt';
     if (circuit.active) return circuit.surfaceAt(x, z);
     if (endless.active) return endless.surfaceAt(x, z);
     if (stunts.sampleAt(x, z, rampSampleScratch)) {
@@ -177,6 +262,7 @@ const world: WorldSampler = {
     return terrain.surfaceAt(x, z);
   },
   reliefAt(x, z) {
+    if (qaAirtimeProfile) return qaAirtimeProfile.baseY + qaAirtimeEval(z).lift;
     if (circuit.active) return circuit.heightAt(x, z);
     return endless.active ? endless.heightAt(x, z) : terrain.baseHeightAt(x, z);
   },
@@ -184,11 +270,13 @@ const world: WorldSampler = {
     return terrain.baseHeightAt(x, z);
   },
   biomeAt(x, z) {
+    if (qaAirtimeProfile) return 'valley';
     if (circuit.active) return 'circuit';
     if (endless.active) return 'endless';
     return terrain.biomeAt(x, z);
   },
   isRampAt(x, z) {
+    if (qaAirtimeProfile) return false;
     if (circuit.active || endless.active) return false;
     return stunts.sampleAt(x, z, rampSampleScratch);
   },
@@ -442,6 +530,12 @@ car.onImpact = (event) => {
 };
 car.onWreck = (cause) => {
   triggerGameOver(cause);
+};
+car.onLanding = (landingVy) => {
+  /* Small optional landing thump; reduced motion / shake-off still applies
+   * inside the chase camera via its shake scale. */
+  const strength = Math.max(0, Math.min(-landingVy / 14, 1)) * 0.45;
+  if (strength > 0) chase.shake(strength);
 };
 
 const sprintRoot = document.createElement('div');
@@ -1981,6 +2075,8 @@ declare global {
       cameraMode(): string;
       cameraShake(strength: number): void;
       heightAt(x: number, z: number): number;
+      setAirtimeProfile(spec: AirtimeProfileSpec | null): boolean;
+      airtimeDebug(): AirtimeDebugResult;
       collidersNear(x: number, z: number, radius: number): ColliderSummary[];
       collidersSwept(
         x0: number,
@@ -2088,6 +2184,59 @@ interface ImpactLogEntry {
   z: number;
   nx: number;
   nz: number;
+}
+
+interface AirtimeFeatureSummary {
+  id: string;
+  kind: RoadFeatureKind;
+  splineId: string;
+  start: number;
+  end: number;
+  ramp: number;
+  top: number;
+  down: number;
+  height: number;
+  waves: number;
+}
+
+interface AirtimeProfileSpec {
+  baseY?: number;
+  z0?: number;
+  features?: Array<Partial<RoadFeature> & { kind: RoadFeatureKind }>;
+}
+
+interface AirtimeDebugBase {
+  airState: AirState;
+  airborne: boolean;
+  airTime: number;
+  lastAirTime: number;
+  lastAirDistance: number;
+  lastLandingVy: number;
+  lastLandingScrub: number;
+  heightAtCar: number;
+}
+
+interface AirtimeDebugSurface {
+  splineId: string;
+  arc: number;
+  lateral: number;
+  distance: number;
+  onPavement: boolean;
+}
+
+interface AirtimeDebugResult extends AirtimeDebugBase {
+  world: 'synthetic' | 'endless' | 'circuit' | 'free-roam';
+  arc: number;
+  splineId: string | null;
+  lift: number;
+  grade: number;
+  feature: AirtimeFeatureSummary | null;
+  catalogHash: string | null;
+  catalogCount: number;
+  endlessDeck: (Omit<EndlessDeckWindow, 'features'> & { features: AirtimeFeatureSummary[] }) | null;
+  endlessDeckHash: string | null;
+  surface: AirtimeDebugSurface | null;
+  synthetic: { baseY: number; z0: number; s: number; features: number } | null;
 }
 
 interface QaMoverSpec {
@@ -2416,6 +2565,14 @@ window.__HD__ = {
     slip: +car.telemetry.slip.toFixed(2),
     boost: +car.telemetry.boost.toFixed(2),
     airborne: car.telemetry.airborne,
+    airState: car.telemetry.airState ?? 'grounded',
+    airTime: +(car.telemetry.airTime ?? 0).toFixed(3),
+    airDistance: +(car.telemetry.airDistance ?? 0).toFixed(2),
+    airPeakHeight: +(car.telemetry.airPeakHeight ?? 0).toFixed(2),
+    lastAirTime: +(car.telemetry.lastAirTime ?? 0).toFixed(3),
+    lastAirDistance: +(car.telemetry.lastAirDistance ?? 0).toFixed(2),
+    lastLandingVy: +(car.telemetry.lastLandingVy ?? 0).toFixed(2),
+    lastLandingScrub: +(car.telemetry.lastLandingScrub ?? 0).toFixed(4),
     timeOfDay: +sky.timeOfDay.toFixed(2),
     distanceKm: +stats.distanceKm.toFixed(3),
     driftScore: Math.round(stats.driftScore),
@@ -2485,6 +2642,155 @@ window.__HD__ = {
   teleport: (x, z, yaw = 0) => {
     car.reset(new THREE.Vector3(x, world.heightAt(x, z), z), yaw);
     chase.snap();
+  },
+  setAirtimeProfile: (spec) => {
+    if (!spec) {
+      qaAirtimeProfile = null;
+      return false;
+    }
+    const baseY =
+      typeof spec.baseY === 'number' && Number.isFinite(spec.baseY)
+        ? spec.baseY
+        : QA_AIRTIME_DEFAULT_BASE_Y;
+    const z0 = typeof spec.z0 === 'number' && Number.isFinite(spec.z0) ? spec.z0 : 0;
+    const features: RoadFeature[] = [];
+    const rawList = Array.isArray(spec.features) ? spec.features : [];
+    for (let i = 0; i < rawList.length; i++) {
+      const raw = rawList[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const kind = raw.kind as RoadFeatureKind;
+      if (!ROAD_FEATURE_KINDS.includes(kind)) continue;
+      const num = (v: unknown, fallback = 0): number =>
+        typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+      const feature: RoadFeature = {
+        id: typeof raw.id === 'string' && raw.id ? raw.id : `qa-${i}`,
+        kind,
+        splineId: typeof raw.splineId === 'string' ? raw.splineId : 'qa-airtime',
+        start: num(raw.start),
+        ramp: num(raw.ramp),
+        top: num(raw.top),
+        down: num(raw.down),
+        height: num(raw.height),
+      };
+      if (typeof raw.waves === 'number' && Number.isFinite(raw.waves)) {
+        feature.waves = raw.waves;
+      }
+      features.push(feature);
+    }
+    qaAirtimeProfile = { baseY, z0, features };
+    return true;
+  },
+  airtimeDebug: () => {
+    const pos = car.telemetry.position;
+    const x = pos.x;
+    const z = pos.z;
+    const base: AirtimeDebugBase = {
+      airState: car.telemetry.airState ?? 'grounded',
+      airborne: car.telemetry.airborne,
+      airTime: +(car.telemetry.airTime ?? 0).toFixed(3),
+      lastAirTime: +(car.telemetry.lastAirTime ?? 0).toFixed(3),
+      lastAirDistance: +(car.telemetry.lastAirDistance ?? 0).toFixed(2),
+      lastLandingVy: +(car.telemetry.lastLandingVy ?? 0).toFixed(2),
+      lastLandingScrub: +(car.telemetry.lastLandingScrub ?? 0).toFixed(4),
+      heightAtCar: +world.heightAt(x, z).toFixed(3),
+    };
+    const profile = qaAirtimeProfile;
+    if (profile) {
+      const s = z - profile.z0;
+      const sample = qaAirtimeEval(z);
+      const lift = sample.lift;
+      const grade = sample.grade;
+      const active = qaAirtimeActiveFeature(z);
+      return {
+        ...base,
+        world: 'synthetic',
+        arc: +s.toFixed(2),
+        splineId: null,
+        lift: +lift.toFixed(4),
+        grade: +grade.toFixed(5),
+        feature: active ? summarizeAirtimeFeature(active) : null,
+        catalogHash: roadCatalogHash(),
+        catalogCount: ROAD_CATALOG.length,
+        endlessDeck: null,
+        endlessDeckHash: null,
+        surface: null,
+        synthetic: {
+          baseY: profile.baseY,
+          z0: profile.z0,
+          s: +s.toFixed(2),
+          features: profile.features.length,
+        },
+      };
+    }
+    if (endless.active) {
+      const progress = endless.getProgress();
+      const s = progress.s;
+      const deck = endlessDeckWindow(s);
+      const active =
+        deck.features.find((f) => {
+          const u = s - f.start;
+          return u > 0 && u < featureFootprint(f);
+        }) ?? null;
+      return {
+        ...base,
+        world: 'endless',
+        arc: +s.toFixed(2),
+        splineId: null,
+        lift: +endlessFeatureLift(s).toFixed(4),
+        grade: +endlessFeatureGrade(s).toFixed(5),
+        feature: active ? summarizeAirtimeFeature(active) : null,
+        catalogHash: null,
+        catalogCount: 0,
+        endlessDeck: {
+          ...deck,
+          features: deck.features.map(summarizeAirtimeFeature),
+        },
+        endlessDeckHash: endlessDeckHash(),
+        surface: null,
+        synthetic: null,
+      };
+    }
+    let surface: AirtimeDebugSurface | null = null;
+    let feature: AirtimeFeatureSummary | null = null;
+    let arc = 0;
+    let splineId: string | null = null;
+    let lift = 0;
+    let grade = 0;
+    if (!circuit.active) {
+      const hits = roads.querySurfaces(x, z, 30, airtimeRoadScratch);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        splineId = hit.spline.id;
+        arc = hit.arc;
+        const sample = evaluateRoadCharacter(ROAD_CATALOG, splineId, arc, qaAirtimeFeatureSample);
+        lift = sample.lift;
+        grade = sample.grade;
+        const active = activeFeatureAt(ROAD_CATALOG, splineId, arc);
+        feature = active ? summarizeAirtimeFeature(active) : null;
+        surface = {
+          splineId,
+          arc: +arc.toFixed(2),
+          lateral: +hit.lateral.toFixed(2),
+          distance: +hit.distance.toFixed(2),
+          onPavement: hit.onPavement,
+        };
+      }
+    }
+    return {
+      ...base,
+      world: circuit.active ? 'circuit' : 'free-roam',
+      arc: +arc.toFixed(2),
+      splineId,
+      lift: +lift.toFixed(4),
+      grade: +grade.toFixed(5),
+      feature,
+      catalogHash: roadCatalogHash(),
+      catalogCount: ROAD_CATALOG.length,
+      endlessDeck: null,
+      endlessDeckHash: null,
+      surface,
+      synthetic: null,
+    };
   },
   endlessStart: (s = 0, lateral = ENDLESS_START_LATERAL) => {
     sprint.stop();
