@@ -1,14 +1,16 @@
 # State — resume here
 
 **Phase:** **v0.9.0 is the latest tagged release** (2026-12-30; tag
-`v0.9.0`, release commit `release: v0.9.0`). v0.9.0 ships v0.9 (Horizon
+`v0.9.0`, release commit `8218176` `release: v0.9.0`; Worker
+`370035b6-9c08-467e-8706-f7fbd1794790`, bundle
+`assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). v0.9.0 ships v0.9 (Horizon
 Ring redesign, multi-track multiplayer, car-car collisions, lobby UI)
 together with the fatal crash slow-motion **GAME OVER** cue + crash
 audio/logic rework. `package.json` 0.9.0, boot/title footer
 `V0.9 · AMALFI COAST`, bundle `assets/index-B5TuMcKz.js` +
 `assets/index-Cf9uQLX4.css`. Local 17-suite serial release matrix green
-(0 console issues); deploy + live QA are recorded in the post-release docs
-commit and in `docs/QA.md` § Release verification — v0.9.0. Handoffs:
+(0 console issues); deployed live and live QA run recorded in `docs/QA.md`
+§ Release verification — v0.9.0. Handoffs:
 `docs/handoffs/v0.9.0.md`, `docs/handoffs/crash-slowmo-wasted.md`.
 **Previous release (v0.8.0, 2026-12-29; tag `v0.8.0`, Worker
 `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`, bundle `assets/index-BzJIOYiE.js`
