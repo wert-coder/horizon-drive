@@ -11,23 +11,22 @@ drift scoring, a timed **Horizon Sprint**, procedural audio and autosave.
 
 **Play live:** https://horizon-drive.wert-coder.workers.dev
 
-**Current release:** v0.8.0 — live multiplayer (same-origin Worker + Durable
-Object rooms, quick + private code rooms, lobby/ready/laps, countdown, race
-sync, contact damage/wreck/respawn, results/rematch/reconnect, 102/102
-`qa:race`), Broadcast UI relaunch with a real Amalfi Coast map (17 landmarks +
-3 gallerie pins, road shields, 2048² shared relief, GPS route/ETA and
-mode-gated fast travel), per-zone crash physics, and the v0.6.0/v0.7.0
-foundation (4 vehicles + garage, damage 2.0 + Game Over, driver-eye POV,
-Horizon Ring Time Trial, live 3D showroom, endless streaming, Horizon
-Sprint).
+**Current release:** v0.9.0 — multiplayer tracks, car-car collisions and
+join/lobby UI (redesigned 2,738.08 m Horizon Ring, traffic-free Endless
+Highway 3 km / 5 km multiplayer sprint, physical remote-car collisions with
+server-authoritative symmetric damage, redesigned setup/lobby with
+track/laps/distance controls, 119/119 `qa:race`), plus the fatal crash
+slow-motion **GAME OVER** cue and crash audio/logic rework, on top of the
+v0.8.0 live multiplayer + Broadcast UI relaunch (same-origin Worker +
+Durable Object rooms, real Amalfi Coast map, per-zone crash physics) and the
+v0.6.0/v0.7.0 foundation (4 vehicles + garage, damage 2.0 + Game Over,
+driver-eye POV, Horizon Ring Time Trial, live 3D showroom, endless
+streaming, Horizon Sprint).
 
-**In development (not deployed):** v0.9.0 on
-`feat/mp-v09-tracks-collisions-ui` — redesigned 2,738.08 m Horizon Ring,
-Endless Highway 3 km / 5 km multiplayer sprint on the same lobby/race/
-results flow, physical car-car collisions with server-authoritative
-symmetric damage, redesigned join/lobby UI with track/laps/distance
-controls, and an updated roadmap. Local `qa:race` 119/119. Plan:
-[`docs/plans/v0.9-mp-tracks-collisions-ui.md`](docs/plans/v0.9-mp-tracks-collisions-ui.md).
+**Next milestones (planned):** Surroundings Overhaul (M6), HUD/UI/UX
+Overhaul (M7), Road Character & Air-Time (M8), Mobile Touch Controls & Maps
+(M9), Performance Optimization (M10) and Rendering & Visuals Overhaul (M11)
+— see [`docs/PLAN.md`](docs/PLAN.md) and [`docs/plans/`](docs/plans/).
 
 ![Title screen](docs/screenshots/title.jpg)
 

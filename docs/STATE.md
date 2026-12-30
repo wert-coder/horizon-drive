@@ -1,96 +1,67 @@
 # State — resume here
 
-**Phase:** **v0.8.0 is the latest tagged release** (2026-12-29; tag
-`v0.8.0`, Worker `493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`, bundle
-`assets/index-BzJIOYiE.js` + `assets/index-D-nGPj0x.css`). **`main` and
-production are now at `c5f929e`** (2026-12-30): v0.9 (Horizon Ring
-redesign, multi-track multiplayer, car-car collisions, lobby UI) + the
-fatal crash slow-motion GAME OVER cue were merged and deployed live from
-`c5f929e`. **Not tagged/released:** `package.json` stays `0.8.0`, boot/
-title footer stays `V0.8 · AMALFI COAST`; v0.9.0 release prep (version/
-footer bump, full 17-suite matrix, CHANGELOG `[0.9.0]`, tag `v0.9.0`) and
-post-release docs await explicit approval. Current live bundle
-`assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css`; `/api/health`
-OK; live QA green (`qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11,
-`qa:circuit` 35/35, `qa:damage` 52/52, `qa:mobile` 20/20, `qa:endless`
-19/19, `qa:sprint` PASS, `qa:preview` 21/21; live real guardrail-collision
-probe confirmed the slow-motion GAME OVER cue). **Last live release record
-(v0.8.0):** live multiplayer (W20–W23) + Broadcast Relaunch
-(`feat/broadcast-relaunch`, branched from `main` `274af5d`, includes
-`fix/w23-qa-01-02`); release `release: v0.8.0` merged into `main` and
-tagged; `/api/health` OK and live two-client Durable Object room probe OK;
-13/17 live browser suites green (lanes/garage/pov hit GLB-download waits
-on the slow QA link; local same-commit matrix 17/17 green) — full record
-in `docs/QA.md` § Release verification and `docs/handoffs/v0.8.0.md`.
-Previous releases: **v0.7.0** (`8c94f03`, 2026-12-26, Horizon
-Ring Time Trial + garage live showroom + performance pass; Worker
-`bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle `assets/index-BsVTjM0d.js` +
-`assets/index-mhEZ1Ohd.css`), **v0.6.0** (`94e68f2`, bundle
-`assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`), **v0.5.5**
-(`836bf4b`), **v0.5.0** (`e04bc37`). Merged onto `main` ahead of v0.8.0:
-W20 Worker/DO skeleton (`a5147d9`), cockpit windscreen fix (`88a7b50`), W21
-lobby/race sync (`248c34e`, `qa:race` 63/63), W22 race rules/damage/
-respawn/results (`03f7787`, `qa:race` 102/102), Speed FX rework (`3692870`),
-fleet realism (`718080e`), requirements/plans docs (`8067e33`). W23-QA-01/02
-fixed in code on `fix/w23-qa-01-02` (`e338d69` menu focus, `9b93b9d` worker
-alarm loop; `scripts/test-race-room-alarm.mjs` 2/2). Relaunch adds
-Broadcast UI (system fonts, no remote requests, HORIZON DRIVE branding),
-real Amalfi Coast map (20 pins, road shields, shared 2048² slice-baked
-relief for world map + radar, full-screen `M` map with GPS route/ETA,
-mode-gated fast travel, phone layout), per-zone crash damage, Sprint
-finish-state/retry fixes and phone results readability. Details:
-`docs/plans/relaunch-realism.md`, `docs/handoffs/broadcast-relaunch.md`,
-`docs/handoffs/v0.8.0.md`.
+**Phase:** **v0.9.0 is the latest tagged release** (2026-12-30; tag
+`v0.9.0`, release commit `release: v0.9.0`). v0.9.0 ships v0.9 (Horizon
+Ring redesign, multi-track multiplayer, car-car collisions, lobby UI)
+together with the fatal crash slow-motion **GAME OVER** cue + crash
+audio/logic rework. `package.json` 0.9.0, boot/title footer
+`V0.9 · AMALFI COAST`, bundle `assets/index-B5TuMcKz.js` +
+`assets/index-Cf9uQLX4.css`. Local 17-suite serial release matrix green
+(0 console issues); deploy + live QA are recorded in the post-release docs
+commit and in `docs/QA.md` § Release verification — v0.9.0. Handoffs:
+`docs/handoffs/v0.9.0.md`, `docs/handoffs/crash-slowmo-wasted.md`.
+**Previous release (v0.8.0, 2026-12-29; tag `v0.8.0`, Worker
+`493b9760-e0d6-42d4-b5d4-25ac0ca7e05e`, bundle `assets/index-BzJIOYiE.js`
++ `assets/index-D-nGPj0x.css`):** live multiplayer (W20–W23) + Broadcast
+Relaunch (13/17 live browser suites green — GLB-download waits on the
+slow QA link; same-commit local matrix 17/17). Earlier: **v0.7.0**
+(`8c94f03`, 2026-12-26, Horizon Ring Time Trial + garage live showroom +
+performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
+`assets/index-BsVTjM0d.js` + `assets/index-mhEZ1Ohd.css`), **v0.6.0**
+(`94e68f2`, bundle `assets/index-B8rQEWnG.js` + `assets/index-CMdAqdHp.css`),
+**v0.5.5** (`836bf4b`), **v0.5.0** (`e04bc37`). Release history:
+`docs/RELEASES.md`, `CHANGELOG.md`, `docs/QA.md`.
 
-**v0.9 code merged (`98f0e75`) and deployed with the crash cue (`c5f929e`);
-v0.9.0 release pending** (2026-12-30): v0.9 (redesigned Horizon Ring
-2,738.08 m / 1,369 samples / 1,370-capsule walls, shared track catalogue +
-canonical Endless path, Endless Highway 3/5 km multiplayer sprint with
-sprint HUD, protocol v1 track/distance config with host-only Worker
-coercion, physical remote-car colliders + `reportCarHit` symmetric damage,
-redesigned setup/lobby UI, updated later-milestone plan) was merged to
-`main` at `98f0e75` (`feat/mp-v09-tracks-collisions-ui`) and is live as
-part of the `c5f929e` deploy. **Not released:** no tag `v0.9.0`,
-`package.json` stays 0.8.0, title footer stays `V0.8 · AMALFI COAST`;
-release prep (version/footer bump, full 17-suite matrix, CHANGELOG
-`[0.9.0]`), tag `v0.9.0` and post-release docs await explicit approval.
-Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
-`docs/handoffs/v0.9.0.md`, branch QA record in `docs/QA.md` (`qa:race`
-119/119, `qa:circuit` 34/34, `qa:roads` 113/113, `qa:solid` 79/79,
-`qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview` 21/21, `qa:endless`
-19/19, `qa:damage` 48/48, `qa:mobile` 20/20, `qa:lanes` 27/27,
-`qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build pass).
+**v0.9.0 scope shipped:**
 
-**Latest merged/deployed work — fatal crash slow-motion GAME OVER cue
-(`feat/crash-slowmo-wasted`, merged to `main` `c5f929e`, deployed live
-2026-12-30; not tagged/released)**: 4.2 s real-time slow-motion **GAME
-OVER** cinematic shown immediately after a fatal single-player wreck
-before the Game Over menu opens (0.2× world/car simulation, brake-assist
-wreck slide, orbit/pull-back/zoom wreck camera, non-interactive
-`.hd-wasted` overlay — internal identifiers keep the `wasted` prefix —
-with letterbox/red grade/title slam/blackout, HUD hidden, summary + stats
-frozen at trigger, controls locked); fatal impact ordering fix so crash
-audio/FX still play; layered `audio.crash()` + `audio.wasted()` stinger;
-`Mode` adds `'wasted'`, `SessionFlags.wasted`, `snapshot().wasted`; MP
-still bypasses single-player Game Over (`mpInWorld`). The slow-motion
-card title was changed from the temporary WASTED label to `GAME OVER` and
-retuned for desktop/phone/landscape after user feedback; the local
-preview on `:4180` was also found to be serving the stale pre-crash build
-and restarted from `main`. Plan `docs/plans/crash-slowmo-wasted.md`,
-handoff `docs/handoffs/crash-slowmo-wasted.md`, QA record in `docs/QA.md`.
-Local QA green on final build (`assets/index-DTMn_nWo.js` 1,425.21 kB /
-412.08 kB gzip + `assets/index-Cf9uQLX4.css` 159.85 kB / 29.24 kB gzip):
-final title build `qa:damage` 52/52, `qa:circuit` 35/35, `qa:race` 119/119,
-`qa:crash` 11/11, `qa:mobile` 20/20, `qa:sprint` PASS, `qa:preview` 21/21,
-`qa:smoke` PASS; pre-title branch build also `qa:solid` 79/79, `qa:pov`
-106/106, `qa:endless` 19/19, `qa:aaa` 22/22, `qa:lanes` 27/27, `qa:roads`
-PASS (113); `check`/`check:worker`/`test:worker` 2/2/build pass; 0 console
-issues. Live QA green on the `c5f929e` build: `qa:aaa` 22/22, `qa:smoke`
-PASS, `qa:crash` 11/11, `qa:circuit` 35/35, `qa:damage` 52/52, `qa:mobile`
-20/20, `qa:endless` 19/19, `qa:sprint` PASS, `qa:preview` 21/21; headless
-probe and a real guardrail-collision fatal crash confirmed the slow-motion
-cue on both local preview and production. Awaiting approval only for
-v0.9.0 release prep, tag and post-release docs.
+- **v0.9 multiplayer tracks, car-car collisions & join/lobby UI**
+  (`feat/mp-v09-tracks-collisions-ui`, merged to `main` at `98f0e75`):
+  redesigned Horizon Ring 2,738.08 m / 1,369 samples / 1,370-capsule
+  walls; shared track catalogue + canonical Endless path; Endless Highway
+  3/5 km multiplayer sprint with sprint HUD; protocol v1 track/distance
+  config with host-only Worker coercion; physical remote-car colliders +
+  `reportCarHit` symmetric damage; redesigned setup/lobby UI; updated
+  later-milestone plan. Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`,
+  handoff `docs/handoffs/v0.9.0.md`.
+- **Fatal crash slow-motion GAME OVER cue + crash logic/audio**
+  (`feat/crash-slowmo-wasted`, merged to `main` at `c5f929e` = `b09f569`
+  feature + `c5f929e` GAME OVER title follow-up): 4.2 s real-time
+  slow-motion cinematic immediately after a fatal single-player wreck
+  before the Game Over menu opens (0.2× world/car simulation,
+  brake-assist wreck slide, orbit/pull-back/zoom wreck camera,
+  non-interactive `.hd-wasted` overlay — internal identifiers keep the
+  `wasted` prefix — with letterbox/red grade/`GAME OVER` title slam/
+  blackout, HUD hidden, summary + stats frozen at trigger, controls
+  locked); fatal impact ordering fix so crash audio/FX still play;
+  layered `audio.crash()` + `audio.wasted()` stinger; `Mode` adds
+  `'wasted'`, `SessionFlags.wasted`, `snapshot().wasted`; MP still
+  bypasses single-player Game Over (`mpInWorld`). The card title was
+  changed from the temporary WASTED label to `GAME OVER` and retuned for
+  desktop/phone/landscape after user feedback; the stale local preview on
+  `:4180` was found and restarted from the current build. Plan
+  `docs/plans/crash-slowmo-wasted.md`, handoff
+  `docs/handoffs/crash-slowmo-wasted.md`.
+
+**After v0.9.0 — in progress on feature branches (2026-12-30, not merged
+yet):**
+
+- `feat/audio-rework` — better crash sound + vehicle rev/speed sounds using
+  the existing procedural WebAudio graph (`src/audio/engine-audio.ts`).
+- `feat/perf-pf00` — M10 PF-00 performance baseline harness
+  (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
+  `__HD__.perfDebug()`).
+- `feat/road-character-rc01` — M8 RC-01 shared road-character contract +
+  car vertical state machine + `qa:airtime` (no authored features yet).
 
 **Last updated:** 2026-12-30.
 
@@ -453,7 +424,8 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   setup/lobby UI redesign (numbered steps, QUICK RACE primary, room-code
   join card, CREATE ROOM divider, host track selector + laps/distance row,
   guest-disabled controls, results kicker) keeping all QA selectors and
-  mobile fit; title footer stays `V0.8`. QA: `qa:race` **119/119** (7 v0.9
+  mobile fit; title footer `V0.8` on the branch, `V0.9` at release. QA:
+  `qa:race` **119/119** (7 v0.9
   raw protocol checks, highway 2-client browser flow, car-car collision
   browser flow, mobile highway-lobby fit), `qa:circuit` 34/34, `qa:roads`
   113/113, `qa:solid` 79/79, `qa:aaa` 22/22, `qa:sprint` PASS, `qa:preview`
@@ -860,16 +832,17 @@ integration, QA and commits.
 
 ## Next actions
 
-0. **v0.9.0 release prep/tag still pending approval.** v0.9 code and the
-   fatal crash slow-motion GAME OVER cue are already merged to `main` and
-   deployed live at `c5f929e` (2026-12-30; `package.json` 0.8.0, footer
-   `V0.8`); v0.9.0 is **not** tagged/released yet. Plan
-   `docs/plans/v0.9-mp-tracks-collisions-ui.md` §5 holds the updated
-   "what's on later" roadmap; handoffs `docs/handoffs/v0.9.0.md` and
-   `docs/handoffs/crash-slowmo-wasted.md`. On approval: release prep
-   (`package.json` 0.9.0 + footer `V0.9` + CHANGELOG `[0.9.0]` + full
-   17-suite serial matrix + commit `release: v0.9.0`) → annotated tag
-   `v0.9.0` on `main` → deploy + live QA → post-release docs.
+0. **v0.9.0 is released** (2026-12-30, tag `v0.9.0`, release commit
+   `release: v0.9.0`) — v0.9 multiplayer tracks/collisions/lobby UI +
+   fatal crash slow-motion GAME OVER cue; see `docs/QA.md` § Release
+   verification — v0.9.0. **After-release wave (user-approved 2026-12-30):**
+   audio rework (`feat/audio-rework`), PF-00 perf baseline harness
+   (`feat/perf-pf00`) and M8 RC-01 road-character contract + vertical
+   state machine (`feat/road-character-rc01`) are in progress on feature
+   branches; next in the recommended order are M8 RC-02/RC-03 (Free Roam
+   and Endless features), M6 Phase 1 (`SO-01`), PF-01 tiers, RV-00
+   baseline, PF-02, RV-01…RV-06, with M7/M9 interleaved (M7 mockups still
+   await sign-off).
 0b. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
    `main` and tagged `v0.8.0`; 2026-12-29) — live multiplayer W20–W23 +
    Broadcast Relaunch: live values and pass counts in `docs/QA.md` §

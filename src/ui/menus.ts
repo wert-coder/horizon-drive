@@ -293,7 +293,7 @@ const MENU_HTML = `
 
       <div class="hd-title-footer" aria-hidden="true">
         <span class="hd-title-foot-left"><i class="hd-live-dot"></i>AUTOSAVE ACTIVE</span>
-        <span class="hd-title-foot-right">V0.8 &middot; AMALFI COAST</span>
+        <span class="hd-title-foot-right">V0.9 &middot; AMALFI COAST</span>
       </div>
     </section>
 

@@ -893,15 +893,24 @@ commit). Plan `docs/plans/relaunch-realism.md`, handoff
 | Live browser QA (`https://horizon-drive.wert-coder.workers.dev/`, serial) | 13/17 suites PASS: `qa:smoke` PASS, `qa:aaa` 22/22, `qa:crash` 11/11, `qa:damage` 48/48, `qa:handling` 9/9, `qa:endless` 19/19, `qa:sprint` PASS, `qa:circuit` 34/34, `qa:mobile` 20/20, `qa:roads` PASS, `qa:solid` 79/79, `qa:preview` 21/21, `qa:visual` PASS. `qa:lanes` 1 failed check (`glb 0` of 96), `qa:garage` timed out waiting for the live preview, `qa:pov` failed 2 timing checks + timed out on rerun. Cause: the QA network's download of the 1.0 MB `models/car.glb` from the live site measured **29.9 s** (`curl -w time_total`), so the GLB-load waits (10–15 s) expired; the same release commit passes all 17 suites locally (`qa:lanes` 27/27, `qa:garage` 20/20, `qa:pov` 106/106). Live-mp probe fixed after the first run (needed `?room=CODE` target and `lobby` message). `qa:race` is local-only (spawns local `wrangler dev`). |
 | Live limits / follow-ups | No live app error was observed in the passing suites (0 console issues); the three live failures are asset-latency flakes from the QA network, not lowered thresholds — rerun on a faster link to close them. Live `qa:circuit` passed with the new `V0.8` footer; live assets served with 200. |
 
-### v0.9.0 (merged to `main` `98f0e75`, deployed with crash cue `c5f929e`; release/tag pending) — multiplayer tracks, car-car collisions & join/lobby UI
+## Release verification — v0.9.0
+
+| Step | Result |
+|---|---|
+| Release prep (`release: v0.9.0` on `release/v0.9.0`) | Package + lock `0.8.0` → `0.9.0`; boot footer + title footer `V0.9 · AMALFI COAST`; `qa-circuit` title-footer expectation updated to `V0.9`; CHANGELOG `[0.9.0] - 2026-12-30` (v0.9 + crash cue), README, STATE, QA, TASKS (`V09-10/11`, `CS-10`), RELEASES, PLAN, ARCHITECTURE, plan/handoff docs finalized; `npm run check`, `check:worker`, `test:worker` 2/2, `build` pass — `assets/index-B5TuMcKz.js` 1,425.21 kB / 412.08 kB gzip + `assets/index-Cf9uQLX4.css` 159.85 kB / 29.24 kB gzip; boot/title footer `V0.9 · AMALFI COAST` |
+| Local QA on release-prep tree (preview `127.0.0.1:4182`, serial, 0 console issues) | All 17 suites PASS: `qa:smoke` PASS, `qa:aaa` 22/22, `qa:lanes` 27/27, `qa:crash` 11/11, `qa:damage` 52/52, `qa:handling` 9/9, `qa:endless` 19/19, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:pov` 106/106 (65 shots), `qa:mobile` 20/20, `qa:roads` 113/113, `qa:solid` 79/79, `qa:preview` 21/21, `qa:visual` PASS; `qa:race` **119/119** (local Worker/DO + Chromium) |
+| Landing / tag | Pending |
+| Deploy / live QA | Pending |
+
+### v0.9.0 branch + merge QA (merged to `main` `98f0e75`; shipped in v0.9.0) — multiplayer tracks, car-car collisions & join/lobby UI
 
 Branch base `main` at `d468a75` (v0.8.0 post-release docs). Merged to
-`main` at `98f0e75` and live as part of the `c5f929e` deploy (2026-12-30).
-**Not released/tagged:** `package.json` stays 0.8.0, title footer
-`V0.8 · AMALFI COAST`; release prep, full 17-suite matrix and tag
-`v0.9.0` remain pending approval. Plan
-`docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
-`docs/handoffs/v0.9.0.md`.
+`main` at `98f0e75`, deployed as part of the `c5f929e` build (2026-12-30)
+and shipped in the **v0.9.0 release** (tag `v0.9.0`, package 0.9.0, title
+footer `V0.9 · AMALFI COAST`). Branch QA record below predates the
+release build; the full 17-suite release matrix is in § Release
+verification — v0.9.0. Plan `docs/plans/v0.9-mp-tracks-collisions-ui.md`,
+handoff `docs/handoffs/v0.9.0.md`.
 
 | Area | Result |
 |---|---|
@@ -912,14 +921,15 @@ Branch base `main` at `d468a75` (v0.8.0 post-release docs). Merged to
 | Not re-run on branch | `qa:garage`, `qa:pov`, `qa:visual`, `qa:crash`, `qa:handling` (no changes to those systems; run the full 17-suite serial matrix in release prep before tagging) |
 | Known limits | No server physics (client poses within cap/corridor/pose budget); wall and car-car damage report-driven with 30 Hz overlap-scan fallback; invulnerability is a flag + HUD chip; multiplayer highway sprint is traffic-free; later M8 air-time must keep the MP highway sprint flat; `qa:race` spawns local `wrangler@4 dev --local` on :8787 and needs a prior build |
 
-### Fatal crash slow-motion GAME OVER cue (merged to `main` `c5f929e`, deployed live; untagged/unreleased)
+### Fatal crash slow-motion GAME OVER cue branch + merge QA (merged to `main` `c5f929e`; shipped in v0.9.0)
 
 Branched from `main` at `98f0e75` (after the v0.9 merge), merged to `main`
-at `c5f929e` (`b09f569` feature + `c5f929e` title follow-up) and deployed
-live 2026-12-30. Not released/tagged: `package.json` stays 0.8.0, title
-footer `V0.8 · AMALFI COAST`; v0.9.0 release prep/tag remains pending
-approval. Plan `docs/plans/crash-slowmo-wasted.md`, handoff
-`docs/handoffs/crash-slowmo-wasted.md`.
+at `c5f929e` (`b09f569` feature + `c5f929e` title follow-up), deployed
+live 2026-12-30 and shipped in the **v0.9.0 release** (tag `v0.9.0`,
+package 0.9.0, title footer `V0.9 · AMALFI COAST`). Branch QA record
+below predates the release build; the full 17-suite release matrix is in
+§ Release verification — v0.9.0. Plan `docs/plans/crash-slowmo-wasted.md`,
+handoff `docs/handoffs/crash-slowmo-wasted.md`.
 
 | Area | Result |
 |---|---|
@@ -936,4 +946,4 @@ approval. Plan `docs/plans/crash-slowmo-wasted.md`, handoff
 | Landing + deploy | Fast-forward `main` `98f0e75 → b09f569 → c5f929e`; pushed; `main == origin/main == c5f929e`, working tree clean. `npm run deploy` from `c5f929e` exit 0: 3 new/modified static assets uploaded; served live HTML references `assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css` (both HTTP 200); `/api/health` `{ok:true,service:'horizon-drive',protocol:1}`; boot/title footer `V0.8 · AMALFI COAST` |
 | Live QA on production (`https://horizon-drive.wert-coder.workers.dev/`, `c5f929e` build, serial) | 9/9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:circuit` 35/35 (incl. Time Trial GAME OVER cue → Game Over → restart), `qa:damage` 52/52 (incl. 4 cue checks), `qa:mobile` 20/20, `qa:endless` 19/19, `qa:sprint` PASS, `qa:preview` 21/21. `qa:damage`'s first live attempt hit a 30 s initial `page.goto` load timeout; the rerun passed (no thresholds changed). Live headless probe: T+150 ms `mode='wasted'` overlay visible / HUD off / Game Over closed / `sessionTime` frozen at 2.62; T+1.5 s title `GAME OVER`, speed 16.8 km/h, FOV 62; T+3.0 s speed 0, FOV 54.8; T+4.4 s `mode='gameover'`, overlay hidden, Game Over view/menu active, HUD visible, camera restored, `cockpitActive=true`; 0 console issues; captures reviewed (raw shots kept outside the repo) |
 | Not re-run on final build | `qa:garage`, `qa:visual`, `qa:handling` (no changes to those systems); `qa:solid`, `qa:pov`, `qa:endless`, `qa:aaa`, `qa:lanes`, `qa:roads` were not re-run locally after the title-only revision (pre-title build results listed above; live `qa:aaa`/`qa:endless` re-run green) |
-| Known limits | No skip input on the 4.2 s cue; reduced-motion keeps a static framing; QA clock pause freezes frames while the real-time cue timer runs, so scripts resume `simPause(false)` to finish; `qa:race` spawns local `wrangler@4 dev --local` on :8787 and needs a prior build; code is live but untagged — v0.9.0 release prep/tag still awaits approval (`package.json` 0.8.0, footer `V0.8`) |
+| Known limits | No skip input on the 4.2 s cue; reduced-motion keeps a static framing; QA clock pause freezes frames while the real-time cue timer runs, so scripts resume `simPause(false)` to finish; `qa:race` spawns local `wrangler@4 dev --local` on :8787 and needs a prior build; shipped in v0.9.0 (package 0.9.0, footer `V0.9`) |

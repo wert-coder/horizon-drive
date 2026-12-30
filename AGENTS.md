@@ -37,8 +37,9 @@ committed.
 
 Live site: https://horizon-drive.wert-coder.workers.dev (Cloudflare Worker +
 Static Assets + Durable Object room bindings, `wrangler.jsonc`, assets from
-`dist/`). Production remains v0.7.0 until the v0.8.0 release; W20 is
-backend/flagged only and is not deployed to production.
+`dist/`). Production is kept in sync with `main` at the latest verified
+deploy (v0.9.0); after every user-visible change run `npm run deploy` and
+confirm `qa:aaa` live. Never commit `dist/` or `.wrangler/`.
 
 ## Hard rules
 

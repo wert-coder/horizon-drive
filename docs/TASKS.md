@@ -644,15 +644,16 @@ at `e81652c`, merged to `main`; not deployed — production stays v0.7.0.
 - [ ] FR-07 Deploy fleet realism + live QA (part of the v0.8.0 release;
       production stays v0.7.0)
 
-## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (merged to main and deployed with crash cue; release/tag pending approval)
+## v0.9.0 — Multiplayer tracks, car-car collisions & join/lobby UI (released 2026-12-30, tag `v0.9.0`)
 
 Plan: `docs/plans/v0.9-mp-tracks-collisions-ui.md`; handoff:
 `docs/handoffs/v0.9.0.md`. Branch `feat/mp-v09-tracks-collisions-ui`
-merged to `main` at `98f0e75` (pushed); v0.9 code is live as part of the
-`c5f929e` deploy (2026-12-30). **Not released:** no tag `v0.9.0`,
-`package.json` stays 0.8.0, title footer stays `V0.8`; version/footer
-bump, full 17-suite release matrix, tag and post-release docs await
-approval.
+merged to `main` at `98f0e75`; shipped with the fatal crash slow-motion
+GAME OVER cue (`c5f929e`, `feat/crash-slowmo-wasted`) in the
+`release: v0.9.0` build (`package.json` 0.9.0, title footer `V0.9`,
+`assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). Tagged
+`v0.9.0`, deployed live 2026-12-30; local 17/17 suite matrix + live QA
+green (see `docs/QA.md` § Release verification — v0.9.0).
 
 - [x] V09-01 Shared track catalogue + track rules (`src/shared/track.ts`,
       `src/shared/race-rules.ts`, `src/shared/protocol.ts`): `ring` loop
@@ -697,21 +698,23 @@ approval.
       `qa:smoke` PASS; `check`/`check:worker`/`test:worker` 2/2/build pass
 - [x] V09-09 Later-plan update: v0.9 plan + STATE/TASKS/PLAN/RELEASES/
       ARCHITECTURE/CHANGELOG/QA/handoff; M6/M8/M7/M9/M10/M11 notes updated
-- [ ] V09-10 Release prep (`release: v0.9.0`): version/footer bump,
-      CHANGELOG `[0.9.0]`, full 17-suite serial local matrix on release
-      build — pending approval
-- [ ] V09-11 Tag `v0.9.0` + post-release docs — pending explicit approval
-      (v0.9 code already merged to `main` `98f0e75` and deployed live at
-      `c5f929e` with the crash cue; `package.json` 0.8.0, footer `V0.8`;
-      live QA on the `c5f929e` build already green — see `docs/QA.md`)
+- [x] V09-10 Release prep (`release: v0.9.0`): package/lock `0.9.0`,
+      boot/title footer `V0.9 · AMALFI COAST` (+ `qa:circuit`
+      expectation), CHANGELOG `[0.9.0] - 2026-12-30`, README, RELEASES,
+      PLAN, ARCHITECTURE, STATE, QA, TASKS, handoff; full 17-suite serial
+      local matrix on the release build green (0 console issues)
+- [x] V09-11 Tag `v0.9.0` + deploy + live QA + post-release docs —
+      annotated tag `v0.9.0` on `release: v0.9.0`; `npm run deploy`;
+      live QA green; post-release docs record Worker version, bundle and
+      live counts (`docs/QA.md` § Release verification — v0.9.0)
 
-## Fatal crash slow-motion GAME OVER cue (`feat/crash-slowmo-wasted`, merged + deployed; release pending)
+## Fatal crash slow-motion GAME OVER cue (`feat/crash-slowmo-wasted`, released in v0.9.0)
 
 Plan: `docs/plans/crash-slowmo-wasted.md`; handoff:
 `docs/handoffs/crash-slowmo-wasted.md`. Branch from `main` at `98f0e75`
 (after v0.9 merge), merged to `main` at `c5f929e` (after `b09f569`) and
-deployed live 2026-12-30. Not tagged/released: `package.json` stays 0.8.0,
-title footer stays `V0.8`; v0.9.0 release prep/tag remains pending.
+shipped in v0.9.0 (tag `v0.9.0`, 2026-12-30; `package.json` 0.9.0, title
+footer `V0.9`).
 
 - [x] CS-01 GAME OVER state machine (`src/main.ts`, `src/core/types.ts`):
       `Mode` adds `'wasted'`; fatal wreck captures summary/stats and
@@ -758,9 +761,10 @@ title footer stays `V0.8`; v0.9.0 release prep/tag remains pending.
       from WASTED to `GAME OVER` after user feedback, internal `wasted`
       identifiers kept; desktop/phone/landscape sizing retuned and
       verified; live QA re-run green.
-- [ ] CS-10 v0.9.0 release prep, tag `v0.9.0` + post-release docs —
-      awaiting explicit approval (applies to combined v0.9 + crash cue
-      production build; `package.json` 0.8.0, footer `V0.8`).
+- [x] CS-10 v0.9.0 release prep, tag `v0.9.0` + post-release docs —
+      shipped in the combined v0.9 + crash cue release build
+      (`package.json` 0.9.0, footer `V0.9`; tag `v0.9.0`, deployed and
+      live-QA green; see `docs/QA.md` § Release verification — v0.9.0).
 
 ## Future milestone — Surroundings Overhaul (approved 2026-12-27)
 

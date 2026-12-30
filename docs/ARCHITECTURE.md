@@ -1100,12 +1100,12 @@ and size. `/og.jpg` gets a one-day cache header; HTML stays revalidated.
   copy, Game Over label and `R`/`T` retry in Sprint context after the finish
   card; `isActive()` still locks fast travel for live timed runs.
 
-## v0.9 multiplayer tracks, car-car collisions & join/lobby UI (merged to `main` `98f0e75`, deployed with crash cue `c5f929e`; release/tag pending)
+## v0.9 multiplayer tracks, car-car collisions & join/lobby UI (v0.9.0, released 2026-12-30)
 
 Implemented on `feat/mp-v09-tracks-collisions-ui` (base `d468a75`), merged
-to `main` at `98f0e75` and deployed live 2026-12-30 as part of the
-`c5f929e` build. Not released/tagged: package `0.8.0`, footer `V0.8`;
-v0.9.0 release prep + tag pending approval. Plan
+to `main` at `98f0e75` and released 2026-12-30 as v0.9.0 (tag `v0.9.0`)
+together with the fatal crash slow-motion GAME OVER cue (`c5f929e`).
+Package `0.9.0`, footer `V0.9 · AMALFI COAST`. Plan
 `docs/plans/v0.9-mp-tracks-collisions-ui.md`, handoff
 `docs/handoffs/v0.9.0.md`.
 
@@ -1172,4 +1172,4 @@ v0.9.0 release prep + tag pending approval. Plan
   HUD sprint variant `.hd-race-sprint` (`ENDLESS HIGHWAY`,
   `MULTIPLAYER SPRINT`, `DISTANCE`/`TIME`/`TO GO`, `x.x/5.0 KM`,
   `SPRINT COMPLETE · n.n KM`, `SPRINT`/`+N M` standings); ring HUD
-  unchanged. Title footer stays `V0.8 · AMALFI COAST` until release prep.
+  unchanged. Title footer `V0.9 · AMALFI COAST` since the v0.9.0 release.

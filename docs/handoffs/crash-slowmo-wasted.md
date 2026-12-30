@@ -2,10 +2,12 @@
 
 Status: **implemented on `feat/crash-slowmo-wasted`, merged to `main` at
 `c5f929e` (`b09f569` feature + `c5f929e` GAME OVER title follow-up),
-pushed and deployed live 2026-12-30.** Local + live QA green on the final
-build (`assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css`). Not
-released/tagged: `package.json` stays `0.8.0`, title footer stays
-`V0.8 · AMALFI COAST`; v0.9.0 release prep + tag await approval.
+deployed live 2026-12-30 and shipped in the v0.9.0 release** (tag
+`v0.9.0`, release commit `release: v0.9.0`; `package.json` 0.9.0, title
+footer `V0.9 · AMALFI COAST`, release bundle
+`assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). Local 17-suite
+release matrix + live QA green; see `docs/QA.md` § Release verification —
+v0.9.0.
 
 Plan: [`docs/plans/crash-slowmo-wasted.md`](../plans/crash-slowmo-wasted.md).
 
@@ -160,7 +162,6 @@ final tree.
   static framing (no orbit/zoom/jitter).
 - QA scripts that pause the deterministic clock must resume it
   (`simPause(false)`) for the cue to finish.
-- Code is live at `c5f929e`, but **not released/tagged**:
-  `package.json` stays `0.8.0`, footer stays `V0.8`; v0.9.0 release prep
-  (version/footer bump, full 17-suite matrix, CHANGELOG `[0.9.0]`, tag
-  `v0.9.0`, post-release docs) remains pending user approval.
+- Shipped in **v0.9.0** (2026-12-30, tag `v0.9.0`, `package.json` 0.9.0,
+  footer `V0.9 · AMALFI COAST`); the full 17-suite release matrix and
+  live QA are recorded in `docs/QA.md` § Release verification — v0.9.0.

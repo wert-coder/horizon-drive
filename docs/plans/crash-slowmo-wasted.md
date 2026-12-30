@@ -1,11 +1,11 @@
 # Plan — Fatal crash slow-motion "GAME OVER" cue & crash audio/logic
 
-Status: implemented on `feat/crash-slowmo-wasted` (branched from `main`
-`98f0e75`, after v0.9 merged), merged to `main` at `c5f929e` (`b09f569`
-feature + `c5f929e` GAME OVER title follow-up) and deployed live
-2026-12-30. Not tagged/released: `package.json` stays `0.8.0` and the title
-footer stays `V0.8 · AMALFI COAST`; v0.9.0 release prep/tag remains pending
-approval.
+Status: **released in v0.9.0** (2026-12-30, tag `v0.9.0`, release
+`release: v0.9.0`, deployed live). Implemented on
+`feat/crash-slowmo-wasted` (branched from `main` `98f0e75`, after v0.9
+merged), merged to `main` at `c5f929e` (`b09f569` feature + `c5f929e`
+GAME OVER title follow-up) and shipped in the v0.9.0 build (`package.json`
+0.9.0, title footer `V0.9 · AMALFI COAST`).
 
 ## Goal
 

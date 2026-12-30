@@ -9,17 +9,12 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-30
 
-### Fatal crash slow-motion "GAME OVER" cue & crash audio/logic (`feat/crash-slowmo-wasted`, merged to `main` `c5f929e` and deployed 2026-12-30; unreleased; on top of v0.9)
+Multiplayer tracks, car-car collisions and lobby UI, plus the fatal crash
+slow-motion GAME OVER cue and crash audio/logic rework.
 
-Merged to `main` at `c5f929e` (`b09f569` feature + `c5f929e` title/deploy
-follow-up) and live; **untagged/unreleased** (`package.json` stays 0.8.0,
-footer `V0.8`; v0.9.0 release prep + tag await approval). Live bundle
-`assets/index-DTMn_nWo.js` + `assets/index-Cf9uQLX4.css`; live QA green
-(`qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:circuit` 35/35,
-`qa:damage` 52/52, `qa:mobile` 20/20, `qa:endless` 19/19, `qa:sprint`
-PASS, `qa:preview` 21/21).
+### Fatal crash slow-motion "GAME OVER" cue & crash audio/logic
 
 #### Added
 
@@ -84,11 +79,9 @@ PASS, `qa:preview` 21/21).
   `docs/TASKS.md`, `docs/QA.md`, `docs/ARCHITECTURE.md`,
   `docs/RELEASES.md`.
 
-### v0.9.0 — multiplayer tracks, car-car collisions and join/lobby UI (merged
-to `main` `98f0e75`, deployed with the crash cue `c5f929e` 2026-12-30;
-version/footer stay v0.8.0, tag `v0.9.0` pending approval).
+### Multiplayer tracks, car-car collisions and join/lobby UI
 
-### Added
+#### Added
 
 - **Horizon Ring redesign**: new 41-point closed loop
   (`src/shared/circuit-path.ts`), 2,738.08 m, 1,369 samples, min radius
@@ -128,7 +121,7 @@ version/footer stay v0.8.0, tag `v0.9.0` pending approval).
   landscape highway-lobby fit); `qa:circuit` updated to the new ring
   geometry (34/34).
 
-### Changed
+#### Changed
 
 - `src/shared/race-rules.ts` progress/respawn/corridor helpers are
   track-aware (`RacerProgress.track`/`distanceM`, linear sprint progress
@@ -146,7 +139,7 @@ version/footer stay v0.8.0, tag `v0.9.0` pending approval).
   `docs/STATE.md`, `docs/TASKS.md`, `docs/PLAN.md`, `docs/RELEASES.md`,
   `docs/ARCHITECTURE.md`, `docs/QA.md`, `docs/handoffs/v0.9.0.md`).
 
-### Fixed
+#### Fixed
 
 - Multiplayer cars no longer phase through each other; contact is blocked
   by the swept solver and damages both cars via the race room.
@@ -554,6 +547,6 @@ preview/perf; v0.8.0 adds live multiplayer).
   network, driving physics, traffic, wildlife, HUD/minimap, Horizon Sprint
   and QA harness.
 
-[Unreleased]: compare against the latest release tag (`v0.6.0`).
+[0.9.0]: git tag `v0.9.0`.
 [0.6.0]: git tag `v0.6.0`.
 [0.5.5]: git tag `v0.5.5`.
