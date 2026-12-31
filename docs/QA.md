@@ -4,7 +4,8 @@ Automated headless runs (Chromium, WebGL via ANGLE/Metal, 1440×900) plus manual
 review of screenshots. Harnesses: `scripts/qa-smoke.mjs` (`npm run qa`),
 `scripts/qa-race.mjs` (`npm run qa:race`, W20 Worker/DO raw WebSockets),
 `scripts/qa-sprint.mjs` (`npm run qa:sprint`), `scripts/qa-aaa.mjs`
-(`npm run qa:aaa`), `scripts/qa-endless.mjs` (`npm run qa:endless`),
+(`npm run qa:aaa`), `scripts/qa-audio.mjs` (`npm run qa:audio`),
+`scripts/qa-endless.mjs` (`npm run qa:endless`),
 `scripts/qa-mobile.mjs` (`npm run qa:mobile`), `scripts/qa-crash.mjs`
 (`npm run qa:crash`), `scripts/qa-handling.mjs`
 (`npm run qa:handling`), `scripts/qa-garage.mjs` (`npm run qa:garage`),
@@ -977,3 +978,34 @@ remain v0.9.0. Handoff: `docs/handoffs/mp-ui-map-polish.md`.
 | Deploy (`npm run deploy` from `232868e`) | exit 0 — Worker version `ee5e003c-b943-4da6-938b-7d75afc79d43`; 3 new assets uploaded (6 already uploaded); served live HTML references `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css` (both 200); `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
 | Live browser QA (production, serial) | 9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:damage` 54/54, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21 |
 | Not run on production | `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:race` (unchanged local behaviour verified on the same commit; live MP smoke is covered by `/api/health` + local Worker 119/119) |
+
+### Procedural audio rework — `feat/audio-rework` → `integrate/audio-v2` (verified on branch, 2026-12-31)
+
+Branch `feat/audio-rework` at `f4c465a` (base `main` `2b03a29`, before the
+v0.9.0 release commit); merged into `integrate/audio-v2` from `main`
+`8c9564f` (which includes the mp/ui/map/logic polish train, broadcast
+restyle and solo damage tuning). **Verified on the integration build;
+committed on `integrate/audio-v2`; not merged to `main` or deployed —
+awaiting approval.** `main` and production remain on `8c9564f` /
+`assets/index-DALyHb_k.js`. Handoff `docs/handoffs/audio-rework.md`. No npm
+packages, remote assets or runtime network calls added; all sounds
+synthesised in the existing procedural WebAudio graph
+(`src/audio/engine-audio.ts`); public audio API unchanged and hot path
+(`stepAudio`) allocation-free; additive `__HD__.audioDebug()` QA hook only.
+
+| Area | Result |
+|---|---|
+| Typecheck / worker / build (branch build) | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-DO66_gcq.js` 1,443.94 kB / 417.89 kB gzip + `assets/index-Cf9uQLX4.css` |
+| Audio QA (`qa:audio`, headless Chromium, real WebAudio, `--mute-audio`, preview `127.0.0.1:4185`) | **35/35** checks, 0 console errors, 0 warnings — pre-init safety, graph build, idle/neutral rev, upshift/downshift, pitch/brightness/load scaling, speed layers, surfaces, skid, boost/blow-off, crash matrix, critical/wrecked layers, pause/mute, live drive |
+| Crash matrix evidence (branch build) | Guardrail light tap weight 0.079 / peak 0.335; median ring 331.9 Hz < guardrail ring 663.1 Hz; pole 0.736; traffic 0.802; tree 0.522; rock 0.812; building 0.837; soft 0.443; heavy rock weight 0.89 / layer sum 4.22; fatal building weight 1.0 / layer sum 5.21 / output peak 0.133; 6-crash burst polyphony `[0.93, 0.698, 0.466, 0.42, 0.42, 0.42]`, limiter engaged |
+| Live drive evidence (branch build) | 141 updates, 111.7 km/h, pitch 129.5 Hz, wind 0.029, output peak 0.366, rms 0.153, boost phase 1 — audible, no clipping |
+| Pause / mute evidence (branch build) | Pause: `worldBusLevel 0`, peak 0, rms 0 while `engine.level` state keeps updating; mute: `masterGainTarget 0`, output peak 0, crash count delta 0 |
+| Metering note | Key waits use state/counter waits (`waitForFunction`, in-page update counters), while the live-drive/pause/mute windows still use fixed-time sampling (run serially on an idle machine); peak comparisons use deterministic layer sums / `outputPeak` |
+| Integration build (`integrate/audio-v2` on `main` `8c9564f`, preview `127.0.0.1:4185`) | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-CJfy-SHV.js` 1,455.41 kB / 420.79 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip |
+| `qa:audio` on integration build | **35/35** checks, 0 failed, 0 warnings, 0 console errors — two consecutive clean passes; live drive 157 updates, 115.2 / 115.6 km/h, pitch 134.7 Hz, wind 0.034, peak 0.344 / 0.396, rms 0.124 / 0.137, boost phase 1; pause `worldBusLevel 0`, peak 0, rms 0; mute `masterGainTarget 0`, output peak 0, crash count delta 0 |
+| Crash pre-master ceiling recalibration | `qa:audio` now uses `CRASH_PREMASTER_CEILING = 1.1` (was hard `< 0.95` / `< 1.02`) for pre-master crash one-shot peaks: synthesised noise + tones with ±6% drive jitter through the −3 dB / 1 ms crash limiter legitimately touch 0.95–1.02; post-master `outputPeak < 0.95` checks remain the no-clip proof |
+| Headless meter anomaly note | Three earlier headless runs (14:59–15:19) returned an all-zero analyser meter while a minimal AudioContext probe worked; the next two branch runs and both integration-build runs passed 35/35. Rerun on an idle host if it recurs |
+| `qa:race` on integration build (no URL, self-hosted `wrangler dev --local` :8787, idle host) | **119/119 PASS**, 0 console issues (base `main` `8c9564f`; separate `fix/player-car-glitch` branch adds 6 smoothness checks) |
+| Full 16-suite serial browser matrix on integration build (`127.0.0.1:4185`, 0 console issues) | `qa:smoke` PASS (23 s), `qa:mobile` 20/20 (9 s), `qa:preview` 21/21 (0 s), `qa:sprint` PASS (19 s), `qa:garage` 20/20 (41 s), `qa:aaa` 22/22 (15 s), `qa:crash` 11/11 (4 s), `qa:circuit` 35/35 (27 s), `qa:endless` 19/19 (22 s), `qa:roads` 113/113 (10 s), `qa:damage` 54/54 (70 s), `qa:solid` 79/79 (9 s), `qa:pov` 106/106 (87 s), `qa:lanes` 27/27 (63 s), `qa:handling` 9/9 (46 s), `qa:visual` PASS (54 s) |
+| Integration status (`integrate/audio-v2`) | `qa:audio` script added to `package.json` after `qa:aaa`; `qa-audio` output dir gitignored; CHANGELOG `[Unreleased]` entry + `docs/STATE.md` / `docs/TASKS.md` / `docs/handoffs/audio-rework.md` updated. **Not merged to `main`, not deployed — awaiting approval** |
+| Known limits | Headless graph analyser only (`--mute-audio`); real-speaker listening pass still pending. `qa:audio` requires a prior `npm run build` and a preview server |

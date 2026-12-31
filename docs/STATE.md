@@ -79,9 +79,18 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `qa:aaa` 22/22, `qa:smoke`, `qa:damage` 54/54, `qa:mobile` 20/20,
   `qa:crash` 11/11, `qa:sprint`, `qa:garage` 20/20, `qa:circuit` 35/35,
   `qa:preview` 21/21. Handoff `docs/handoffs/mp-ui-map-polish.md`.
-- `feat/audio-rework` — better crash sound + vehicle rev/speed sounds using
-  the existing procedural WebAudio graph (`src/audio/engine-audio.ts`).
-  Parked (staged/uncommitted on `integrate/audio` in the main worktree).
+- `integrate/audio-v2` (2026-12-31, **verified on branch, committed, not
+  merged or deployed — awaiting approval**) — `feat/audio-rework`
+  procedural engine rev / speed / crash audio rework rebuilt on the
+  existing procedural WebAudio graph (`src/audio/engine-audio.ts`) +
+  `qa:audio` (35/35, 0 console errors) and additive `__HD__.audioDebug()`
+  QA hooks. Merged from `feat/audio-rework` (`f4c465a`) into local
+  `integrate/audio-v2` from `main` `8c9564f` (includes mp/ui/map polish +
+  broadcast restyle + solo damage tuning). Verified: `check`,
+  `check:worker`, `test:worker` 2/2, `build` (`assets/index-CJfy-SHV.js` +
+  `assets/index-BmC11Y7k.css`), `qa:audio` **35/35 twice**, `qa:race`
+  **119/119**, 16-suite browser matrix green. Handoff
+  `docs/handoffs/audio-rework.md`.
 - `feat/perf-pf00` — M10 PF-00 performance baseline harness
   (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
   `__HD__.perfDebug()`). Gate run still pending on a quiet host.
@@ -738,7 +747,13 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
 - Audio: procedural engine/wind/skid/rumble/boost + crash/gate/finish/UI ticks,
   pause bus. W14 damage layer: rough running/pitch/gain by stage, boost gain
   scaled by health, misfire pops, critical chime, fire crackle, Game Over
-  stinger, crash crunch scaled by HP loss.
+  stinger, crash crunch scaled by HP loss. **After v0.9.0 (`integrate/audio-v2`,
+  verified on branch, awaiting merge/deploy approval):** procedural audio rework adds neutral free-rev,
+  launch clutch slip, upshift dip/pop and downshift rev-match blip,
+  per-vehicle profiles, wind/tyre/surface/skid/boost/blow-off motion layers,
+  full crash material matrix + crash limiter/polyphony budget, pause
+  world-bus fade and mute source suppression; `qa:audio` 35/35 on the branch
+  build (0 console errors).
 - Save: versioned, validated, autosave every 20 s, in-memory fallback;
   optional `endless` progress (`s`, lateral, anchor) is backward compatible
   with v1 saves and sanitized/clamped on load. W14 health rules: save v2
@@ -861,10 +876,14 @@ integration, QA and commits.
    `release: v0.9.0`) — v0.9 multiplayer tracks/collisions/lobby UI +
    fatal crash slow-motion GAME OVER cue; see `docs/QA.md` § Release
    verification — v0.9.0. **After-release wave (user-approved 2026-12-30):**
-   audio rework (`feat/audio-rework`), PF-00 perf baseline harness
-   (`feat/perf-pf00`) and M8 RC-01 road-character contract + vertical
-   state machine (`feat/road-character-rc01`) are in progress on feature
-   branches; next in the recommended order are M8 RC-02/RC-03 (Free Roam
+   audio rework (`feat/audio-rework`) is merged onto `main` `8c9564f` in
+   local `integrate/audio-v2` (verified on the integration build: `check`,
+   `check:worker`, `test:worker` 2/2, `build`, `qa:audio` 35/35 twice,
+   `qa:race` 119/119, 16-suite serial matrix green; committed on the
+   branch, awaiting merge/deploy approval); PF-00 perf baseline harness
+   (`feat/perf-pf00`) and M8 RC-01 road-character contract
+   + vertical state machine (`feat/road-character-rc01`) are in progress on
+   feature branches; next in the recommended order are M8 RC-02/RC-03 (Free Roam
    and Endless features), M6 Phase 1 (`SO-01`), PF-01 tiers, RV-00
    baseline, PF-02, RV-01…RV-06, with M7/M9 interleaved (M7 mockups still
    await sign-off).
@@ -1058,6 +1077,7 @@ npm run preview   # serve dist on :4173 (proxies /ws + /api to :8787)
 npm run qa        # headless smoke test (needs Chromium)
 npm run qa:sprint # headless Sprint test
 npm run qa:aaa    # acceptance checks: GLB, steering, horn, traffic, wildlife, crash, sprint
+npm run qa:audio  # headless WebAudio audio QA: rev/shift/speed/crash matrix, pause/mute, live drive
 npm run qa:endless # endless streaming, traffic, crash, save/resume
 npm run qa:lanes # lane discipline: own-sided traffic, clearance, recovery, recycle, SAT
 npm run qa:mobile # touch controls on an emulated phone

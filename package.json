@@ -14,6 +14,7 @@
     "qa": "node scripts/qa-smoke.mjs",
     "qa:sprint": "node scripts/qa-sprint.mjs",
     "qa:aaa": "node scripts/qa-aaa.mjs",
+    "qa:audio": "node scripts/qa-audio.mjs",
     "qa:endless": "node scripts/qa-endless.mjs",
     "qa:lanes": "node scripts/qa-lanes.mjs",
     "qa:visual": "node scripts/qa-visual.mjs",

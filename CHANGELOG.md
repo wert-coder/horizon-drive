@@ -9,6 +9,60 @@ milestones. Release rules, the version train and the per-release checklist
 live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 [`docs/QA.md`](docs/QA.md) and `docs/handoffs/`.
 
+## [Unreleased]
+
+Procedural engine rev, speed and crash audio rework, plus the headless
+`qa:audio` suite (verified on `integrate/audio-v2`; awaiting merge to
+`main` and deploy).
+
+### Added
+
+- **Procedural engine rev sounds** (`src/audio/engine-audio.ts`): three
+  detuned harmonic voices + sub + combustion burble, four-pole exhaust
+  lowpass driven by rpm/load, intake induction layer that opens with
+  throttle, overrun burble on lift-off and real load from
+  `telemetry.throttleInput` (with acceleration-proxy/boost fallback).
+  Free-rev in neutral (`gear === 0`), launch clutch slip, upshift
+  fuel-cut dip + exhaust pop (`0.17 s`), downshift rev-match blip
+  (`0.22 s`), rolling coast-to-neutral unload dip, per-vehicle profile
+  (`pitchBase`, `pitchRedline`, `timbre`, `audioMaxSpeedKph`) via
+  `specOf`, and damage-stage rough running / misfires / heavy / critical
+  klaxon / wrecked engine mute while fire crackle continues.
+- **Procedural speed sounds**: wind body buffeting + high-speed hiss,
+  tyre roll + road-speed whine, surface layers (dirt/sand grit + rumble,
+  muted grass, sand hiss, airborne drop-out), slip-driven skid, boost
+  whoosh + swept whistle, throttle-lift turbo blow-off and pad; all scale
+  with speed/profile and ramp smoothly without per-update allocation.
+- **Crash sound rework**: layered one-shot synth (leading transient +
+  heavy micro-crack, sub punch, body thud, intensity/HP-scaled material
+  crunch, material layers for guardrail/median/boundary metal ring +
+  scrape + body, pole inharmonic ring, traffic plastic crack + glass,
+  tree wood knock + splinter + rustle, rock/building boom + rumble +
+  settle + dust/grit, soft thump), debris rattle, sparkle and fatal
+  extras (`fatal-boom`, `fatal-tail`, `fatal-settle`); dedicated crash
+  limiter + shared compressor with a polyphony budget (`CRASH_BUDGET_FREE
+  0.7`, `MAX 3.2`, `POLY_FLOOR 0.42`, `0.22 s` decay) ducking rapid
+  stacked impacts; pause fades `worldBus` while UI ticks still play; mute
+  suppresses one-shots at source.
+- **QA**: `scripts/qa-audio.mjs` (`npm run qa:audio`, **35/35** checks, 0
+  console errors) — headless Chromium with real WebAudio covering
+  pre-init safety, graph build, idle/neutral rev, upshift/downshift,
+  pitch/brightness/load scaling, speed layers, surfaces, skid,
+  boost/blow-off, full crash material matrix + heavy/fatal/rapid-burst
+  budget + crash log bound, critical/wrecked layers, pause silence/
+  resume, mute/unmute, live drive and clean console. Additive
+  `__HD__.audioDebug()` / `AudioDebugPatch` / `AudioDebugState` QA hooks
+  only; no telemetry, snapshot or gameplay contract changed.
+
+### Changed
+
+- Engine, motion and crash audio in `src/audio/engine-audio.ts` rebuilt on
+  the existing procedural WebAudio graph (no new packages, remote assets
+  or runtime network calls); public audio API unchanged; hot path
+  (`stepAudio`) stays allocation-free.
+- Docs: `docs/handoffs/audio-rework.md`, `docs/QA.md`, `docs/STATE.md`,
+  `docs/TASKS.md`.
+
 ## [0.9.0] - 2026-12-30
 
 Multiplayer tracks, car-car collisions and lobby UI, plus the fatal crash
