@@ -1216,7 +1216,10 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`); live QA 9
       suites green (aaa 22/22, smoke, damage 54/54, mobile 20/20, crash
       11/11, sprint, garage 20/20, circuit 35/35, preview 21/21)
-- [ ] AUDIO-01 audio rework (`feat/audio-rework` / `integrate/audio`, parked)
+- [>] AUDIO-01 audio rework on `integrate/audio-v2` (merged from
+      `feat/audio-rework` onto `main` `8c9564f`; verified on the integration
+      build, committed — not merged/deployed, awaiting approval — see
+      § Procedural audio rework below)
 - [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)
 
 ## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, verified on branch, awaiting approval)
@@ -1251,3 +1254,44 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       after a long blackout at speed, freezing the server-authoritative
       pose/progress while the predicted local car keeps driving smoothly;
       needs a bounded stall catch-up design reviewed against raw QA
+
+## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, verified on branch, awaiting approval)
+
+Handoff: `docs/handoffs/audio-rework.md`. Branch `feat/audio-rework`
+(`f4c465a`, base `main` `2b03a29`) merged into local `integrate/audio-v2`
+from `main` `8c9564f` (includes mp/ui/map polish, broadcast restyle and
+solo damage tuning). Verified on the integration build and committed on
+`integrate/audio-v2`; not merged to `main` or deployed.
+
+- [x] AR-01 Procedural engine rev/load model (`src/audio/engine-audio.ts`):
+      three detuned harmonic voices + sub + combustion burble, four-pole
+      exhaust lowpass, intake induction layer, overrun burble, real
+      `telemetry.throttleInput` load with acceleration-proxy fallback,
+      neutral free-rev, launch clutch slip, upshift fuel-cut dip + pop,
+      downshift rev-match blip, coast unload dip, per-vehicle `specOf`
+      profile, damage-stage rough running / misfires / critical klaxon /
+      wrecked mute
+- [x] AR-02 Procedural speed layers: wind buffeting + high-speed hiss,
+      tyre roll + road-speed whine, surface layers (dirt/sand grit +
+      rumble, muted grass, sand hiss, airborne drop-out), slip-driven
+      skid, boost whoosh + swept whistle, lift-off turbo blow-off and pad;
+      allocation-free updates
+- [x] AR-03 Crash one-shot rework: layered transient / micro-crack / sub /
+      body / thud / material crunch, material matrix (guardrail, median,
+      boundary, pole, traffic, tree, rock/building, soft), debris rattle,
+      sparkle, fatal extras, crash limiter + polyphony budget, pause
+      world-bus fade, mute source suppression
+- [x] AR-04 QA hooks (`AudioDebugPatch` / `AudioDebugState`, `debugStep`,
+      `getDebugState`, `__HD__.audioDebug()`) + `scripts/qa-audio.mjs`
+      (`qa:audio`, 35/35 on the branch build, 0 console errors/0 warnings)
+- [x] AR-05 Integration on `integrate/audio-v2`: merge `feat/audio-rework`
+      onto `main` `8c9564f`, add `qa:audio` script, `.gitignore` output
+      dir, CHANGELOG `[Unreleased]`, QA/STATE/TASKS/handoff docs;
+      `qa-audio.mjs` pre-master crash ceiling `CRASH_PREMASTER_CEILING = 1.1`
+      (post-master `outputPeak < 0.95` still the no-clip proof)
+- [x] QA-03 integration build: `check`, `check:worker`, `test:worker` 2/2,
+      `build` (`assets/index-CJfy-SHV.js` + `assets/index-BmC11Y7k.css`);
+      `qa:audio` **35/35** twice (0 console errors/warnings); `qa:race`
+      **119/119** (idle host); 16-suite serial browser matrix all PASS
+- [ ] MERGE + DEPLOY — awaiting user approval; `main` and production remain
+      at `8c9564f` / `assets/index-DALyHb_k.js`

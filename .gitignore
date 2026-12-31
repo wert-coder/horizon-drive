@@ -7,6 +7,7 @@ qa-shots
 qa-sprint-shots
 qa-visual
 qa-pov
+qa-audio
 .wrangler
 .dev.vars
 __pycache__

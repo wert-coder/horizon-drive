@@ -38,7 +38,7 @@ import { GpsRouter } from './navigation/gps';
 import { WorldMapOverlay } from './ui/world-map';
 import { Menus } from './ui/menus';
 import { TouchControls } from './ui/touch';
-import { EngineAudio } from './audio/engine-audio';
+import { EngineAudio, type AudioDebugPatch, type AudioDebugState } from './audio/engine-audio';
 import { SaveSystem } from './save/save';
 import type { SaveData } from './save/save';
 import { SprintMode } from './game/sprint';
@@ -1992,6 +1992,7 @@ declare global {
       collidersBy(filter: ColliderFilter): ColliderSummary[];
       simPause(paused: boolean): boolean;
       simStep(dt: number, controls?: Partial<CarControls>): void;
+      audioDebug(patch?: AudioDebugPatch | null, dt?: number): AudioDebugState;
       debugSetMotion(vx: number, vz: number): void;
       carPhysics(): CarPhysicsSummary;
       bodyFootprint(): BodyFootprintSummary;
@@ -2728,6 +2729,10 @@ window.__HD__ = {
     qaControls.boost = controls?.boost ?? false;
     qaControls.horn = controls?.horn ?? false;
     stepWorldAndCar(dt, qaControls, true);
+  },
+  audioDebug: (patch, dt) => {
+    if (patch && typeof patch === 'object') audio.debugStep(patch, dt ?? 1 / 60);
+    return audio.getDebugState();
   },
   debugSetMotion: (vx, vz) => {
     car.debugSetMotion(vx, vz);
