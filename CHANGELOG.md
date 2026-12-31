@@ -65,7 +65,7 @@ Procedural engine rev, speed and crash audio rework, plus the headless
 ### Fixed
 
 - **Multiplayer delivery-stall pose catch-up** (`fix/net01-stall-catchup`,
-  pending merge): state samples delayed by a delivery stall can spend
+  merged to `main` in `53ac968`, deployed 2027-01-01): state samples delayed by a delivery stall can spend
   server-time-backed stall credit (`PoseStallCredit`, `grantPoseStallCredit`,
   `poseStepAllowedWithCatchUp`, `spendPoseWallet`) instead of being
   rejected forever by the 34 m single-step cap. Credit is clipped from the

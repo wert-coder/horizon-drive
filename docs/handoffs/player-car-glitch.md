@@ -148,8 +148,11 @@ below).
 
 ## NET-01 follow-up — delivery-stall catch-up (`fix/net01-stall-catchup`)
 
-Branch from `main` `0109740` (not merged to `main`, not deployed; awaiting
-approval). Touched `src/shared/race-rules.ts`, `src/shared/track.ts`,
+Branch from `main` `0109740`, merged to `main` in `53ac968`
+(fast-forward) and deployed 2027-01-01 (Worker
+`f9f9e93a-6560-4f50-856d-bb1db2385f47`; live bundle
+`assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; 10/10 live
+suites green, 0 console issues). Touched `src/shared/race-rules.ts`, `src/shared/track.ts`,
 `worker/race-room.ts`, `scripts/qa-race-w22-raw.mjs`.
 
 **Root cause (measured).** The client streams state at 20 Hz; the worker

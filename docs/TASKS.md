@@ -1254,10 +1254,9 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live 10/10 suites green
       (aaa 22/22, smoke, crash 11/11, sprint, garage 20/20, circuit 35/35,
       preview 21/21, mobile 20/20, damage 54/54, audio 35/35)
-- [x] NET-01 follow-up — server pose-budget stall catch-up implemented on
-      `fix/net01-stall-catchup` (separate branch from `main` `0109740`, not
-      merged/deployed — awaiting approval; see § Multiplayer delivery-stall
-      catch-up (NET-01) below)
+- [x] NET-01 follow-up — server pose-budget stall catch-up on
+      `fix/net01-stall-catchup`, merged to `main` in `53ac968` and deployed
+      2027-01-01 (see § Multiplayer delivery-stall catch-up (NET-01) below)
 
 ## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, merged to `main` in `ccbe0d8`, deployed 2026-12-31)
 
@@ -1307,11 +1306,11 @@ restyle and solo damage tuning); merged to `main` in `ccbe0d8`; deployed
       `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live `qa:audio` 35/35 + 10/10
       suites green, 0 console issues
 
-## Multiplayer delivery-stall catch-up — NET-01 (`fix/net01-stall-catchup`, 2026-12-31, pending approval)
+## Multiplayer delivery-stall catch-up — NET-01 (`fix/net01-stall-catchup`, merged to `main` `53ac968`, deployed 2027-01-01)
 
-Branch `fix/net01-stall-catchup` from `main` `0109740`. Handoff:
-`docs/handoffs/player-car-glitch.md` § NET-01 follow-up. Not merged to
-`main`, not deployed.
+Branch `fix/net01-stall-catchup` from `main` `0109740`, merged to `main`
+in `53ac968` (fast-forward) and deployed 2027-01-01. Handoff:
+`docs/handoffs/player-car-glitch.md` § NET-01 follow-up.
 
 - [x] NET-01a Bounded stall credit (`src/shared/race-rules.ts`):
       `RACE_ARBITRATION.poseStallGapMs` 120, `poseStallMaxGapMs` 10000,
@@ -1354,4 +1353,8 @@ Branch `fix/net01-stall-catchup` from `main` `0109740`. Handoff:
       Pre-existing 120 msgs/s rate limiter still closes a socket if an
       8.2 s continuous 20 Hz send is flushed as one 164-message burst
       (out of scope, documented in `docs/QA.md`)
-- [ ] NET-01f Merge + deploy — awaiting explicit approval
+- [x] NET-01f Merge + deploy — fast-forward to `main` `53ac968`, pushed;
+      `npm run deploy` exit 0, Worker
+      `f9f9e93a-6560-4f50-856d-bb1db2385f47`; live root serves
+      `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; 10/10 live
+      suites green, 0 console issues

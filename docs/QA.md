@@ -1039,10 +1039,10 @@ synthesised in the existing procedural WebAudio graph
 | Live browser QA (production, serial, 0 console issues) | 10/10 suites green: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21, `qa:mobile` 20/20, `qa:damage` 54/54, `qa:audio` **35/35** (0 warnings, 0 console errors) |
 | Not run on production | `qa:race` is local-only (self-hosted `wrangler dev --local`, **125/125** on the same combined build); `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:endless` unchanged systems verified on branch/combined local builds |
 
-## Multiplayer delivery-stall catch-up — `fix/net01-stall-catchup` (2026-12-31, pending approval)
+## Multiplayer delivery-stall catch-up — `fix/net01-stall-catchup` (merged to `main` `53ac968`, deployed 2027-01-01)
 
-Branch `fix/net01-stall-catchup` from `main` `0109740` — not merged to
-`main`, not deployed. Netcode fix only: `src/shared/race-rules.ts`,
+Branch `fix/net01-stall-catchup` from `main` `0109740`, merged to `main`
+in `53ac968` (fast-forward) and deployed 2027-01-01. Netcode fix only: `src/shared/race-rules.ts`,
 `src/shared/track.ts`, `worker/race-room.ts`, `scripts/qa-race-w22-raw.mjs`.
 Handoff: `docs/handoffs/player-car-glitch.md` § NET-01 follow-up.
 
@@ -1054,4 +1054,6 @@ Handoff: `docs/handoffs/player-car-glitch.md` § NET-01 follow-up.
 | Solo regression (branch build, preview `127.0.0.1:4198`) | `qa:smoke` PASS, `qa:sprint` PASS, `qa:circuit` **35/35** (solo >34 m shortcut/teleport rejection in `advanceRacerProgress` unchanged) |
 | Empirical stall probes (`mp-loss-probe`, branch build) | 1600 ms state hold at ~136 km/h with 32 held states flushed: server seq/ack/inputSeq track after flush (350/351/351), reconcile dist 0–0.01 m, 0 local snaps, car continues past z ≈ 305 m (base `main` froze `reconcile.seq` at 230 while `inputSeq` reached 349). 3000 ms hold with 61 held states: seq 436/437, 0 snaps |
 | Known limit (pre-existing) | An 8.2 s continuous 20 Hz send flushed as one 164-state burst trips the worker's 120 msgs/s per-socket rate limiter (`CLOSE_RATE_LIMIT` 4008) and the client reconnects; NET-01's 10 s credit math is covered by the raw single-catch-up check and the 3 s burst probe. Rate-limit/queue-coalescing behaviour is unchanged by this branch |
-| Status | Branch `fix/net01-stall-catchup` — **awaiting approval to merge and deploy** |
+| Deploy (`npm run deploy` from `main` `53ac968`) | exit 0 — Worker version `f9f9e93a-6560-4f50-856d-bb1db2385f47`; 2 new assets uploaded (`/index.html`, `/assets/index-C5SovrK5.js`; 7 already uploaded). Live root 200 serves `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
+| Live browser QA (production, serial, 0 console issues) | 10/10 suites green: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21, `qa:mobile` 20/20, `qa:damage` 54/54, `qa:audio` 35/35. `qa:race` is local-only (**133/133** on the identical tree) |
+| Status | **Merged to `main` and deployed** |

@@ -911,11 +911,13 @@ integration, QA and commits.
    `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`, 10 live suites
    green), alongside the `fix/player-car-glitch` frame-pacing fix
    (`12543dc`, same deploy). **NET-01 multiplayer delivery-stall catch-up**
-   is implemented and verified on `fix/net01-stall-catchup` (from `main`
-   `0109740`; not merged, not deployed — awaiting approval): `check`,
-   `check:worker`, `test:worker` 2/2, `build`, `qa:race` **133/133**,
-   `qa:smoke` / `qa:sprint` / `qa:circuit` 35/35 green, 1.6 s and 3 s
-   stall probes track with 0 snaps; see `docs/QA.md` and
+   is merged to `main` in `53ac968` and deployed 2027-01-01 (Worker
+   `f9f9e93a-6560-4f50-856d-bb1db2385f47`; bundle
+   `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; 10/10 live
+   suites green, 0 console issues): `check`, `check:worker`,
+   `test:worker` 2/2, `build`, `qa:race` **133/133**, `qa:smoke` /
+   `qa:sprint` / `qa:circuit` 35/35 green, 1.6 s and 3 s stall probes
+   track with 0 snaps; see `docs/QA.md` and
    `docs/handoffs/player-car-glitch.md`. PF-00 perf baseline harness
    (`feat/perf-pf00`, gate needs a quiet-host run) and M8 RC-01
    road-character contract + vertical state machine
