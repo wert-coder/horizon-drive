@@ -99,6 +99,8 @@ export interface EndlessMapSource {
   /** Additive v0.7: closed circuit outline + gate points (Horizon Ring map). */
   fillMapOutline?(out: number[]): void;
   fillMapGates?(out: number[]): void;
+  /** Multiplayer rivals: world x,z,yaw triples for live race opponents. */
+  fillMapRivals?(out: number[]): void;
   /** True when the map should draw the whole closed loop, not a local ribbon. */
   closedLoop?: boolean;
   /** Pill label shown above the minimap ("ENDLESS" / "HORIZON RING"). */
@@ -1029,6 +1031,7 @@ export class HUD {
   private endlessMap: EndlessMapSource | null = null;
   private readonly endlessRoad: number[] = [];
   private readonly endlessTraffic: number[] = [];
+  private readonly endlessRivals: number[] = [];
   private readonly endlessTrack: MapTrack = {
     xs: [],
     zs: [],
@@ -2920,7 +2923,7 @@ export class HUD {
       return;
     }
     if (endless) {
-      this.drawEndlessMap(ctx, endless, px, pz, w, h);
+      this.drawEndlessMap(ctx, endless, px, pz, fx, fz, w, h);
       ctx.restore();
       if (this.mapChrome) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3002,12 +3005,14 @@ export class HUD {
       }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      ctx.setLineDash(route.offRoad ? [8, 6] : []);
       ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
       ctx.lineWidth = 8.5;
       ctx.stroke();
       ctx.strokeStyle = '#22d3ee';
       ctx.lineWidth = 3.6;
       ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     // 4) Live traffic blips
@@ -3144,7 +3149,7 @@ export class HUD {
       const dm = route.distanceM;
       const dTxt = dm < 1000 ? `${Math.round(dm)} M` : `${(dm / 1000).toFixed(1)} KM`;
       ctx.fillStyle = '#22d3ee';
-      ctx.fillText(`GPS · ${dTxt}`, cx, h - 13);
+      ctx.fillText(`${route.offRoad ? 'DIRECT' : 'GPS'} · ${dTxt}`, cx, h - 13);
     } else {
       ctx.fillStyle = 'rgba(248, 250, 252, 0.68)';
       ctx.fillText(`${this.lastBiomeLabel}`, cx, h - 13);
@@ -3166,6 +3171,12 @@ export class HUD {
   /** Supply active GPS route polyline for cyan radar navigation ribbon. */
   setGpsRoute(route: GpsRoute | null): void {
     this.gpsRoute = route;
+  }
+
+  /** Dismiss the hold-to-peek tactical map (e.g. when the full map opens). */
+  closeMapPeek(): void {
+    this.mapPeekOpen = false;
+    this.mapPeekEl?.classList.remove('is-open');
   }
 
   /** Supply live traffic positions `(x, z, yaw, kind)` packed into scratch array. */
@@ -3313,9 +3324,10 @@ export class HUD {
     // Hold B or N to pop open centered tactical full-track map overlay
     this.onKeyDownPeek = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if ((e.code === 'KeyB' || e.code === 'KeyN') && !e.repeat) {
         if (!this.root.classList.contains('visible')) return;
+        if (document.querySelector('.hd-wmap.is-open')) return;
         this.mapPeekOpen = true;
         this.mapPeekEl?.classList.add('is-open');
         this.drawPeekMap(
@@ -3327,10 +3339,7 @@ export class HUD {
       }
     };
     this.onKeyUpPeek = (e: KeyboardEvent) => {
-      if (e.code === 'KeyB' || e.code === 'KeyN') {
-        this.mapPeekOpen = false;
-        this.mapPeekEl?.classList.remove('is-open');
-      }
+      if (e.code === 'KeyB' || e.code === 'KeyN') this.closeMapPeek();
     };
     window.addEventListener('keydown', this.onKeyDownPeek);
     window.addEventListener('keyup', this.onKeyUpPeek);
@@ -3340,7 +3349,17 @@ export class HUD {
     const ctx = this.mapPeekCtx;
     const c = this.mapPeekCanvas;
     if (!ctx || !c) return;
-    const size = c.width;
+    // Match the backing store to the displayed CSS box × capped DPR so the
+    // map stays crisp without a fixed 640² bitmap and draws in CSS pixels.
+    const rect = c.getBoundingClientRect();
+    const size = rect.width > 1 ? Math.min(rect.width, rect.height) : 560;
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+    const backing = Math.max(1, Math.round(size * dpr));
+    if (c.width !== backing || c.height !== backing) {
+      c.width = backing;
+      c.height = backing;
+    }
+    ctx.setTransform(c.width / size, 0, 0, c.height / size, 0, 0);
     const worldSize = this.world.size || 6400;
     const half = worldSize * 0.5;
     const relief = this.ensureRadarRelief();
@@ -3350,6 +3369,7 @@ export class HUD {
     ];
 
     ctx.clearRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
     ctx.drawImage(relief, 0, 0, size, size);
     drawRoadNetwork(ctx, this.roads, this.tunnelInfos, worldSize, half, size, wToPx, 1.05, 1);
 
@@ -3365,6 +3385,7 @@ export class HUD {
       }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      ctx.setLineDash(route.offRoad ? [8, 6] : []);
       ctx.strokeStyle = 'rgba(34,211,238,0.38)';
       ctx.lineWidth = 8;
       ctx.stroke();
@@ -3382,6 +3403,25 @@ export class HUD {
       ctx.beginPath();
       ctx.arc(rx, ry, 4.5, 0, TAU);
       ctx.fill();
+    }
+
+    // Active GPS destination pin
+    if (route?.waypoint) {
+      const [wx, wy] = wToPx(route.waypoint.x, route.waypoint.z);
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.fillStyle = '#22d3ee';
+      ctx.strokeStyle = '#05070c';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(7, 0);
+      ctx.lineTo(0, 8);
+      ctx.lineTo(-7, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Player chevron
@@ -3522,6 +3562,31 @@ export class HUD {
       }
     }
 
+    // Multiplayer rivals: warm arrows so opponents read apart from the
+    // white player chevron and cyan gates.
+    if (source.fillMapRivals) {
+      this.endlessRivals.length = 0;
+      source.fillMapRivals(this.endlessRivals);
+      const rs = this.endlessRivals;
+      for (let i = 0; i + 2 < rs.length; i += 3) {
+        ctx.save();
+        ctx.translate(toX(rs[i]), toY(rs[i + 1]));
+        ctx.rotate(Math.PI - rs[i + 2]);
+        ctx.beginPath();
+        ctx.moveTo(0, -5.5);
+        ctx.lineTo(4, 4.2);
+        ctx.lineTo(0, 2);
+        ctx.lineTo(-4, 4.2);
+        ctx.closePath();
+        ctx.fillStyle = '#ff6a3d';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(5, 7, 12, 0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // Racer arrow (north = -Z, screen up = -Z).
     const ax = toX(px);
     const ay = toY(pz);
@@ -3555,6 +3620,8 @@ export class HUD {
     source: EndlessMapSource,
     px: number,
     pz: number,
+    fx: number,
+    fz: number,
     w: number,
     h: number,
   ): void {
@@ -3619,6 +3686,57 @@ export class HUD {
         ctx.fill();
       }
     }
+
+    // Multiplayer rivals on the highway ribbon (x,z,yaw triples).
+    if (source.fillMapRivals) {
+      this.endlessRivals.length = 0;
+      source.fillMapRivals(this.endlessRivals);
+      const rs = this.endlessRivals;
+      const r2 = (Math.min(w, h) / 2 - 4) * (Math.min(w, h) / 2 - 4);
+      for (let i = 0; i + 2 < rs.length; i += 3) {
+        const x = cx + (rs[i] - px) * scale;
+        const y = cy + (rs[i + 1] - pz) * scale;
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy > r2) continue;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.PI - rs[i + 2]);
+        ctx.beginPath();
+        ctx.moveTo(0, -5.5);
+        ctx.lineTo(4, 4.2);
+        ctx.lineTo(0, 2);
+        ctx.lineTo(-4, 4.2);
+        ctx.closePath();
+        ctx.fillStyle = '#ff6a3d';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(5, 7, 12, 0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Player heading arrow at the map centre (the map is centred on the car
+    // and north-up, so the arrow alone conveys heading).
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.atan2(fx, -fz));
+    ctx.shadowColor = 'rgba(255, 106, 61, 0.9)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.moveTo(0, -8.5);
+    ctx.lineTo(5.5, 5.5);
+    ctx.lineTo(0, 2.6);
+    ctx.lineTo(-5.5, 5.5);
+    ctx.closePath();
+    ctx.fillStyle = '#f8faff';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ff6a3d';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
   }
 
   // ── Toasts ─────────────────────────────────────────────────────────────
