@@ -2314,6 +2314,18 @@
   white-space: nowrap;
 }
 
+.hd-seg-units {
+  width: 100%;
+  max-width: 200px;
+}
+
+.hd-seg-units .hd-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 7px 10px;
+  white-space: nowrap;
+}
+
 .hd-slider {
   display: flex;
   align-items: center;
@@ -3445,7 +3457,7 @@ body.hd-touch-enabled .hd-pause-card {
 
 .hd-touch .hd-tbtn-aux {
   width: clamp(48px, 12vw, 56px);
-  height: clamp(38px, 10vh, 44px);
+  height: clamp(44px, 10vh, 48px);
   border-radius: 13px;
   font-size: 8.5px;
   letter-spacing: 0.09em;
@@ -6245,6 +6257,13 @@ body.hd-touch-enabled .hd-gameover-foot {
   line-height: 1;
   color: #ffffff;
   white-space: nowrap;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.hd-mp-room-code:focus {
+  outline: none;
 }
 
 .hd-mp-copy {

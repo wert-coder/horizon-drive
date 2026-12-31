@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Engine } from './core/engine';
-import { Input } from './core/input';
+import { Input, isEditableTarget } from './core/input';
 import type {
   CameraMode,
   CarControls,
@@ -86,6 +86,7 @@ const defaultSettings: GameSettings = {
   cameraShake: 0.6,
   cameraMode: 'chase',
   driverShake: true,
+  speedUnits: 'kph',
 };
 const settings: GameSettings = { ...defaultSettings, ...(save.loadSettings() ?? {}) };
 
@@ -446,7 +447,10 @@ car.onWreck = (cause) => {
 const sprintRoot = document.createElement('div');
 sprintRoot.id = 'sprint';
 document.body.appendChild(sprintRoot);
-const sprint = new SprintMode(scene, terrain, roads, sprintRoot);
+const sprint = new SprintMode(scene, terrain, roads, sprintRoot, {
+  onRestart: () => startSprint(),
+  onMenu: () => togglePause(),
+});
 
 const menus = new Menus(
   menuRoot,
@@ -742,6 +746,8 @@ function applySettings(updated: GameSettings): void {
   input.steerSensitivity = settings.steerSensitivity;
   applyCameraSettings();
   sky.setDayLength(settings.dayCycleMinutes * 60);
+  telemetryHud.setUnits(settings.speedUnits ?? 'kph');
+  worldMap.setUnits(settings.speedUnits ?? 'kph');
 }
 
 /** Push persisted camera preferences into the rig (mode, FOV, shake, head shake). */
@@ -1547,6 +1553,7 @@ input.onMute = () => {
   hud.toast(settings.muted ? 'MUTED' : 'SOUND ON');
 };
 window.addEventListener('keydown', (e) => {
+  if (isEditableTarget(e.target)) return;
   if (e.code === 'Escape' && worldMap.isOpen()) {
     e.preventDefault();
     closeWorldMap();
@@ -1568,6 +1575,7 @@ window.addEventListener('keydown', (e) => {
     telemetryHud.setUnits(nextUnits);
     worldMap.setUnits(nextUnits);
     save.saveSettings(settings);
+    menus.setSettings(settings);
     hud.toastInstant(`UNITS \u00b7 ${nextUnits === 'mph' ? 'MPH' : 'KM/H'}`);
   }
 });

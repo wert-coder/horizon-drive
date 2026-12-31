@@ -4,6 +4,15 @@ const LEFT = ['KeyA', 'ArrowLeft'];
 const RIGHT = ['KeyD', 'ArrowRight'];
 const PREVENT = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 
+/** True when a key event originates from a text field or contenteditable. */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 /** Touch state written by the on-screen controls (0 when not touched). */
 export interface TouchState {
   steer: number;
@@ -74,6 +83,8 @@ export class Input {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.blocked) return;
+    // Never steal keystrokes (or fire drive hotkeys) while typing in a field.
+    if (isEditableTarget(e.target)) return;
     if (PREVENT.includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     this.keys.add(e.code);

@@ -152,6 +152,10 @@ const OVERLAY_HTML = `
           <span class="sp-newbest" hidden>NEW BEST</span>
         </div>
         <div class="sp-card-hint">Press T or R to race again &middot; Esc for menu</div>
+        <div class="sp-card-actions">
+          <button type="button" class="sp-card-btn sp-card-btn-primary" data-sprint-action="restart">RACE AGAIN</button>
+          <button type="button" class="sp-card-btn" data-sprint-action="menu">MENU</button>
+        </div>
       </div>
     </section>
   </div>
@@ -542,6 +546,13 @@ export function buildSprintCourse(
   };
 }
 
+export interface SprintCallbacks {
+  /** Restart the sprint (touch finish card RACE AGAIN, same as R/T). */
+  onRestart?: () => void;
+  /** Open the pause menu (touch finish card MENU, same as Esc). */
+  onMenu?: () => void;
+}
+
 export class SprintMode {
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
@@ -612,6 +623,7 @@ export class SprintMode {
     world: WorldSampler,
     roads: RoadQuery,
     overlayRoot: HTMLElement,
+    private readonly callbacks: SprintCallbacks = {},
   ) {
     this.scene = scene;
     this.world = world;
@@ -628,6 +640,15 @@ export class SprintMode {
     this.cardTimeEl = ui.cardTime;
     this.cardBestEl = ui.cardBest;
     this.newBestEl = ui.newBest;
+
+    overlayRoot.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || this.status !== 'finished') return;
+      const button = target.closest<HTMLButtonElement>('button[data-sprint-action]');
+      if (!button) return;
+      if (button.dataset.sprintAction === 'restart') this.callbacks.onRestart?.();
+      else if (button.dataset.sprintAction === 'menu') this.callbacks.onMenu?.();
+    });
 
     this.buildCourse(roads);
     this.applyGateStates();
@@ -679,6 +700,7 @@ export class SprintMode {
     this.resetPulse();
     this.applyGateStates();
     this.overlayRoot.classList.remove('sp-running', 'sp-finished');
+    document.body.classList.remove('hd-sprint-running');
   }
 
   update(dt: number, telemetry: CarTelemetry): void {
@@ -686,7 +708,9 @@ export class SprintMode {
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
 
     if (this.status === 'finished') {
-      if (this.cardVisible) {
+      // Touch devices have no R/T/Esc keys: keep the finish card (with tap
+      // actions) up until the player chooses what to do.
+      if (this.cardVisible && !document.body.classList.contains('hd-touch-enabled')) {
         this.finishRemaining -= step;
         if (this.finishRemaining <= 0) {
           this.finishRemaining = 0;
@@ -1208,6 +1232,7 @@ export class SprintMode {
     const root = this.overlayRoot;
     root.classList.remove('sp-running');
     root.classList.add('sp-finished');
+    document.body.classList.remove('hd-sprint-running');
   }
 
   // ------------------------------------------------------------------ visuals
@@ -1292,6 +1317,7 @@ export class SprintMode {
     const root = this.overlayRoot;
     root.classList.remove('sp-finished');
     root.classList.add('sp-running');
+    document.body.classList.add('hd-sprint-running');
     this.shownMs = -1;
     this.shownGateIndex = -1;
     this.shownMeters = NaN;
