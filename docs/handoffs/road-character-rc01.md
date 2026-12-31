@@ -1,9 +1,10 @@
 # Handoff — RC-01: road-character contract & vertical state machine
 
-Status: **implemented on `feat/road-character-rc01` (base `main` at
-`2b03a29`)**, not merged to `main` yet, no authored features visible in the
-world. Local QA matrix pending (see Verification). Package stays `0.8.0`,
-title footer unchanged.
+Status: **implemented on `feat/road-character-rc01`**, rebased onto current
+`main` `7639ae2` (includes audio rework, player-car pacing fix, NET-01) in
+`519532c`; not merged to `main` yet (awaiting approval), no authored
+features visible in the world. Re-verified on the rebased tree (see
+Verification). Package stays `0.9.0`, title footer unchanged.
 
 Plan: [`docs/plans/airtime-roads.md`](../plans/airtime-roads.md) (§2, §3,
 §8, §11), task `RC-01` in [`docs/TASKS.md`](../TASKS.md).
@@ -186,6 +187,19 @@ the ground (→0.86 over the tail).
   `qa:circuit` 35/35, `qa:mobile` 20, `qa:roads` pass, `qa:solid` 79,
   `qa:preview` 21, `qa:visual` pass, `qa:race` 119/119 — every suite 0
   console issues.
+
+## Rebase re-verification (`519532c` on `main` `7639ae2`, 2027-01-01)
+
+- `npm run check`, `npm run check:worker`, `npm run test:worker` 2/2,
+  `npm run build` pass — `assets/index-BLRtRGBm.js` 1,464.59 kB /
+  423.91 kB gzip + `assets/index-BmC11Y7k.css`.
+- `qa:airtime` **42/42**, 0 console issues (preview `127.0.0.1:4199`).
+- Full serial matrix on the same build, every suite exit 0 with 0 console
+  issues: `qa:handling` 9, `qa:crash` 11, `qa:pov` 106, `qa:damage` 54,
+  `qa:smoke` PASS, `qa:aaa` 22, `qa:sprint` PASS, `qa:garage` 20,
+  `qa:circuit` 35/35, `qa:preview` 21, `qa:mobile` 20, `qa:endless` 19,
+  `qa:lanes` 27, `qa:visual` PASS, `qa:solid` 79, `qa:roads` PASS,
+  `qa:audio` 35/35; `qa:race` (local wrangler) **133/133**.
 
 ## Not in RC-01 / next
 
