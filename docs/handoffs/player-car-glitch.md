@@ -1,7 +1,8 @@
 # Handoff — player-car render glitch fix (`fix/player-car-glitch`)
 
-Date: 2026-12-31. Status: **implemented and verified on the branch; not
-merged or deployed — awaiting approval.** Base: `main` @ `8c9564f` (docs
+Date: 2026-12-31. Status: **merged to `main` (fast-forward `12543dc`,
+combined main `ccbe0d8`); not yet deployed — awaiting deploy approval.**
+Base: `main` @ `8c9564f` (docs
 after the `integrate/mp-ui-map-polish` deploy). User brief: fix the
 glitching of the player's car in the driving game — find the actual root
 cause first (do not assume missing/irregular network updates), then render
@@ -140,10 +141,13 @@ catch-up above 34 m with sub-stepped progress) reviewed against the raw
 anti-cheat QA. Tracked as a follow-up in `docs/TASKS.md`; the shared
 anti-cheat rules and worker were not modified on this branch.
 
-## Not done
+## Landing
 
-- No merge to `main`, no push of `main`, no deploy. User approval required
-  before landing; `main` and production remain on `8c9564f` /
-  `assets/index-DALyHb_k.js`.
-- The parked audio integration branch (`integrate/audio-v2`) and PF-00
-  perf gate were not touched by this branch.
+- Fast-forwarded `main` to `12543dc`; `integrate/audio-v2` was merged on
+  top in `ccbe0d8` (both branches verified together on the combined build:
+  `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`; `qa:race`
+  125/125 incl. smoothness checks, `qa:audio` 35/35, `qa:smoke` PASS,
+  `qa:crash` 11/11, `qa:damage` 54/54).
+- Not yet deployed; production remains on `8c9564f` /
+  `assets/index-DALyHb_k.js` until deploy approval.
+- PF-00 perf gate was not touched by this branch.

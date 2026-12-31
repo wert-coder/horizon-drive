@@ -12,8 +12,7 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 ## [Unreleased]
 
 Procedural engine rev, speed and crash audio rework, plus the headless
-`qa:audio` suite (verified on `integrate/audio-v2`; awaiting merge to
-`main` and deploy).
+`qa:audio` suite (merged to `main`; pending deploy/release).
 
 ### Added
 

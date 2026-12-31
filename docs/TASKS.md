@@ -1216,13 +1216,13 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`); live QA 9
       suites green (aaa 22/22, smoke, damage 54/54, mobile 20/20, crash
       11/11, sprint, garage 20/20, circuit 35/35, preview 21/21)
-- [>] AUDIO-01 audio rework on `integrate/audio-v2` (merged from
-      `feat/audio-rework` onto `main` `8c9564f`; verified on the integration
-      build, committed — not merged/deployed, awaiting approval — see
+- [x] AUDIO-01 audio rework on `integrate/audio-v2` (merged from
+      `feat/audio-rework` onto `main` `8c9564f`; merged to `main` in
+      `ccbe0d8`, verified on the combined build — awaiting deploy — see
       § Procedural audio rework below)
 - [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)
 
-## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, verified on branch, awaiting approval)
+## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, merged to `main` in `12543dc` / `ccbe0d8`, awaiting deploy)
 
 - [x] GLITCH-01 root-cause empirically: `Engine.start()` used
       `performance.now()` at rAF callback time instead of the rAF `time`
@@ -1246,8 +1246,12 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       (`assets/index-BO0btJPS.js` + `assets/index-BmC11Y7k.css`);
       `qa:race` **125/125** on idle host; smoothness standalone 8/8; 16-suite
       serial browser matrix green (0 console issues)
-- [ ] MERGE + DEPLOY — awaiting user approval; `main` and production remain
-      at `8c9564f` / `assets/index-DALyHb_k.js`
+- [x] MERGE — fast-forwarded `main` to `12543dc`; audio merged in `ccbe0d8`
+      on top (`main` combined build `assets/index-BbYg288j.js` +
+      `index-BmC11Y7k.css`, `qa:race` 125/125 incl. smoothness, `qa:audio`
+      35/35, `qa:smoke` / `qa:crash` / `qa:damage` green)
+- [ ] DEPLOY — awaiting user approval; production remains on `8c9564f` /
+      `assets/index-DALyHb_k.js`
 - [ ] NET-01 follow-up (separate, not fixed here): server pose-budget
       (`maxForwardStepMeters` 34 m, `refillPoseBudget`/`poseStepAllowed`,
       `advanceRacerProgress`) permanently rejects a single >34 m state step
@@ -1255,13 +1259,13 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       pose/progress while the predicted local car keeps driving smoothly;
       needs a bounded stall catch-up design reviewed against raw QA
 
-## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, verified on branch, awaiting approval)
+## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, merged to `main` in `ccbe0d8`, awaiting deploy)
 
 Handoff: `docs/handoffs/audio-rework.md`. Branch `feat/audio-rework`
-(`f4c465a`, base `main` `2b03a29`) merged into local `integrate/audio-v2`
-from `main` `8c9564f` (includes mp/ui/map polish, broadcast restyle and
-solo damage tuning). Verified on the integration build and committed on
-`integrate/audio-v2`; not merged to `main` or deployed.
+(`f4c465a`, base `main` `2b03a29`) merged into `integrate/audio-v2`
+(`fc8a52a`) from `main` `8c9564f` (includes mp/ui/map polish, broadcast
+restyle and solo damage tuning); merged to `main` in `ccbe0d8`. Not yet
+deployed — production remains on `8c9564f` / `assets/index-DALyHb_k.js`.
 
 - [x] AR-01 Procedural engine rev/load model (`src/audio/engine-audio.ts`):
       three detuned harmonic voices + sub + combustion burble, four-pole
@@ -1293,5 +1297,10 @@ solo damage tuning). Verified on the integration build and committed on
       `build` (`assets/index-CJfy-SHV.js` + `assets/index-BmC11Y7k.css`);
       `qa:audio` **35/35** twice (0 console errors/warnings); `qa:race`
       **119/119** (idle host); 16-suite serial browser matrix all PASS
-- [ ] MERGE + DEPLOY — awaiting user approval; `main` and production remain
-      at `8c9564f` / `assets/index-DALyHb_k.js`
+- [x] QA-04 combined main build (`ccbe0d8`): `check`, `check:worker`,
+      `test:worker` 2/2, `build` (`assets/index-BbYg288j.js` +
+      `assets/index-BmC11Y7k.css`); `qa:audio` **35/35**; `qa:race`
+      **125/125**; `qa:smoke` PASS, `qa:crash` 11/11, `qa:damage` 54/54
+- [x] MERGE — `integrate/audio-v2` merged to `main` in `ccbe0d8`
+- [ ] DEPLOY — awaiting user approval; production remains on `8c9564f` /
+      `assets/index-DALyHb_k.js`

@@ -979,10 +979,11 @@ remain v0.9.0. Handoff: `docs/handoffs/mp-ui-map-polish.md`.
 | Live browser QA (production, serial) | 9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:damage` 54/54, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21 |
 | Not run on production | `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:race` (unchanged local behaviour verified on the same commit; live MP smoke is covered by `/api/health` + local Worker 119/119) |
 
-## Player-car frame pacing fix — `fix/player-car-glitch` (verified on branch, 2026-12-31)
+## Player-car frame pacing fix — `fix/player-car-glitch` (merged to `main`, 2026-12-31)
 
-Branch from `main` @ `8c9564f`. **Not merged or deployed**; `main` and
-production remain on `8c9564f` / `assets/index-DALyHb_k.js`. Handoff:
+Branch from `main` @ `8c9564f`; **merged to `main` in `ccbe0d8`** (fast-forward
+`12543dc` + audio merge; not yet deployed — production remains on
+`8c9564f` / `assets/index-DALyHb_k.js`). Handoff:
 `docs/handoffs/player-car-glitch.md`.
 
 | Area | Result |
@@ -1003,15 +1004,15 @@ and progress frozen while the client keeps driving smoothly (local predicted
 car 0 snaps, reconcile dist 0.01 m). Needs a bounded stall catch-up design;
 tracked in `docs/TASKS.md`.
 
-### Procedural audio rework — `feat/audio-rework` → `integrate/audio-v2` (verified on branch, 2026-12-31)
+### Procedural audio rework — `feat/audio-rework` → `integrate/audio-v2` (merged to `main`, 2026-12-31)
 
 Branch `feat/audio-rework` at `f4c465a` (base `main` `2b03a29`, before the
 v0.9.0 release commit); merged into `integrate/audio-v2` from `main`
 `8c9564f` (which includes the mp/ui/map/logic polish train, broadcast
-restyle and solo damage tuning). **Verified on the integration build;
-committed on `integrate/audio-v2`; not merged to `main` or deployed —
-awaiting approval.** `main` and production remain on `8c9564f` /
-`assets/index-DALyHb_k.js`. Handoff `docs/handoffs/audio-rework.md`. No npm
+restyle and solo damage tuning). **Merged to `main` in `ccbe0d8`** (merge
+commit `fc8a52a` on `integrate/audio-v2`; not yet deployed — production
+remains on `8c9564f` / `assets/index-DALyHb_k.js`). Handoff
+`docs/handoffs/audio-rework.md`. No npm
 packages, remote assets or runtime network calls added; all sounds
 synthesised in the existing procedural WebAudio graph
 (`src/audio/engine-audio.ts`); public audio API unchanged and hot path
@@ -1033,3 +1034,4 @@ synthesised in the existing procedural WebAudio graph
 | Full 16-suite serial browser matrix on integration build (`127.0.0.1:4185`, 0 console issues) | `qa:smoke` PASS (23 s), `qa:mobile` 20/20 (9 s), `qa:preview` 21/21 (0 s), `qa:sprint` PASS (19 s), `qa:garage` 20/20 (41 s), `qa:aaa` 22/22 (15 s), `qa:crash` 11/11 (4 s), `qa:circuit` 35/35 (27 s), `qa:endless` 19/19 (22 s), `qa:roads` 113/113 (10 s), `qa:damage` 54/54 (70 s), `qa:solid` 79/79 (9 s), `qa:pov` 106/106 (87 s), `qa:lanes` 27/27 (63 s), `qa:handling` 9/9 (46 s), `qa:visual` PASS (54 s) |
 | Integration status (`integrate/audio-v2`) | `qa:audio` script added to `package.json` after `qa:aaa`; `qa-audio` output dir gitignored; CHANGELOG `[Unreleased]` entry + `docs/STATE.md` / `docs/TASKS.md` / `docs/handoffs/audio-rework.md` updated. **Not merged to `main`, not deployed — awaiting approval** |
 | Known limits | Headless graph analyser only (`--mute-audio`); real-speaker listening pass still pending. `qa:audio` requires a prior `npm run build` and a preview server |
+| Combined `main` verification (`ccbe0d8`, both branches on `8c9564f`, preview `127.0.0.1:4197`) | `check`, `check:worker`, `test:worker` 2/2, `build` pass — `assets/index-BbYg288j.js` 1,455.50 kB / 420.81 kB gzip + `assets/index-BmC11Y7k.css`; `qa:audio` **35/35** (0 warnings, 0 console errors; live drive 157 updates, 115.6 km/h, pitch 134.2 Hz, peak 0.326, rms 0.124); `qa:race` **125/125** (6 smoothness checks: solo `maxDtDiffMs 0`, `d2vMean 0.0012`, `d2vMax 0.073`; degraded link `stateSent 92 / dropped 7 / flushed 12`, local `d2vMean 0.0078`, `d2vMax 0.0735`, 0 snaps/jumps; peer `d2vMean 0.0057`, `d2vMax 0.0727`); `qa:smoke` PASS, `qa:crash` 11/11, `qa:damage` 54/54. Not yet deployed |
