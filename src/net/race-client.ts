@@ -988,6 +988,20 @@ export class RaceClient {
     return this.phase === 'countdown' || this.phase === 'racing' || this.phase === 'finished';
   }
 
+  /**
+   * Live rival poses `(x, z, yaw)` packed into `out` for the minimap (circuit
+   * and endless highway multiplayer). Empty unless a race world is live.
+   */
+  fillMapRivals(out: number[]): void {
+    if (!this.worldActive || !this.isWorldPhase()) return;
+    for (let i = 0; i < this.remoteList.length; i++) {
+      const rc = this.remoteList[i];
+      if (!rc.hasPose || rc.disconnected) continue;
+      if (!Number.isFinite(rc.x) || !Number.isFinite(rc.z) || !Number.isFinite(rc.yaw)) continue;
+      out.push(rc.x, rc.z, rc.yaw);
+    }
+  }
+
   /** W22: true while local wreck hold applies (server wrecked, awaiting respawn). */
   get isLocalWrecked(): boolean {
     return this.localWrecked;

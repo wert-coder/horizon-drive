@@ -889,14 +889,18 @@ body.hd-wasted-active #game {
 
 .hd-wmap-canvas {
   display: block;
-  height: 100%;
   width: auto;
+  height: auto;
   max-width: 100%;
+  max-height: 100%;
   aspect-ratio: 1 / 1;
+  object-fit: contain;
   cursor: grab;
   touch-action: none;
   background: #07131f;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .hd-wmap-canvas.is-dragging {
@@ -1243,6 +1247,27 @@ body.hd-touch-enabled .hd-wmap-side .hd-wmap-hints {
     left: 8px;
     bottom: 8px;
     padding: 2px 6px;
+  }
+}
+
+/* Touch devices: 44px+ targets for map zoom/close/action controls. */
+@media (pointer: coarse) {
+  .hd-wmap-zoom {
+    gap: 6px;
+  }
+  .hd-wmap-zoom button {
+    width: 46px;
+    height: 46px;
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 20px;
+  }
+  .hd-wmap-close {
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+  .hd-wmap-btn {
+    min-height: 44px;
   }
 }
 

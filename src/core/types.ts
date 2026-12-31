@@ -446,6 +446,8 @@ export interface MenuCallbacks {
   onRaceLeave?(): void;
   /** Additive v0.8 multiplayer: lobby display-name edited locally. */
   onPlayerNameChange?(name: string): void;
+  /** Additive: open the full-screen world map from the pause menu. */
+  onOpenMap?(): void;
 }
 
 export interface RaceConnectRequest {

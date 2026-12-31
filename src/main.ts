@@ -301,7 +301,7 @@ telemetryHud.setRampMarkers(rampMarkers);
 const gps = new GpsRouter(roads);
 let gpsTimer = 0;
 
-const worldMap = new WorldMapOverlay(hudRoot, world, roads, gps, terrain.seaLevel, {
+const worldMap = new WorldMapOverlay(document.body, world, roads, gps, terrain.seaLevel, {
   onWaypointChange: (wp) => {
     const t = car.telemetry;
     const route = gps.setWaypoint(t.position.x, t.position.z, wp);
@@ -322,28 +322,57 @@ const worldMap = new WorldMapOverlay(hudRoot, world, roads, gps, terrain.seaLeve
     hud.setGpsRoute(gps.getRoute());
     hud.toastInstant('FAST TRAVELED');
   },
-  onClose: () => {
-    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
-    input.blocked = worldMap.isOpen();
-  },
+  onClose: () => closeWorldMap(),
 });
 worldMap.setRampMarkers(rampMarkers);
 worldMap.setTunnels(amalfi.tunnelInfos);
 worldMap.setUnits(settings.speedUnits ?? 'kph');
 
-function toggleWorldMap(): void {
-  if (mode !== 'playing' || mpInWorld || endless.active || circuit.active) return;
-  const open = !worldMap.isOpen();
+function worldMapAllowed(): boolean {
+  return (mode === 'playing' || mode === 'paused') && !mpInWorld && !endless.active && !circuit.active;
+}
+
+function openWorldMap(): void {
+  if (worldMap.isOpen() || !worldMapAllowed()) return;
   const t = car.telemetry;
   const yaw = Math.atan2(t.forward.x, t.forward.z);
   // Viewing the map is allowed mid-Sprint, but fast travel would cheat the
-  // timed gate run, so lock teleport travel whenever a timed run is live.
-  const travelLocked = sprint.isActive() || circuit.active || endless.active || mpInWorld || mode !== 'playing';
-  worldMap.setTravelAllowed(!travelLocked, sprint.isActive() ? 'FAST TRAVEL LOCKED · HORIZON SPRINT' : 'FAST TRAVEL LOCKED');
-  worldMap.setOpen(open, t.position.x, t.position.z, yaw);
+  // timed gate run, so lock teleport travel whenever the timed run is live.
+  const travelLocked = sprint.isActive();
+  worldMap.setTravelAllowed(
+    !travelLocked,
+    travelLocked ? 'FAST TRAVEL LOCKED · HORIZON SPRINT' : 'FAST TRAVEL LOCKED',
+  );
+  worldMap.setOpen(true, t.position.x, t.position.z, yaw);
+  hud.closeMapPeek();
+  if (mode === 'paused') menus.hide();
+  (document.activeElement as HTMLElement | null)?.blur?.();
   // The map overlay owns the keyboard while open (M/Esc close it, C centres
   // on the car, R resets the view) — never also pause, mute or reset the car.
-  input.blocked = worldMap.isOpen();
+  input.blocked = true;
+}
+
+function closeWorldMap(restorePauseMenu = true): void {
+  if (!worldMap.isOpen()) return;
+  const t = car.telemetry;
+  const yaw = Math.atan2(t.forward.x, t.forward.z);
+  worldMap.setOpen(false, t.position.x, t.position.z, yaw);
+  input.blocked = false;
+  if (!mpInWorld && !endless.active && !circuit.active) {
+    const res = gps.update(t.position.x, t.position.z);
+    hud.setGpsRoute(gps.getRoute());
+    if (res?.arrived && res.label) worldMap.clearSelection();
+  }
+  worldMap.refreshRoute();
+  if (restorePauseMenu && mode === 'paused') {
+    menus.showPause(activeRunMode());
+    audio.setPaused(true);
+  }
+}
+
+function toggleWorldMap(): void {
+  if (worldMap.isOpen()) closeWorldMap();
+  else openWorldMap();
 }
 
 hud.setOnMapClick(() => toggleWorldMap());
@@ -448,6 +477,7 @@ const menus = new Menus(
       playerName = name.slice(0, 14);
     },
     onResume: () => handleResumeRequest(),
+    onOpenMap: () => openWorldMap(),
   },
   settings,
 );
@@ -724,6 +754,7 @@ function applyCameraSettings(): void {
 
 function beginDrive(): void {
   mode = 'playing';
+  if (worldMap.isOpen()) closeWorldMap();
   wastedElapsed = 0;
   car.setWreckBrakeScale(1);
   menus.hideWasted(true);
@@ -776,6 +807,7 @@ function enterEndless(
   hud.setEndlessMap({
     fillMapPolyline: (out, range) => endless.fillMapPolyline(out, range),
     fillMapTraffic: (out) => endless.fillMapTraffic(out),
+    fillMapRivals: (out) => mp.fillMapRivals(out),
     profile: profileFor('highway', 20),
   });
   car.reset(pose.position, pose.yaw);
@@ -914,6 +946,7 @@ function enterMultiplayerWorld(): void {
     hud.setEndlessMap({
       fillMapPolyline: (out, range) => endless.fillMapPolyline(out, range),
       fillMapTraffic: (out) => endless.fillMapTraffic(out),
+      fillMapRivals: (out) => mp.fillMapRivals(out),
       profile: profileFor('highway', 20),
     });
   } else {
@@ -928,6 +961,7 @@ function enterMultiplayerWorld(): void {
       fillMapTraffic: (out) => circuit.fillMapTraffic(out),
       fillMapOutline: (out) => circuit.fillMapOutline(out),
       fillMapGates: (out) => circuit.fillMapGates(out),
+      fillMapRivals: (out) => mp.fillMapRivals(out),
       closedLoop: true,
       label: 'HORIZON RING',
     });
@@ -1078,6 +1112,7 @@ function startTimeTrial(): void {
     fillMapTraffic: (out) => circuit.fillMapTraffic(out),
     fillMapOutline: (out) => circuit.fillMapOutline(out),
     fillMapGates: (out) => circuit.fillMapGates(out),
+    fillMapRivals: (out) => mp.fillMapRivals(out),
     closedLoop: true,
     label: 'HORIZON RING',
   });
@@ -1198,10 +1233,7 @@ function activeRunMode(): 'free' | 'endless' | 'sprint' | 'time-trial' | 'race' 
 
 function pauseGame(): void {
   if (mode !== 'playing') return;
-  if (worldMap.isOpen()) {
-    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
-    input.blocked = false;
-  }
+  if (worldMap.isOpen()) closeWorldMap();
   mode = 'paused';
   menus.showPause(activeRunMode());
   audio.setPaused(true);
@@ -1211,6 +1243,7 @@ function pauseGame(): void {
 function resumeGame(): void {
   if (mode !== 'paused') return;
   mode = 'playing';
+  if (worldMap.isOpen()) closeWorldMap(false);
   menus.hide();
   audio.setPaused(false);
 }
@@ -1351,10 +1384,7 @@ function triggerGameOver(cause: string): void {
   audio.setHorn(false);
   audio.setPaused(false);
   audio.wasted();
-  if (worldMap.isOpen()) {
-    worldMap.setOpen(false, pos.x, pos.z, 0);
-    input.blocked = false;
-  }
+  if (worldMap.isOpen()) closeWorldMap(false);
   // Exterior view for the cinematic even if the player drove in cockpit view.
   chase.setCockpitActive(false);
   hud.setVisible(false);
@@ -1376,6 +1406,7 @@ function quitToTitle(saveProgress = true): void {
     mp.leave();
   }
   if (saveProgress && (mode === 'playing' || mode === 'paused')) saveGame(true);
+  if (worldMap.isOpen()) closeWorldMap(false);
   sprint.stop();
   // The title camera orbits a static-world car, so step off the endless/circuit
   // worlds after capturing progress; Continue restores from the save.
@@ -1518,12 +1549,11 @@ input.onMute = () => {
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && worldMap.isOpen()) {
     e.preventDefault();
-    worldMap.setOpen(false, car.telemetry.position.x, car.telemetry.position.z, 0);
-    input.blocked = false;
+    closeWorldMap();
     return;
   }
   if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (mode !== 'playing' || mpInWorld) return;
+    if ((mode !== 'playing' && mode !== 'paused') || mpInWorld) return;
     if (endless.active || circuit.active) {
       hud.toastInstant('MAP AVAILABLE IN FREE ROAM');
       return;
@@ -1658,6 +1688,9 @@ engine.onFrame((dt) => {
   if (simPaused) return;
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
+  // The world map is a live pause overlay: keep rendering and HUD/audio
+  // updates alive, but freeze the car, traffic, clock, stats, GPS and autosave.
+  const mapFreeze = worldMap.isOpen() && mode === 'playing';
   const night = nightAmount(sky.timeOfDay);
   const inTunnel =
     !endless.active &&
@@ -1711,32 +1744,35 @@ engine.onFrame((dt) => {
        burning/smoking while the overlay is up. */
     const playing = mode === 'playing';
     const simDt = mode === 'wasted' ? dt * WASTED_TIME_SCALE : dt;
-    // Leave-race confirmation & open world map keep the world alive with neutral controls.
-    const controls =
-      playing && !mpLeavePrompt && !resultsOpen && !worldMap.isOpen()
-        ? input.controls
-        : neutralControls;
-    stepWorldAndCar(simDt, controls, playing);
-    // Circuit time of day is fixed for the race; sky still follows the car.
-    sky.update(circuit.active ? 0 : simDt, car.telemetry.position);
+    if (!mapFreeze) {
+      // Leave-race confirmation keeps the world alive with neutral controls.
+      const controls =
+        playing && !mpLeavePrompt && !resultsOpen ? input.controls : neutralControls;
+      stepWorldAndCar(simDt, controls, playing);
+      // Circuit time of day is fixed for the race; sky still follows the car.
+      sky.update(circuit.active ? 0 : simDt, car.telemetry.position);
+    }
 
     /* onWreck flips mode to 'wasted' inside car.update; run stats freeze. */
     if (mode === 'playing') {
-      sessionTime += dt;
-      const speed = Math.max(0, car.telemetry.speedKph);
-      stats.distanceKm += (speed * dt) / 3600;
-      stats.topSpeedKph = Math.max(stats.topSpeedKph, speed);
-      if (car.telemetry.drifting) {
-        stats.driftScore += car.telemetry.slip * speed * dt * 0.25;
-      }
-      if (!endless.active && !circuit.active) {
-        gpsTimer -= dt;
-        if (gpsTimer <= 0) {
-          gpsTimer = 0.25;
-          const res = gps.update(car.telemetry.position.x, car.telemetry.position.z);
-          hud.setGpsRoute(gps.getRoute());
-          if (res?.arrived && res.label) {
-            hud.toastInstant(`ARRIVED \u00b7 ${res.label.toUpperCase()}`);
+      if (!mapFreeze) {
+        sessionTime += dt;
+        const speed = Math.max(0, car.telemetry.speedKph);
+        stats.distanceKm += (speed * dt) / 3600;
+        stats.topSpeedKph = Math.max(stats.topSpeedKph, speed);
+        if (car.telemetry.drifting) {
+          stats.driftScore += car.telemetry.slip * speed * dt * 0.25;
+        }
+        if (!endless.active && !circuit.active) {
+          gpsTimer -= dt;
+          if (gpsTimer <= 0) {
+            gpsTimer = 0.25;
+            const res = gps.update(car.telemetry.position.x, car.telemetry.position.z);
+            hud.setGpsRoute(gps.getRoute());
+            if (res?.arrived && res.label) {
+              worldMap.clearSelection();
+              hud.toastInstant(`ARRIVED \u00b7 ${res.label.toUpperCase()}`);
+            }
           }
         }
       }
@@ -1768,7 +1804,7 @@ engine.onFrame((dt) => {
       telemetryHud.setVisible(mode === 'playing' && !worldMap.isOpen());
       telemetryHud.update(dt, car.telemetry, stats.driftScore);
 
-      if (mode === 'playing' && !mpInWorld) {
+      if (mode === 'playing' && !mpInWorld && !mapFreeze) {
         autosaveTimer -= dt;
         if (autosaveTimer <= 0) {
           autosaveTimer = 20;

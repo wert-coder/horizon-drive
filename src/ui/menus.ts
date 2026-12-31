@@ -344,6 +344,13 @@ const MENU_HTML = `
                 </span>
                 <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
               </button>
+              <button type="button" class="hd-btn" data-action="map">
+                <span class="hd-btn-body">
+                  <span class="hd-btn-label">MAP</span>
+                  <span class="hd-btn-sub">AMALFI COAST &middot; FAST TRAVEL</span>
+                </span>
+                <span class="hd-btn-go" aria-hidden="true">${GO_SVG}</span>
+              </button>
               <button type="button" class="hd-btn hd-btn-endless" data-action="endless">
                 <span class="hd-btn-body">
                   <span class="hd-btn-label">ENDLESS HIGHWAY</span>
@@ -979,6 +986,7 @@ export class Menus {
   private readonly pauseEndlessBtn: HTMLButtonElement;
   private readonly pauseSprintBtn: HTMLButtonElement;
   private readonly pauseTimeTrialBtn: HTMLButtonElement;
+  private readonly pauseMapBtn: HTMLButtonElement;
   private readonly pauseRestartSub: HTMLElement;
   private readonly goRestartSub: HTMLElement;
   private readonly goRunModeEl: HTMLElement;
@@ -1131,6 +1139,7 @@ export class Menus {
     this.pauseTimeTrialBtn = this.must<HTMLButtonElement>(
       '.hd-pause [data-action="time-trial"]',
     );
+    this.pauseMapBtn = this.must<HTMLButtonElement>('.hd-pause [data-action="map"]');
     this.pauseRestartSub = this.must<HTMLElement>('[data-pause="restart-sub"]');
     this.goRestartSub = this.must<HTMLElement>('[data-go="restart-sub"]');
     this.goRunModeEl = this.must<HTMLElement>('[data-go="run-mode"]');
@@ -1350,6 +1359,9 @@ export class Menus {
           break;
         case 'resume':
           this.cb.onResume();
+          break;
+        case 'map':
+          this.cb.onOpenMap?.();
           break;
         case 'restart':
           this.cb.onRestart();
@@ -1708,6 +1720,9 @@ export class Menus {
     this.pauseSprintBtn.disabled = sprintActive;
     this.pauseTimeTrialBtn.hidden = trialActive;
     this.pauseTimeTrialBtn.disabled = trialActive;
+    const mapLocked = runMode === 'endless' || runMode === 'time-trial' || runMode === 'race';
+    this.pauseMapBtn.hidden = mapLocked;
+    this.pauseMapBtn.disabled = mapLocked;
     this.pauseRestartSub.innerHTML = endlessActive
       ? 'RESTART ENDLESS HIGHWAY'
       : sprintActive

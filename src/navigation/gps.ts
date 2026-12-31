@@ -30,6 +30,8 @@ export interface GpsRoute {
   points: Array<[number, number]>;
   /** Total remaining road distance in meters. */
   distanceM: number;
+  /** True when no road path exists and the route falls back to a direct line. */
+  offRoad?: boolean;
 }
 
 interface GraphNode {
@@ -191,6 +193,7 @@ export class GpsRouter {
         waypoint,
         points: [[fromX, fromZ], [waypoint.x, waypoint.z]],
         distanceM: Math.hypot(waypoint.x - fromX, waypoint.z - fromZ),
+        offRoad: true,
       };
     }
 
@@ -254,6 +257,7 @@ export class GpsRouter {
         waypoint,
         points: [[fromX, fromZ], [waypoint.x, waypoint.z]],
         distanceM: Math.hypot(waypoint.x - fromX, waypoint.z - fromZ),
+        offRoad: true,
       };
     }
 
@@ -359,8 +363,17 @@ export class GpsRouter {
           bestD2 = d2;
           bx = pt.x;
           bz = pt.z;
-          const next = samples[(i + 1) % samples.length].point;
-          yaw = Math.atan2(next.x - pt.x, next.z - pt.z);
+          if (samples.length < 2) {
+            yaw = 0;
+          } else if (!sp.closed && i === samples.length - 1) {
+            // Open splines have no wrap-around edge: head into the last
+            // sample from the previous one instead of pointing back to start.
+            const prev = samples[i - 1].point;
+            yaw = Math.atan2(pt.x - prev.x, pt.z - prev.z);
+          } else {
+            const next = samples[(i + 1) % samples.length].point;
+            yaw = Math.atan2(next.x - pt.x, next.z - pt.z);
+          }
         }
       }
     }

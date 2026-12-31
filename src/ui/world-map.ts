@@ -89,6 +89,10 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function sameWaypoint(a: GpsWaypoint, b: GpsWaypoint): boolean {
+  return a === b || (a.label === b.label && a.x === b.x && a.z === b.z);
+}
+
 export class WorldMapOverlay {
   private readonly root: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -125,6 +129,7 @@ export class WorldMapOverlay {
   private cy = BASEMAP_RES * 0.5;
 
   // Pointer interaction state.
+  private readonly pointers = new Map<number, { x: number; y: number }>();
   private dragging = false;
   private dragMoved = false;
   private dragId = -1;
@@ -132,9 +137,18 @@ export class WorldMapOverlay {
   private dragStartY = 0;
   private dragCx = 0;
   private dragCy = 0;
+  private pinching = false;
+  private pinchDist = 0;
+  private gestureMidX = 0;
+  private gestureMidY = 0;
+  private lastTapTime = 0;
+  private lastTapX = 0;
+  private lastTapY = 0;
   private cursorX = 0;
   private cursorZ = 0;
   private cursorActive = false;
+  /** Pin/label/route scale in 1536-canvas units so phone labels stay legible. */
+  private uiScale = 1;
 
   constructor(
     parent: HTMLElement,
@@ -246,8 +260,8 @@ export class WorldMapOverlay {
 
     this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
     this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
-    this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
-    this.canvas.addEventListener('pointercancel', (e) => this.onPointerUp(e));
+    this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e, false));
+    this.canvas.addEventListener('pointercancel', (e) => this.onPointerUp(e, true));
     this.canvas.addEventListener('pointerleave', () => {
       this.cursorActive = false;
       this.updateCursorReadout();
@@ -325,17 +339,42 @@ export class WorldMapOverlay {
     this.playerZ = pz;
     this.playerYaw = yaw;
     this.root.classList.toggle('is-open', open);
-    this.dragging = false;
-    this.dragId = -1;
+    this.clearPointers();
     if (open) {
       if (!this.basemap) this.bakeBasemap();
-      this.lastRoute = this.gps.getRoute();
-      this.selected = this.gps.getWaypoint() ?? this.selected;
+      const active = this.gps.getWaypoint();
+      const route = this.gps.getRoute();
+      this.selected = active;
+      this.lastRoute = route && active && sameWaypoint(route.waypoint, active) ? route : null;
       this.resetView();
       this.syncFooter();
       this.updateCursorReadout();
+      this.updateUiScale();
       this.render();
+    } else {
+      const active = this.gps.getWaypoint();
+      const route = this.gps.getRoute();
+      this.lastRoute = route && active && sameWaypoint(route.waypoint, active) ? route : null;
+      this.syncFooter();
     }
+  }
+
+  /** Clear the selected destination (arrival / waypoint cleared while closed). */
+  clearSelection(): void {
+    this.selected = null;
+    this.lastRoute = null;
+    this.syncFooter();
+    if (this.open) this.render();
+  }
+
+  /** Refresh the cached route/footer from the live GPS state (map close). */
+  refreshRoute(): void {
+    const active = this.gps.getWaypoint();
+    const route = this.gps.getRoute();
+    this.lastRoute = route && active && sameWaypoint(route.waypoint, active) ? route : null;
+    if (this.selected && !active) this.selected = null;
+    this.syncFooter();
+    if (this.open) this.render();
   }
 
   // ------------------------------------------------------------ projection
@@ -421,12 +460,30 @@ export class WorldMapOverlay {
     return this.baseToWorld(bx, by);
   }
 
+  /** Displayed CSS side of the square canvas (letterboxed inside its box). */
+  private canvasCssSide(): number {
+    const rect = this.canvas.getBoundingClientRect();
+    return Math.max(1, Math.min(rect.width, rect.height));
+  }
+
   private clientToCanvas(clientX: number, clientY: number): [number, number] {
     const rect = this.canvas.getBoundingClientRect();
+    const side = Math.max(1, Math.min(rect.width, rect.height));
+    const left = rect.left + (rect.width - side) * 0.5;
+    const top = rect.top + (rect.height - side) * 0.5;
     return [
-      ((clientX - rect.left) / Math.max(1, rect.width)) * CANVAS_RES,
-      ((clientY - rect.top) / Math.max(1, rect.height)) * CANVAS_RES,
+      ((clientX - left) / side) * CANVAS_RES,
+      ((clientY - top) / side) * CANVAS_RES,
     ];
+  }
+
+  private updateUiScale(): void {
+    const side = this.canvasCssSide();
+    if (side <= 1) return;
+    // Keep pin labels at >= 12 CSS px at every viewport size, including
+    // phones/tablets where the square map is only a few hundred px wide.
+    const cssPerLogical = side / CANVAS_RES;
+    this.uiScale = clamp(12 / (21 * cssPerLogical), 1, 4);
   }
 
   private toLatLon(x: number, z: number): [number, number] {
@@ -514,25 +571,80 @@ export class WorldMapOverlay {
 
   // ------------------------------------------------------------ interaction
 
+  private clearPointers(): void {
+    this.pointers.clear();
+    this.dragging = false;
+    this.pinching = false;
+    this.dragId = -1;
+    this.dragMoved = false;
+    this.lastTapTime = 0;
+    this.canvas.classList.remove('is-dragging');
+  }
+
+  /** Update gestureMidX/Y to the midpoint of the first two active pointers. */
+  private gestureDistance(): number {
+    let ax = 0;
+    let ay = 0;
+    let bx = 0;
+    let by = 0;
+    let n = 0;
+    for (const p of this.pointers.values()) {
+      if (n === 0) {
+        ax = p.x;
+        ay = p.y;
+      } else if (n === 1) {
+        bx = p.x;
+        by = p.y;
+      }
+      n += 1;
+      if (n === 2) break;
+    }
+    if (n < 2) return 0;
+    this.gestureMidX = (ax + bx) * 0.5;
+    this.gestureMidY = (ay + by) * 0.5;
+    return Math.hypot(bx - ax, by - ay);
+  }
+
   private onPointerDown(e: PointerEvent): void {
     if (!this.open || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    this.dragging = true;
-    this.dragMoved = false;
-    this.dragId = e.pointerId;
-    this.dragStartX = e.clientX;
-    this.dragStartY = e.clientY;
-    this.dragCx = this.cx;
-    this.dragCy = this.cy;
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
       /* synthetic pointer */
     }
-    this.canvas.classList.add('is-dragging');
+    if (this.pointers.size === 1) {
+      this.pinching = false;
+      this.dragging = true;
+      this.dragMoved = false;
+      this.dragId = e.pointerId;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.dragCx = this.cx;
+      this.dragCy = this.cy;
+      this.canvas.classList.add('is-dragging');
+      return;
+    }
+    // Second finger: switch from single-pointer drag to pinch-zoom. The
+    // gesture never resolves into a tap/selection on release.
+    this.dragging = false;
+    this.dragId = -1;
+    this.dragMoved = true;
+    this.canvas.classList.remove('is-dragging');
+    if (this.pointers.size === 2) {
+      const dist = this.gestureDistance();
+      this.pinchDist = Math.max(1, dist);
+      this.pinching = true;
+    }
   }
 
   private onPointerMove(e: PointerEvent): void {
     if (!this.open) return;
+    const tracked = this.pointers.get(e.pointerId);
+    if (tracked) {
+      tracked.x = e.clientX;
+      tracked.y = e.clientY;
+    }
     const [cxs, cys] = this.clientToCanvas(e.clientX, e.clientY);
     const [wx, wz] = this.screenToWorld(cxs, cys);
     this.cursorX = wx;
@@ -540,13 +652,25 @@ export class WorldMapOverlay {
     this.cursorActive = true;
     this.updateCursorReadout();
 
+    if (this.pinching && this.pointers.size >= 2) {
+      const dist = this.gestureDistance();
+      if (dist > 0 && this.pinchDist > 0) {
+        const ratio = dist / this.pinchDist;
+        if (Math.abs(ratio - 1) > 0.002) {
+          const [mx, my] = this.clientToCanvas(this.gestureMidX, this.gestureMidY);
+          this.zoomAt(mx, my, ratio);
+        }
+        this.pinchDist = dist;
+      }
+      return;
+    }
+
     if (!this.dragging || e.pointerId !== this.dragId) return;
     const dxCss = e.clientX - this.dragStartX;
     const dyCss = e.clientY - this.dragStartY;
     if (!this.dragMoved && Math.hypot(dxCss, dyCss) > 4) this.dragMoved = true;
     if (!this.dragMoved) return;
-    const rect = this.canvas.getBoundingClientRect();
-    const k = CANVAS_RES / Math.max(1, rect.width);
+    const k = CANVAS_RES / this.canvasCssSide();
     const halfView = CANVAS_RES * 0.5 / this.scale;
     if (halfView >= BASEMAP_RES * 0.5) return;
     this.cx = clamp(this.dragCx - (dxCss * k) / this.scale, halfView, BASEMAP_RES - halfView);
@@ -555,24 +679,80 @@ export class WorldMapOverlay {
     this.render();
   }
 
-  private onPointerUp(e: PointerEvent): void {
-    if (!this.dragging || e.pointerId !== this.dragId) return;
-    this.dragging = false;
-    this.dragId = -1;
-    this.canvas.classList.remove('is-dragging');
+  private onPointerUp(e: PointerEvent, cancelled: boolean): void {
+    const tracked = this.pointers.delete(e.pointerId);
     try {
       this.canvas.releasePointerCapture(e.pointerId);
     } catch {
       /* synthetic pointer */
     }
-    if (!this.dragMoved) this.selectAtClient(e.clientX, e.clientY);
+    if (!tracked) return;
+
+    if (this.pointers.size >= 2) {
+      // One finger of a multi-touch pinch lifted; keep zooming with the rest.
+      const dist = this.gestureDistance();
+      if (dist > 0) this.pinchDist = dist;
+      return;
+    }
+    if (this.pointers.size === 1) {
+      if (this.pinching) {
+        // Pinch reduced to one finger: continue as a drag from its position.
+        this.pinching = false;
+        const entry = this.pointers.entries().next().value as [number, { x: number; y: number }];
+        this.dragging = true;
+        this.dragMoved = true;
+        this.dragId = entry[0];
+        this.dragStartX = entry[1].x;
+        this.dragStartY = entry[1].y;
+        this.dragCx = this.cx;
+        this.dragCy = this.cy;
+        this.canvas.classList.add('is-dragging');
+      }
+      return;
+    }
+
+    // Last pointer released.
+    const wasDragId = this.dragId;
+    const wasDragging = this.dragging;
+    const wasPinching = this.pinching;
+    this.dragging = false;
+    this.pinching = false;
+    this.dragId = -1;
+    this.canvas.classList.remove('is-dragging');
+    if (wasPinching || cancelled || !wasDragging || e.pointerId !== wasDragId) {
+      this.dragMoved = false;
+      return;
+    }
+    if (this.dragMoved) {
+      this.dragMoved = false;
+      return;
+    }
+
+    // Tap: double-tap (touch/pen) zooms ×2 at the point, otherwise selects.
+    const now = performance.now();
+    const touchLike = e.pointerType !== 'mouse';
+    if (
+      touchLike &&
+      this.lastTapTime > 0 &&
+      now - this.lastTapTime <= 300 &&
+      Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY) <= 28
+    ) {
+      this.lastTapTime = 0;
+      const [tx, ty] = this.clientToCanvas(e.clientX, e.clientY);
+      this.zoomAt(tx, ty, 2);
+      return;
+    }
+    this.lastTapTime = touchLike ? now : 0;
+    this.lastTapX = e.clientX;
+    this.lastTapY = e.clientY;
+    this.selectAtClient(e.clientX, e.clientY);
   }
 
   private selectAtClient(clientX: number, clientY: number): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const k = CANVAS_RES / Math.max(1, rect.width);
+    const k = CANVAS_RES / this.canvasCssSide();
     const [px, py] = this.clientToCanvas(clientX, clientY);
-    const hitR = 15 * k;
+    const hitCss = Math.min(25, 15 + 8 * Math.max(0, this.uiScale - 1));
+    const hitR = hitCss * k;
     let snapped: MapLandmark | null = null;
     let best = hitR;
     for (const pin of this.pins) {
@@ -622,6 +802,9 @@ export class WorldMapOverlay {
     idx = idx < 0 ? (dir > 0 ? 0 : this.pins.length - 1) : (idx + dir + this.pins.length) % this.pins.length;
     const pin = this.pins[idx];
     this.selected = { x: pin.x, z: pin.z, label: pin.name, kind: pin.kind };
+    if (this.lastRoute && !sameWaypoint(this.lastRoute.waypoint, this.selected)) {
+      this.lastRoute = null;
+    }
     const [bx, by] = this.worldToBase(pin.x, pin.z);
     this.cx = bx;
     this.cy = by;
@@ -699,7 +882,10 @@ export class WorldMapOverlay {
   };
 
   private onResize = (): void => {
-    if (this.open) this.updateScaleBar();
+    if (!this.open) return;
+    this.updateUiScale();
+    this.updateScaleBar();
+    this.render();
   };
 
   // ------------------------------------------------------------ chrome sync
@@ -735,7 +921,8 @@ export class WorldMapOverlay {
 
   private updateScaleBar(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = rect.width > 0 ? rect.width : 560;
+    const side = Math.min(rect.width, rect.height);
+    const cssW = side > 0 ? side : 560;
     const size = this.world.size || 6400;
     const cssPxPerMeter = (this.scale * (cssW / CANVAS_RES)) * (BASEMAP_RES / size);
     const candidates = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
@@ -756,12 +943,27 @@ export class WorldMapOverlay {
     this.btnTravel.disabled = !this.selected || !this.travelAllowed;
     this.btnTravel.textContent = this.travelAllowed ? 'Fast Travel' : 'Fast Travel locked';
     this.btnTravel.title = this.travelAllowed ? 'Teleport to the selected road point [F]' : this.travelReason || 'Fast travel is unavailable in this mode';
-    const route = this.lastRoute ?? this.gps.getRoute();
+    const activeRoute = this.gps.getRoute();
+    const route =
+      this.selected && this.lastRoute && sameWaypoint(this.lastRoute.waypoint, this.selected)
+        ? this.lastRoute
+        : this.selected && activeRoute && sameWaypoint(activeRoute.waypoint, this.selected)
+          ? activeRoute
+          : null;
     if (this.selected) {
-      const dist = route?.distanceM ?? Math.hypot(this.selected.x - this.playerX, this.selected.z - this.playerZ);
+      const straight = Math.hypot(this.selected.x - this.playerX, this.selected.z - this.playerZ);
+      const dist = route?.distanceM ?? straight;
       this.titleEl.textContent = this.selected.label.toUpperCase();
-      this.subEl.textContent = `${KIND_LABELS[this.selected.kind]} · ${this.formatDist(dist)} by road`;
-      this.etaEl.textContent = route ? `${this.formatEta(route.distanceM)} · ${this.formatDist(route.distanceM)}` : '—';
+      if (route && !route.offRoad) {
+        this.subEl.textContent = `${KIND_LABELS[this.selected.kind]} · ${this.formatDist(dist)} by road`;
+        this.etaEl.textContent = `${this.formatEta(route.distanceM)} · ${this.formatDist(route.distanceM)}`;
+      } else if (route?.offRoad) {
+        this.subEl.textContent = `${KIND_LABELS[this.selected.kind]} · ${this.formatDist(dist)} direct · no road link`;
+        this.etaEl.textContent = `DIRECT · ${this.formatDist(route.distanceM)}`;
+      } else {
+        this.subEl.textContent = `${KIND_LABELS[this.selected.kind]} · ${this.formatDist(straight)} direct · set route for road distance`;
+        this.etaEl.textContent = `DIRECT · ${this.formatDist(straight)}`;
+      }
     } else {
       this.titleEl.textContent = 'NO DESTINATION SELECTED';
       this.subEl.textContent = this.travelAllowed
@@ -779,6 +981,8 @@ export class WorldMapOverlay {
   private render(): void {
     const ctx = this.ctx;
     const C = CANVAS_RES;
+    this.updateUiScale();
+    const u = this.uiScale;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#06121d';
     ctx.fillRect(0, 0, C, C);
@@ -805,8 +1009,13 @@ export class WorldMapOverlay {
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, C, C);
 
-    // 2) Active GPS route ribbon.
-    const route = this.gps.getRoute();
+    // 2) Active GPS route ribbon (dashed when it is a direct off-road link).
+    // Hide a stale route when the inspected selection has moved to another pin.
+    const liveRoute = this.gps.getRoute();
+    const route =
+      liveRoute && (!this.selected || sameWaypoint(liveRoute.waypoint, this.selected))
+        ? liveRoute
+        : null;
     if (route && route.points.length >= 2) {
       ctx.save();
       ctx.beginPath();
@@ -817,14 +1026,15 @@ export class WorldMapOverlay {
       }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      ctx.setLineDash(route.offRoad ? [15 * u, 11 * u] : []);
       ctx.strokeStyle = 'rgba(4, 12, 20, 0.72)';
-      ctx.lineWidth = 13;
+      ctx.lineWidth = 13 * u;
       ctx.stroke();
       ctx.strokeStyle = 'rgba(34, 211, 238, 0.42)';
-      ctx.lineWidth = 9.5;
+      ctx.lineWidth = 9.5 * u;
       ctx.stroke();
       ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = 4.4;
+      ctx.lineWidth = 4.4 * u;
       ctx.stroke();
       ctx.restore();
     }
@@ -832,13 +1042,15 @@ export class WorldMapOverlay {
     // 3) Pins + labels in constant screen-size typography. Icons reserve
     // their own boxes first, then labels try above/below/left/right and skip
     // when every slot collides, so dense towns and tunnels never overprint.
-    const fontPx = 21;
+    const fontPx = 21 * u;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
+    const cullX = 80 * u;
+    const cullY = 40 * u;
     const visible: Array<{ pin: MapLandmark; sx: number; sy: number }> = [];
     for (const pin of this.pins) {
       const [sx, sy] = this.worldToScreen(pin.x, pin.z);
-      if (sx < -80 || sy < -40 || sx > C + 80 || sy > C + 40) continue;
+      if (sx < -cullX || sy < -cullY || sx > C + cullX || sy > C + cullY) continue;
       visible.push({ pin, sx, sy });
       const col = KIND_COLORS[pin.kind];
       ctx.save();
@@ -846,34 +1058,34 @@ export class WorldMapOverlay {
       if (pin.kind === 'ramp') {
         ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.moveTo(0, -11);
-        ctx.lineTo(10, 8);
-        ctx.lineTo(0, 3);
-        ctx.lineTo(-10, 8);
+        ctx.moveTo(0, -11 * u);
+        ctx.lineTo(10 * u, 8 * u);
+        ctx.lineTo(0, 3 * u);
+        ctx.lineTo(-10 * u, 8 * u);
         ctx.closePath();
         ctx.fill();
         ctx.strokeStyle = '#05070c';
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.4 * u;
         ctx.stroke();
       } else if (pin.kind === 'tunnel') {
         ctx.fillStyle = '#141b26';
         ctx.strokeStyle = col;
-        ctx.lineWidth = 3.4;
+        ctx.lineWidth = 3.4 * u;
         ctx.beginPath();
-        ctx.arc(0, 0, 10, Math.PI, 0, false);
-        ctx.lineTo(10, 8);
-        ctx.lineTo(-10, 8);
+        ctx.arc(0, 0, 10 * u, Math.PI, 0, false);
+        ctx.lineTo(10 * u, 8 * u);
+        ctx.lineTo(-10 * u, 8 * u);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       } else {
-        const r = pin.kind === 'town' ? 10.5 : 8.5;
+        const r = (pin.kind === 'town' ? 10.5 : 8.5) * u;
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#05070c';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 3 * u;
         ctx.stroke();
       }
       ctx.restore();
@@ -892,7 +1104,7 @@ export class WorldMapOverlay {
     visible.sort((p, q) => (kindRank[p.pin.kind] ?? 8) - (kindRank[q.pin.kind] ?? 8));
     const occupied: Array<[number, number, number, number]> = [];
     for (const v of visible) {
-      occupied.push([v.sx - 12, v.sy - 12, v.sx + 12, v.sy + 12]);
+      occupied.push([v.sx - 12 * u, v.sy - 12 * u, v.sx + 12 * u, v.sy + 12 * u]);
     }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
@@ -900,25 +1112,26 @@ export class WorldMapOverlay {
     for (const v of visible) {
       const { pin, sx, sy } = v;
       const isTunnel = pin.kind === 'tunnel';
-      const size = isTunnel ? fontPx - 3 : fontPx;
+      const size = isTunnel ? fontPx - 3 * u : fontPx;
       ctx.font = `700 ${size}px "Helvetica Neue", Arial, sans-serif`;
       const tw = ctx.measureText(pin.name).width;
       const slots: ReadonlyArray<[number, number]> = [
-        [0, -(isTunnel ? 17 : 18)],
-        [0, 27 + size * 0.72],
-        [19 + tw * 0.5, 6],
-        [-(19 + tw * 0.5), 6],
-        [0, -(45 + size * 0.72)],
-        [0, 50 + size * 1.44],
+        [0, -(isTunnel ? 17 : 18) * u],
+        [0, 27 * u + size * 0.72],
+        [19 * u + tw * 0.5, 6 * u],
+        [-(19 * u + tw * 0.5), 6 * u],
+        [0, -(45 * u + size * 0.72)],
+        [0, 50 * u + size * 1.44],
       ];
       for (const [ox, oy] of slots) {
         const cx = sx + ox;
         const baseline = sy + oy;
-        const left = cx - tw * 0.5 - 5;
-        const right = cx + tw * 0.5 + 5;
-        const top = baseline - size - 3;
-        const bottom = baseline + 5;
-        if (left < 6 || right > C - 6 || top < 6 || bottom > C - 6) continue;
+        const left = cx - tw * 0.5 - 5 * u;
+        const right = cx + tw * 0.5 + 5 * u;
+        const top = baseline - size - 3 * u;
+        const bottom = baseline + 5 * u;
+        const edge = 6 * u;
+        if (left < edge || right > C - edge || top < edge || bottom > C - edge) continue;
         let collides = false;
         for (const r of occupied) {
           if (left < r[2] && right > r[0] && top < r[3] && bottom > r[1]) {
@@ -930,7 +1143,7 @@ export class WorldMapOverlay {
         occupied.push([left, top, right, bottom]);
         ctx.textAlign = 'center';
         ctx.strokeStyle = 'rgba(4, 9, 15, 0.92)';
-        ctx.lineWidth = 5.5;
+        ctx.lineWidth = 5.5 * u;
         ctx.strokeText(pin.name, cx, baseline);
         ctx.fillStyle = isTunnel ? '#fde68a' : pin.kind === 'town' ? '#ffd9a8' : '#f8fafc';
         ctx.fillText(pin.name, cx, baseline);
@@ -944,21 +1157,21 @@ export class WorldMapOverlay {
       ctx.save();
       ctx.translate(wx, wy);
       ctx.strokeStyle = 'rgba(34, 211, 238, 0.95)';
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = 4.5 * u;
       ctx.beginPath();
-      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.arc(0, 0, 24 * u, 0, Math.PI * 2);
       ctx.stroke();
       ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.5 * u;
       ctx.beginPath();
-      ctx.arc(0, 0, 34, 0, Math.PI * 2);
+      ctx.arc(0, 0, 34 * u, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = '#22d3ee';
       ctx.beginPath();
-      ctx.moveTo(0, -13);
-      ctx.lineTo(11, 0);
-      ctx.lineTo(0, 13);
-      ctx.lineTo(-11, 0);
+      ctx.moveTo(0, -13 * u);
+      ctx.lineTo(11 * u, 0);
+      ctx.lineTo(0, 13 * u);
+      ctx.lineTo(-11 * u, 0);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -970,15 +1183,15 @@ export class WorldMapOverlay {
     ctx.translate(px, py);
     ctx.rotate(-this.playerYaw + Math.PI);
     ctx.beginPath();
-    ctx.moveTo(0, -18);
-    ctx.lineTo(12, 13);
-    ctx.lineTo(0, 6);
-    ctx.lineTo(-12, 13);
+    ctx.moveTo(0, -18 * u);
+    ctx.lineTo(12 * u, 13 * u);
+    ctx.lineTo(0, 6 * u);
+    ctx.lineTo(-12 * u, 13 * u);
     ctx.closePath();
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.strokeStyle = '#ff5e2b';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4 * u;
     ctx.lineJoin = 'round';
     ctx.stroke();
     ctx.restore();
