@@ -1,7 +1,9 @@
 # Handoff — player-car render glitch fix (`fix/player-car-glitch`)
 
 Date: 2026-12-31. Status: **merged to `main` (fast-forward `12543dc`,
-combined main `ccbe0d8`); not yet deployed — awaiting deploy approval.**
+combined main `ccbe0d8`) and deployed (Worker
+`7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle `assets/index-BbYg288j.js` +
+`index-BmC11Y7k.css`, 10 live suites green).**
 Base: `main` @ `8c9564f` (docs
 after the `integrate/mp-ui-map-polish` deploy). User brief: fix the
 glitching of the player's car in the driving game — find the actual root
@@ -148,6 +150,10 @@ anti-cheat rules and worker were not modified on this branch.
   `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`; `qa:race`
   125/125 incl. smoothness checks, `qa:audio` 35/35, `qa:smoke` PASS,
   `qa:crash` 11/11, `qa:damage` 54/54).
-- Not yet deployed; production remains on `8c9564f` /
-  `assets/index-DALyHb_k.js` until deploy approval.
+- Deployed 2026-12-31 from `ccbe0d8` / `3fcaf1b`: `npm run deploy` exit 0,
+  Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live HTML serves
+  `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`; 10 live suites
+  green with 0 console issues (`qa:aaa` 22/22, `qa:smoke`, `qa:crash` 11/11,
+  `qa:sprint`, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21,
+  `qa:mobile` 20/20, `qa:damage` 54/54, `qa:audio` 35/35).
 - PF-00 perf gate was not touched by this branch.

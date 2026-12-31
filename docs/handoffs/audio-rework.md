@@ -3,7 +3,8 @@
 Status: **implemented on `feat/audio-rework` (`f4c465a`, branched from
 `main` `2b03a29`); merged into `integrate/audio-v2` from `main` `8c9564f`
 and verified on the integration build; merged to `main` in `ccbe0d8`;
-not yet deployed — awaiting deploy approval.** No npm packages, remote
+deployed 2026-12-31 (Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle
+`assets/index-BbYg288j.js` + `index-BmC11Y7k.css`).** No npm packages, remote
 assets or runtime network calls were added; everything is synthesised in
 the existing procedural WebAudio graph of `src/audio/engine-audio.ts`.
 Public API (`init`, `update`, `crash`, `gameOver`, `wasted`, `gate`,
@@ -162,8 +163,12 @@ ramps and pre-allocated readout fields.
   fast-forward `12543dc`); combined main build verified: `assets/index-BbYg288j.js`
   + `assets/index-BmC11Y7k.css`, `qa:audio` **35/35**, `qa:race`
   **125/125**, `qa:smoke` PASS, `qa:crash` 11/11, `qa:damage` 54/54.
-- Still open: deploy approval (`npm run deploy` + live QA). Production
-  remains on `8c9564f` / `assets/index-DALyHb_k.js`.
+- Deployed 2026-12-31 from `ccbe0d8` / `3fcaf1b`: `npm run deploy` exit 0,
+  Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live QA 10/10 suites green
+  with 0 console issues (`qa:audio` **35/35**, 0 warnings; `qa:aaa` 22/22,
+  `qa:smoke`, `qa:crash` 11/11, `qa:sprint`, `qa:garage` 20/20,
+  `qa:circuit` 35/35, `qa:preview` 21/21, `qa:mobile` 20/20, `qa:damage`
+  54/54).
 - `qa:audio` requires a prior `npm run build` and a preview server (default
   URL `http://127.0.0.1:4173/`, or pass `:4185/` if previewing there). Run
   serially on an idle machine: the live-drive / pause / mute windows still

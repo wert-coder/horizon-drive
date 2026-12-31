@@ -1218,11 +1218,11 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       11/11, sprint, garage 20/20, circuit 35/35, preview 21/21)
 - [x] AUDIO-01 audio rework on `integrate/audio-v2` (merged from
       `feat/audio-rework` onto `main` `8c9564f`; merged to `main` in
-      `ccbe0d8`, verified on the combined build — awaiting deploy — see
-      § Procedural audio rework below)
+      `ccbe0d8`, verified on the combined build and deployed 2026-12-31 —
+      see § Procedural audio rework below)
 - [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)
 
-## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, merged to `main` in `12543dc` / `ccbe0d8`, awaiting deploy)
+## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, merged to `main` in `12543dc` / `ccbe0d8`, deployed)
 
 - [x] GLITCH-01 root-cause empirically: `Engine.start()` used
       `performance.now()` at rAF callback time instead of the rAF `time`
@@ -1250,8 +1250,10 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       on top (`main` combined build `assets/index-BbYg288j.js` +
       `index-BmC11Y7k.css`, `qa:race` 125/125 incl. smoothness, `qa:audio`
       35/35, `qa:smoke` / `qa:crash` / `qa:damage` green)
-- [ ] DEPLOY — awaiting user approval; production remains on `8c9564f` /
-      `assets/index-DALyHb_k.js`
+- [x] DEPLOY — `npm run deploy` from `ccbe0d8` / `3fcaf1b` exit 0; Worker
+      `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live 10/10 suites green
+      (aaa 22/22, smoke, crash 11/11, sprint, garage 20/20, circuit 35/35,
+      preview 21/21, mobile 20/20, damage 54/54, audio 35/35)
 - [ ] NET-01 follow-up (separate, not fixed here): server pose-budget
       (`maxForwardStepMeters` 34 m, `refillPoseBudget`/`poseStepAllowed`,
       `advanceRacerProgress`) permanently rejects a single >34 m state step
@@ -1259,13 +1261,14 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       pose/progress while the predicted local car keeps driving smoothly;
       needs a bounded stall catch-up design reviewed against raw QA
 
-## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, merged to `main` in `ccbe0d8`, awaiting deploy)
+## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, merged to `main` in `ccbe0d8`, deployed 2026-12-31)
 
 Handoff: `docs/handoffs/audio-rework.md`. Branch `feat/audio-rework`
 (`f4c465a`, base `main` `2b03a29`) merged into `integrate/audio-v2`
 (`fc8a52a`) from `main` `8c9564f` (includes mp/ui/map polish, broadcast
-restyle and solo damage tuning); merged to `main` in `ccbe0d8`. Not yet
-deployed — production remains on `8c9564f` / `assets/index-DALyHb_k.js`.
+restyle and solo damage tuning); merged to `main` in `ccbe0d8`; deployed
+2026-12-31 (Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle
+`assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`).
 
 - [x] AR-01 Procedural engine rev/load model (`src/audio/engine-audio.ts`):
       three detuned harmonic voices + sub + combustion burble, four-pole
@@ -1302,5 +1305,6 @@ deployed — production remains on `8c9564f` / `assets/index-DALyHb_k.js`.
       `assets/index-BmC11Y7k.css`); `qa:audio` **35/35**; `qa:race`
       **125/125**; `qa:smoke` PASS, `qa:crash` 11/11, `qa:damage` 54/54
 - [x] MERGE — `integrate/audio-v2` merged to `main` in `ccbe0d8`
-- [ ] DEPLOY — awaiting user approval; production remains on `8c9564f` /
-      `assets/index-DALyHb_k.js`
+- [x] DEPLOY — `npm run deploy` from `ccbe0d8` / `3fcaf1b` exit 0; Worker
+      `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live `qa:audio` 35/35 + 10/10
+      suites green, 0 console issues

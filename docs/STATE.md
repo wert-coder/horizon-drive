@@ -59,7 +59,7 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `docs/plans/crash-slowmo-wasted.md`, handoff
   `docs/handoffs/crash-slowmo-wasted.md`.
 
-**After v0.9.0 — merged to `main` (awaiting deploy) and in-progress branches:**
+**After v0.9.0 — merged and deployed 2026-12-31 (`ccbe0d8` / `3fcaf1b`), plus in-progress branches:**
 
 - `integrate/mp-ui-map-polish` (2026-12-31, **merged to `main` `232868e`
   and deployed** — Worker `ee5e003c-b943-4da6-938b-7d75afc79d43`, bundle
@@ -80,7 +80,9 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `qa:crash` 11/11, `qa:sprint`, `qa:garage` 20/20, `qa:circuit` 35/35,
   `qa:preview` 21/21. Handoff `docs/handoffs/mp-ui-map-polish.md`.
 - `fix/player-car-glitch` (2026-12-31, **merged to `main` in `12543dc` /
-  `ccbe0d8`; not yet deployed**) — player-car/camera glitch root cause
+  `ccbe0d8` and deployed** — Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`,
+  bundle `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`, 10 live
+  suites green) — player-car/camera glitch root cause
   was frame-loop timestamp jitter, not network: `Engine.start()` sampled
   `performance.now()` instead of the rAF `time` argument (engine dt
   alternated 13–20 ms around the 120 Hz step), which the fixed-step
@@ -99,8 +101,10 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `assets/index-BmC11Y7k.css`). Follow-up documented: server pose-budget
   stall after a >34 m single step (long blackout at speed). Handoff
   `docs/handoffs/player-car-glitch.md`.
-- `integrate/audio-v2` (2026-12-31, **merged to `main` in `ccbe0d8`; not
-  yet deployed**) — `feat/audio-rework`
+- `integrate/audio-v2` (2026-12-31, **merged to `main` in `ccbe0d8` and
+  deployed** — Worker `7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle
+  `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`, live
+  `qa:audio` 35/35, 10 live suites green) — `feat/audio-rework`
   procedural engine rev / speed / crash audio rework rebuilt on the
   existing procedural WebAudio graph (`src/audio/engine-audio.ts`) +
   `qa:audio` (35/35, 0 console errors) and additive `__HD__.audioDebug()`
@@ -770,7 +774,7 @@ not deployed — production stays v0.7.0 until the v0.8.0 release).
   pause bus. W14 damage layer: rough running/pitch/gain by stage, boost gain
   scaled by health, misfire pops, critical chime, fire crackle, Game Over
   stinger, crash crunch scaled by HP loss. **After v0.9.0 (`integrate/audio-v2`,
-  merged to `main` in `ccbe0d8`, awaiting deploy):** procedural audio rework adds neutral free-rev,
+  merged to `main` in `ccbe0d8`, deployed 2026-12-31):** procedural audio rework adds neutral free-rev,
   launch clutch slip, upshift dip/pop and downshift rev-match blip,
   per-vehicle profiles, wind/tyre/surface/skid/boost/blow-off motion layers,
   full crash material matrix + crash limiter/polyphony budget, pause
@@ -902,8 +906,11 @@ integration, QA and commits.
    (verified on the integration build: `check`, `check:worker`,
    `test:worker` 2/2, `build`, `qa:audio` 35/35 twice, `qa:race` 119/119,
    16-suite serial matrix green; combined main build `qa:audio` 35/35,
-   `qa:race` 125/125 — awaiting deploy approval), alongside the
-   `fix/player-car-glitch` frame-pacing fix (`12543dc`); PF-00 perf baseline harness
+   `qa:race` 125/125; deployed 2026-12-31 — Worker
+   `7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle
+   `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`, 10 live suites
+   green), alongside the `fix/player-car-glitch` frame-pacing fix
+   (`12543dc`, same deploy); PF-00 perf baseline harness
    (`feat/perf-pf00`) and M8 RC-01 road-character contract
    + vertical state machine (`feat/road-character-rc01`) are in progress on
    feature branches; next in the recommended order are M8 RC-02/RC-03 (Free Roam
