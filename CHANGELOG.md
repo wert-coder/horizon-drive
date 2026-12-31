@@ -62,6 +62,24 @@ Procedural engine rev, speed and crash audio rework, plus the headless
 - Docs: `docs/handoffs/audio-rework.md`, `docs/QA.md`, `docs/STATE.md`,
   `docs/TASKS.md`.
 
+### Fixed
+
+- **Multiplayer delivery-stall pose catch-up** (`fix/net01-stall-catchup`,
+  pending merge): state samples delayed by a delivery stall can spend
+  server-time-backed stall credit (`PoseStallCredit`, `grantPoseStallCredit`,
+  `poseStepAllowedWithCatchUp`, `spendPoseWallet`) instead of being
+  rejected forever by the 34 m single-step cap. Credit is clipped from the
+  elapsed-time refill at the existing pose rate (`maxPlausibleSpeedMs * 1.6`),
+  capped at 10 s (`maxPoseStallCreditMeters`, under half a lap), expires
+  1.5 s after the gap, and resets on race start, respawn and reconnect.
+  `advanceRacerProgress` is unchanged (solo/QA >34 m shortcut rejection
+  intact); the worker walks longer catch-up steps along the track
+  centreline in ≤30 m sub-steps (`advanceRacerProgressCatchUp`) so gates,
+  laps and finish process in order, and widens the highway projection scan
+  only for credit-backed catch-up. `qa:race` adds 8 NET-01 raw checks
+  (**133/133**), solo `qa:smoke` / `qa:sprint` / `qa:circuit` 35/35 stay
+  green.
+
 ## [0.9.0] - 2026-12-30
 
 Multiplayer tracks, car-car collisions and lobby UI, plus the fatal crash

@@ -1038,3 +1038,20 @@ synthesised in the existing procedural WebAudio graph
 | Deploy (`npm run deploy` from `ccbe0d8` / `3fcaf1b`) | exit 0 — Worker version `7d696ebf-5f0a-4149-9cc8-184d05af494a`; 2 new assets uploaded (`/index.html`, `/assets/index-BbYg288j.js`; 7 already uploaded); live root 200 serves `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`; `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
 | Live browser QA (production, serial, 0 console issues) | 10/10 suites green: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21, `qa:mobile` 20/20, `qa:damage` 54/54, `qa:audio` **35/35** (0 warnings, 0 console errors) |
 | Not run on production | `qa:race` is local-only (self-hosted `wrangler dev --local`, **125/125** on the same combined build); `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:endless` unchanged systems verified on branch/combined local builds |
+
+## Multiplayer delivery-stall catch-up — `fix/net01-stall-catchup` (2026-12-31, pending approval)
+
+Branch `fix/net01-stall-catchup` from `main` `0109740` — not merged to
+`main`, not deployed. Netcode fix only: `src/shared/race-rules.ts`,
+`src/shared/track.ts`, `worker/race-room.ts`, `scripts/qa-race-w22-raw.mjs`.
+Handoff: `docs/handoffs/player-car-glitch.md` § NET-01 follow-up.
+
+| Area | Result |
+|---|---|
+| Typecheck / worker / build | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-C5SovrK5.js` 1,455.50 kB / 420.81 kB gzip + `assets/index-BmC11Y7k.css` |
+| `qa:race` (self-hosted `wrangler dev --local` :8787, no URL) | **133/133 PASS**, 0 console issues (125 pre-existing + 8 new NET-01 raw checks): 1.6 s burst flush of 48 held states at 38 m/s accepted past the 34 m cap (progress 60.8, next fresh state +1.27 m); 8.2 s silent gap then 861 m jump across sector gate 1 accepted (progress 923.49 vs expected 923.5, lap 1); 300 m over-wallet jump rejected (ack advances, pose/progress frozen at seq 51) and fresh +1.3 m state accepted; highway 121 m catch-up beyond the default 60 m scan accepted (progress 113, fresh 114.3); wallet unit (clip credit 237.68 m, bucket-first spend, TTL expiry, 1132 m cap); progress unit (`advanceRacerProgress` still rejects >34 m; catch-up walks gates 1/2, lap 2 and finish in order) |
+| `qa:race` host-load note | One earlier run at host load ≈ 6.4 hit the pre-existing `smooth mp` 4 s convergence wait (snapshots stopped after the 600 ms hold, ack 128, inputSeq 242); the isolated smooth-mp probe passed and the rerun passed 133/133. No assertions or thresholds changed |
+| Solo regression (branch build, preview `127.0.0.1:4198`) | `qa:smoke` PASS, `qa:sprint` PASS, `qa:circuit` **35/35** (solo >34 m shortcut/teleport rejection in `advanceRacerProgress` unchanged) |
+| Empirical stall probes (`mp-loss-probe`, branch build) | 1600 ms state hold at ~136 km/h with 32 held states flushed: server seq/ack/inputSeq track after flush (350/351/351), reconcile dist 0–0.01 m, 0 local snaps, car continues past z ≈ 305 m (base `main` froze `reconcile.seq` at 230 while `inputSeq` reached 349). 3000 ms hold with 61 held states: seq 436/437, 0 snaps |
+| Known limit (pre-existing) | An 8.2 s continuous 20 Hz send flushed as one 164-state burst trips the worker's 120 msgs/s per-socket rate limiter (`CLOSE_RATE_LIMIT` 4008) and the client reconnects; NET-01's 10 s credit math is covered by the raw single-catch-up check and the 3 s burst probe. Rate-limit/queue-coalescing behaviour is unchanged by this branch |
+| Status | Branch `fix/net01-stall-catchup` — **awaiting approval to merge and deploy** |

@@ -910,13 +910,19 @@ integration, QA and commits.
    `7d696ebf-5f0a-4149-9cc8-184d05af494a`, bundle
    `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`, 10 live suites
    green), alongside the `fix/player-car-glitch` frame-pacing fix
-   (`12543dc`, same deploy); PF-00 perf baseline harness
-   (`feat/perf-pf00`) and M8 RC-01 road-character contract
-   + vertical state machine (`feat/road-character-rc01`) are in progress on
-   feature branches; next in the recommended order are M8 RC-02/RC-03 (Free Roam
-   and Endless features), M6 Phase 1 (`SO-01`), PF-01 tiers, RV-00
-   baseline, PF-02, RV-01…RV-06, with M7/M9 interleaved (M7 mockups still
-   await sign-off).
+   (`12543dc`, same deploy). **NET-01 multiplayer delivery-stall catch-up**
+   is implemented and verified on `fix/net01-stall-catchup` (from `main`
+   `0109740`; not merged, not deployed — awaiting approval): `check`,
+   `check:worker`, `test:worker` 2/2, `build`, `qa:race` **133/133**,
+   `qa:smoke` / `qa:sprint` / `qa:circuit` 35/35 green, 1.6 s and 3 s
+   stall probes track with 0 snaps; see `docs/QA.md` and
+   `docs/handoffs/player-car-glitch.md`. PF-00 perf baseline harness
+   (`feat/perf-pf00`, gate needs a quiet-host run) and M8 RC-01
+   road-character contract + vertical state machine
+   (`feat/road-character-rc01`) are in progress on feature branches; next
+   in the recommended order are M8 RC-02/RC-03 (Free Roam and Endless
+   features), M6 Phase 1 (`SO-01`), PF-01 tiers, RV-00 baseline, PF-02,
+   RV-01…RV-06, with M7/M9 interleaved (M7 mockups still await sign-off).
 0b. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
    `main` and tagged `v0.8.0`; 2026-12-29) — live multiplayer W20–W23 +
    Broadcast Relaunch: live values and pass counts in `docs/QA.md` §

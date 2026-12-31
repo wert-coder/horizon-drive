@@ -84,6 +84,7 @@ const scratchRespawnPose: TrackPose = {
   rightX: 1,
   rightZ: 0,
 };
+const scratchProgressEvents: RaceEventType[] = [];
 
 export const RACE_RULES = {
   minLaps: 2,
@@ -417,6 +418,73 @@ export function applyRacerRespawn(p: RacerProgress, newS: number, now: number): 
   void now;
 }
 
+/**
+ * Worker-only progress update for a state that passed the pose wallet (which
+ * can allow a bounded stall catch-up step beyond the single-update cap).
+ * Deltas inside the normal cap take the unchanged `advanceRacerProgress` path;
+ * a longer legitimate catch-up is walked along the track centreline in
+ * sub-steps under the cap so gates, laps and finish still process in order.
+ * Solo/QA shortcut rejection via `advanceRacerProgress` is untouched.
+ */
+export function advanceRacerProgressCatchUp(
+  p: RacerProgress,
+  poseX: number,
+  poseZ: number,
+  now: number,
+  maxScanMeters = 60,
+  outEvents?: RaceEventType[],
+): RacerProgress {
+  const ev = outEvents ?? p.events;
+  if (p.finished) {
+    ev.length = 0;
+    p.events = ev;
+    p.lastEventLapTime = 0;
+    return p;
+  }
+  const track = normalizeTrackId(p.track);
+  const loop = isLoopTrack(track);
+  // On the highway the projection scan is bounded around the hint; a long
+  // catch-up can sit beyond the default window, so widen when it clips.
+  const scan = Math.max(1, maxScanMeters);
+  let pr = trackProgressAtInto(track, p.distanceM, poseX, poseZ, p.prevS, scratchProgress, Math.min(scan, 60));
+  if (!loop && scan > 60 && Math.abs(pr.s - p.prevS) >= 54) {
+    pr = trackProgressAtInto(track, p.distanceM, poseX, poseZ, p.prevS, scratchProgress, scan);
+  }
+  const delta = trackForwardDelta(track, p.prevS, pr.s, p.distanceM);
+  if (Math.abs(delta) <= RACE_RULES.maxForwardStepMeters) {
+    return advanceRacerProgress(p, poseX, poseZ, now, ev);
+  }
+
+  const stepMax = Math.max(1, Math.min(RACE_ARBITRATION.progressCatchUpStepMeters, RACE_RULES.maxForwardStepMeters - 1));
+  const count = Math.ceil(Math.abs(delta) / stepMax);
+  const step = delta / count;
+  let cursor = p.prevS;
+  let lastLapTime = 0;
+  ev.length = 0;
+  // Feed centreline sub-steps under the single-step cap, then the actual pose.
+  for (let i = 1; i < count && !p.finished; i++) {
+    cursor = loop ? wrapCircuitS(cursor + step) : cursor + step;
+    trackOffsetPoseInto(track, p.distanceM, cursor, 0, scratchPose);
+    advanceRacerProgress(p, scratchPose.x, scratchPose.z, now, scratchProgressEvents);
+    for (let e = 0; e < scratchProgressEvents.length; e++) {
+      const type = scratchProgressEvents[e];
+      ev.push(type);
+      if (type === 'lap') lastLapTime = p.lastEventLapTime;
+    }
+  }
+  if (!p.finished) {
+    advanceRacerProgress(p, poseX, poseZ, now, scratchProgressEvents);
+    for (let e = 0; e < scratchProgressEvents.length; e++) {
+      const type = scratchProgressEvents[e];
+      ev.push(type);
+      if (type === 'lap') lastLapTime = p.lastEventLapTime;
+    }
+  }
+  p.events = ev;
+  p.lastEventLapTime = lastLapTime;
+  return p;
+}
+
 /** Update wrong-way state from heading vs track tangent. */
 export function updateWrongWay(
   p: RacerProgress,
@@ -580,8 +648,9 @@ export function withinTrackCorridor(
   z: number,
   hintS = 0,
   padding = RACE_RULES.corridorPadding,
+  scanMeters = 60,
 ): boolean {
-  return trackWithinCorridor(track, distanceM, x, z, hintS, padding);
+  return trackWithinCorridor(track, distanceM, x, z, hintS, padding, scanMeters);
 }
 
 export interface RacerStanding {
@@ -652,6 +721,14 @@ export const RACE_ARBITRATION = {
   poseRateFactor: 1.6,
   /** Numerical slack when spending the pose budget (m). */
   poseBudgetSlackMeters: 0.05,
+  /** A state arrival gap at or above this is a delivery stall whose clipped pose budget is credited (ms). */
+  poseStallGapMs: 120,
+  /** Maximum stall gap credited by one catch-up grant (ms); 10 s of tolerance credit stays under half a lap. */
+  poseStallMaxGapMs: 10000,
+  /** How long unused stall catch-up credit stays spendable after the gap (ms). */
+  poseStallCreditTtlMs: 1500,
+  /** Sub-step cap when walking a catch-up state's progress along the track (m). */
+  progressCatchUpStepMeters: 30,
   /** Reported car hits are accepted while the two-circle body gap is within this tolerance (m). */
   hitContactToleranceMeters: 2.5,
   /** Plausible car-car closing speed window (m/s); below the shared 3 m/s damage minimum is cosmetic. */
@@ -714,6 +791,112 @@ export function poseStepAllowed(budget: PoseBudget, distanceMeters: number): boo
 export function spendPoseBudget(budget: PoseBudget, distanceMeters: number): void {
   if (!(distanceMeters > 0)) return;
   budget.meters = Math.max(0, budget.meters - distanceMeters);
+}
+
+/**
+ * Extra pose distance earned while state samples were stalled in transit.
+ * Normal operation keeps the token bucket capped at RACE_RULES.maxForwardStepMeters;
+ * a delivery gap restores the clipped part of the elapsed-time refill so a
+ * long blackout at speed can catch up, bounded by the same pose rate and
+ * expiring shortly after the gap.
+ */
+export interface PoseStallCredit {
+  /** Remaining catch-up distance (m). */
+  meters: number;
+  /** Server ms after which unused catch-up credit expires (0 = none). */
+  untilMs: number;
+}
+
+/** Active (unexpired) stall catch-up credit in metres. */
+export function activePoseStallCredit(credit: PoseStallCredit | null | undefined, nowMs: number): number {
+  if (!credit || !Number.isFinite(credit.meters) || credit.meters <= 0) return 0;
+  if (!Number.isFinite(credit.untilMs) || credit.untilMs <= nowMs) return 0;
+  return credit.meters;
+}
+
+/** Upper bound on live catch-up credit for one vehicle (10 s at the pose refill rate). */
+export function maxPoseStallCreditMeters(maxSpeedMs: number): number {
+  if (!(maxSpeedMs > 0) || !Number.isFinite(maxSpeedMs)) return 0;
+  return maxSpeedMs * RACE_ARBITRATION.poseRateFactor * (RACE_ARBITRATION.poseStallMaxGapMs / 1000);
+}
+
+/**
+ * Credit pose budget clipped by the burst meter cap (and the 1.5 s refill cap)
+ * when state samples stop arriving for `arrivalGapMs`. `beforeBudgetMeters` is
+ * the normal bucket meter just before the refill for this arrival. Clipped
+ * allowances add to live credit up to `maxPoseStallCreditMeters`, so distance
+ * earned over elapsed stall time is never lost to a later short gap, while the
+ * cap and TTL keep unused credit from banking as a long-lived teleport coupon.
+ */
+export function grantPoseStallCredit(
+  budget: PoseBudget,
+  credit: PoseStallCredit,
+  beforeBudgetMeters: number,
+  arrivalGapMs: number,
+  nowMs: number,
+  maxSpeedMs: number,
+): void {
+  const live = activePoseStallCredit(credit, nowMs);
+  if (live <= 0) {
+    credit.meters = 0;
+    credit.untilMs = 0;
+  }
+  if (!(maxSpeedMs > 0) || !Number.isFinite(arrivalGapMs)) return;
+  if (arrivalGapMs < RACE_ARBITRATION.poseStallGapMs) return;
+  const gapSec = Math.min(arrivalGapMs, RACE_ARBITRATION.poseStallMaxGapMs) / 1000;
+  const full = maxSpeedMs * RACE_ARBITRATION.poseRateFactor * gapSec;
+  const before =
+    Number.isFinite(beforeBudgetMeters) && beforeBudgetMeters > 0
+      ? Math.min(beforeBudgetMeters, RACE_RULES.maxForwardStepMeters)
+      : 0;
+  const after = Number.isFinite(budget.meters) && budget.meters > 0 ? budget.meters : 0;
+  const clipped = Math.max(0, before + full - after);
+  if (clipped <= 0) return;
+  credit.meters = Math.min(maxPoseStallCreditMeters(maxSpeedMs), live + clipped);
+  credit.untilMs = nowMs + RACE_ARBITRATION.poseStallCreditTtlMs;
+}
+
+/**
+ * Pose-delta check for one state sample: the unchanged 34 m burst cap plus
+ * live stall catch-up credit when a delivery gap granted it.
+ */
+export function poseStepAllowedWithCatchUp(
+  budget: PoseBudget,
+  credit: PoseStallCredit | null | undefined,
+  distanceMeters: number,
+  nowMs: number,
+): boolean {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) return false;
+  const extra = activePoseStallCredit(credit, nowMs);
+  if (extra <= 0) return poseStepAllowed(budget, distanceMeters);
+  if (distanceMeters > RACE_RULES.maxForwardStepMeters + extra) return false;
+  const bucket = Number.isFinite(budget.meters) && budget.meters > 0 ? budget.meters : 0;
+  return distanceMeters <= bucket + extra + RACE_ARBITRATION.poseBudgetSlackMeters;
+}
+
+/**
+ * Consume an accepted pose step from the normal bucket first, then live stall
+ * credit. Returns the distance paid from stall credit (0 for a normal step).
+ */
+export function spendPoseWallet(
+  budget: PoseBudget,
+  credit: PoseStallCredit,
+  distanceMeters: number,
+  nowMs: number,
+): number {
+  if (!(distanceMeters > 0)) return 0;
+  let remaining = distanceMeters;
+  const bucket = Number.isFinite(budget.meters) && budget.meters > 0 ? budget.meters : 0;
+  const fromBucket = Math.min(bucket, remaining);
+  budget.meters = Math.max(0, bucket - fromBucket);
+  remaining -= fromBucket;
+  if (remaining <= 0) return 0;
+  const extra = activePoseStallCredit(credit, nowMs);
+  if (extra <= 0) return 0;
+  const fromCredit = Math.min(extra, remaining);
+  credit.meters = Math.max(0, extra - fromCredit);
+  if (credit.meters <= 0) credit.untilMs = 0;
+  return fromCredit;
 }
 
 /** Two-circle car footprint (circles at ±bodyOffset along the heading). */

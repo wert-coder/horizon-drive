@@ -18,6 +18,7 @@
 
 import {
   CIRCUIT_TRACK_WIDTH,
+  wrapCircuitS,
 } from '../src/shared/circuit-path';
 import {
   ENDLESS_ROAD_HALF,
@@ -25,7 +26,9 @@ import {
 import {
   HIGHWAY_DEFAULT_DISTANCE,
   clampHighwayDistance,
+  isLoopTrack,
   normalizeTrackId,
+  trackForwardDelta,
   trackOffsetPose,
   trackProgressAt,
   trackSectorAt,
@@ -38,23 +41,27 @@ import {
 import {
   RACE_ARBITRATION,
   RACE_RULES,
-  advanceRacerProgress,
+  activePoseStallCredit,
+  advanceRacerProgressCatchUp,
   applyRacerRespawn,
   carBodyGap,
   carContactDamage,
   clampLaps,
   createRacerProgress,
+  grantPoseStallCredit,
   maxPlausibleSpeedMs,
-  poseStepAllowed,
+  maxPoseStallCreditMeters,
+  poseStepAllowedWithCatchUp,
   refillPoseBudget,
   selectRespawnPose,
-  spendPoseBudget,
+  spendPoseWallet,
   updateWrongWayDt,
   wallContactDamage,
   withinTrackCorridor,
   type CarDamageSpec,
   type CarBodyPose,
   type PoseBudget,
+  type PoseStallCredit,
   type RacerProgress,
 } from '../src/shared/race-rules';
 import { specOf } from '../src/shared/vehicle-specs';
@@ -207,6 +214,10 @@ interface RoomPlayer {
   stateAccepted: boolean;
   /** Token bucket bounding pose distance per elapsed server time. */
   poseBudget: PoseBudget;
+  /** Expiring catch-up credit for pose distance clipped during a delivery stall. */
+  poseStallCredit: PoseStallCredit;
+  /** Server ms of the previous state sample arrival (0 = none), for stall-gap detection. */
+  lastStateAtMs: number;
   lastWallHitAt: number;
   hitWindowAt: number;
   hitWindowCount: number;
@@ -439,6 +450,9 @@ function resetRacePlayer(p: RoomPlayer): void {
   p.stateAccepted = false;
   p.poseBudget.meters = 0;
   p.poseBudget.atMs = 0;
+  p.poseStallCredit.meters = 0;
+  p.poseStallCredit.untilMs = 0;
+  p.lastStateAtMs = 0;
   p.lastWallHitAt = 0;
   p.hitWindowAt = 0;
   p.hitWindowCount = 0;
@@ -488,6 +502,8 @@ function createRoomPlayer(
     lastRespawn: null,
     stateAccepted: false,
     poseBudget: { meters: 0, atMs: 0 },
+    poseStallCredit: { meters: 0, untilMs: 0 },
+    lastStateAtMs: 0,
     lastWallHitAt: 0,
     hitWindowAt: 0,
     hitWindowCount: 0,
@@ -545,12 +561,20 @@ function normalizeStoredRoom(room: StoredRoom): void {
       'progressVersion',
       'rejectedStates',
       'rejectedHits',
+      'lastStateAtMs',
     ] as const) {
       if (typeof p[key] !== 'number' || !Number.isFinite(p[key])) p[key] = 0;
     }
     p.lastRespawn = isRespawnNotice(p.lastRespawn) ? p.lastRespawn : null;
     if (!isRecord(p.poseBudget) || typeof p.poseBudget.meters !== 'number' || typeof p.poseBudget.atMs !== 'number') {
       p.poseBudget = { meters: 0, atMs: 0 };
+    }
+    if (
+      !isRecord(p.poseStallCredit) ||
+      typeof p.poseStallCredit.meters !== 'number' ||
+      typeof p.poseStallCredit.untilMs !== 'number'
+    ) {
+      p.poseStallCredit = { meters: 0, untilMs: 0 };
     }
     if (typeof p.stateAccepted !== 'boolean') p.stateAccepted = p.state !== null && p.state.seq > 0;
   }
@@ -916,6 +940,11 @@ export class RaceRoom implements DurableObject {
       player.ackSeq = 0;
       player.inputSeq = 0;
       player.stateAccepted = false;
+      // The reconnect resync snaps the client to the server pose, so drop any
+      // stale stall credit and restart gap tracking with the new socket.
+      player.poseStallCredit.meters = 0;
+      player.poseStallCredit.untilMs = 0;
+      player.lastStateAtMs = 0;
       if (player.state) player.state.seq = 0;
     } else {
       if (this.room.players.length >= MAX_PLAYERS) {
@@ -1125,11 +1154,26 @@ export class RaceRoom implements DurableObject {
     const hintS = player.progress ? player.progress.s : 0;
 
     // Pose budget: refill for elapsed server time (capped per-message burst).
+    // A delivery stall clipped that refill; credit the clipped allowance so a
+    // burst or catch-up sample at speed can still be accepted at the same
+    // rate bound, without changing the normal 34 m per-message cap.
+    const beforeBudget = player.poseBudget.meters;
+    const arrivalGapMs = player.lastStateAtMs > 0 ? now - player.lastStateAtMs : 0;
     refillPoseBudget(player.poseBudget, now, maxSpeed);
+    if (arrivalGapMs > 0) {
+      grantPoseStallCredit(player.poseBudget, player.poseStallCredit, beforeBudget, arrivalGapMs, now, maxSpeed);
+    }
+    player.lastStateAtMs = now;
+
+    const extraCredit = activePoseStallCredit(player.poseStallCredit, now);
+    const step = prev ? Math.hypot(x - prev.x, z - prev.z) : 0;
+    // Highway projection scans around the hint: widen only for a credit-backed
+    // catch-up jump so the corridor test sees the true road position.
+    const scanMeters = highway && prev && extraCredit > 0 ? Math.max(60, step * 2 + 40) : 60;
 
     // Corridor bounds: reject out-of-corridor poses, keep last valid pose/progress,
     // still ack the advancing seq so the client does not stall.
-    if (!withinTrackCorridor(this.room.track, this.room.distanceM, x, z, hintS)) {
+    if (!withinTrackCorridor(this.room.track, this.room.distanceM, x, z, hintS, RACE_RULES.corridorPadding, scanMeters)) {
       player.rejectedStates++;
       if (seq > player.ackSeq) player.ackSeq = seq;
       return;
@@ -1137,13 +1181,12 @@ export class RaceRoom implements DurableObject {
 
     // Pose-delta plausibility against the last accepted pose.
     if (prev) {
-      const step = Math.hypot(x - prev.x, z - prev.z);
-      if (!poseStepAllowed(player.poseBudget, step)) {
+      if (!poseStepAllowedWithCatchUp(player.poseBudget, player.poseStallCredit, step, now)) {
         player.rejectedStates++;
         if (seq > player.ackSeq) player.ackSeq = seq;
         return;
       }
-      spendPoseBudget(player.poseBudget, step);
+      spendPoseWallet(player.poseBudget, player.poseStallCredit, step, now);
     }
 
     // Per-vehicle speed cap clamps the submitted velocity vector magnitude.
@@ -1580,6 +1623,9 @@ export class RaceRoom implements DurableObject {
     p.stateAccepted = true;
     p.poseBudget.meters = 0;
     p.poseBudget.atMs = now;
+    p.poseStallCredit.meters = 0;
+    p.poseStallCredit.untilMs = 0;
+    p.lastStateAtMs = now;
     p.stateVersion++;
     const raceNow = Math.max(0, (now - this.room.raceStartedAt) / 1000);
     if (p.progress) applyRacerRespawn(p.progress, pose.s, raceNow);
@@ -1654,7 +1700,17 @@ export class RaceRoom implements DurableObject {
       const prog = p.progress;
       if (p.progressVersion !== p.stateVersion) {
         p.progressVersion = p.stateVersion;
-        advanceRacerProgress(prog, p.state.x, p.state.z, raceNow);
+        // Stall catch-up states may have moved farther than the single-step
+        // progress cap; walk them along the track so gates/laps stay in order.
+        const scanMeters =
+          this.room.track === 'highway'
+            ? Math.ceil(
+                maxPoseStallCreditMeters(maxPlausibleSpeedMs(specOf(p.vehicle).boostSpeedKph)) +
+                  RACE_RULES.maxForwardStepMeters +
+                  60,
+              )
+            : 60;
+        advanceRacerProgressCatchUp(prog, p.state.x, p.state.z, raceNow, scanMeters);
         const events = prog.events;
         for (let i = 0; i < events.length; i++) {
           if (events[i] !== 'lap') continue;
@@ -1939,6 +1995,9 @@ export class RaceRoom implements DurableObject {
       p.stateAccepted = false;
       p.poseBudget.meters = 0;
       p.poseBudget.atMs = this.room.raceStartedAt;
+      p.poseStallCredit.meters = 0;
+      p.poseStallCredit.untilMs = 0;
+      p.lastStateAtMs = 0;
       p.lastWallHitAt = 0;
       p.hitWindowAt = 0;
       p.hitWindowCount = 0;

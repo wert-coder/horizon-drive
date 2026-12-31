@@ -143,6 +143,104 @@ catch-up above 34 m with sub-stepped progress) reviewed against the raw
 anti-cheat QA. Tracked as a follow-up in `docs/TASKS.md`; the shared
 anti-cheat rules and worker were not modified on this branch.
 
+Fixed on the separate follow-up branch `fix/net01-stall-catchup` (see
+below).
+
+## NET-01 follow-up — delivery-stall catch-up (`fix/net01-stall-catchup`)
+
+Branch from `main` `0109740` (not merged to `main`, not deployed; awaiting
+approval). Touched `src/shared/race-rules.ts`, `src/shared/track.ts`,
+`worker/race-room.ts`, `scripts/qa-race-w22-raw.mjs`.
+
+**Root cause (measured).** The client streams state at 20 Hz; the worker
+refills the pose bucket for elapsed time but caps it at 34 m and rejects
+any single >34 m state step, and `advanceRacerProgress` also rejects >34 m
+deltas. After a delivery blackout the buffered burst's cumulative distance
+exceeds 34 m, the bucket spends once, every later state in the burst and
+every fresh state beyond the 60 m anchor fails the cap, so the server pose
+and progress freeze while inputs keep acking. Reproduced at ~136 km/h with
+a 1.6 s hold: server `reconcile.seq` stuck at 230, client `inputSeq` 349,
+0 local snaps.
+
+**Design.**
+
+- **Stall credit** (`src/shared/race-rules.ts`): `RACE_ARBITRATION` adds
+  `poseStallGapMs: 120`, `poseStallMaxGapMs: 10000`,
+  `poseStallCreditTtlMs: 1500`, `progressCatchUpStepMeters: 30`.
+  `PoseStallCredit { meters, untilMs }`. On a state arrival with gap
+  ≥ 120 ms, `grantPoseStallCredit` credits only the clipped part of the
+  elapsed-time refill at the existing pose rate
+  (`maxPlausibleSpeedMs * poseRateFactor`, 1.6): `before + full - after`
+  where `full = rate * min(gap, 10 s)`, capped at
+  `maxPoseStallCreditMeters` (10 s of pose-rate allowance: 814 m hatch /
+  985 m gt / 1132 m muscle / 710 m trail — under half of the 2738 m
+  circuit), TTL refreshed only when credit is added, live credit reset
+  once expired. `poseStepAllowedWithCatchUp` allows the unchanged 34 m
+  per-message cap plus live credit against bucket + credit (+ 0.05 m
+  slack); `spendPoseWallet` spends the bucket first, then credit. The
+  long-run average speed bound is unchanged (never faster than the
+  existing `maxSpeed * 1.6` pose tolerance).
+- **Sub-stepped progress** (`advanceRacerProgressCatchUp`): deltas
+  ≤ 34 m fast-path to the unchanged `advanceRacerProgress`; longer
+  credit-backed catch-up steps walk the track centreline in ≤ 30 m
+  sub-steps through `advanceRacerProgress`, then apply the real final
+  pose, so sector gates, lap wraps, finish and `lastEventLapTime` process
+  in order. Events merge into `p.events` (inner calls use module scratch
+  events), `p.finished` stops the walk. `advanceRacerProgress` itself is
+  untouched — solo/QA > 34 m shortcut/teleport rejection stays intact.
+- **Highway projection**: `trackProgressAtInto`/`trackProgressAt`/
+  `trackWithinCorridor`/`withinTrackCorridor` gain a trailing
+  `scanMeters = 60` (passed to `endlessProgressAtInto`; ring path
+  unchanged). The worker widens the corridor scan only while credit is
+  live (and the progress scan only for a catch-up that clips at the
+  default window), so a long highway jump finds the true road position.
+- **Worker wiring** (`worker/race-room.ts`): `RoomPlayer` gains
+  `poseStallCredit` and `lastStateAtMs`; both reset in
+  `createRoomPlayer`, `resetRacePlayer`, `beginRace`, respawn and
+  reconnect resume (`handleHello` also clears `lastStateAtMs` so a
+  reconnect does not mint credit); validated in `normalizeStoredRoom`.
+  `handleState` refills, grants credit on arrival gap, records
+  `lastStateAtMs`, widens the highway corridor scan while credit is live,
+  checks the wallet and spends it. `advanceProgress` calls
+  `advanceRacerProgressCatchUp` with a highway scan of
+  `ceil(max credit + 34 + 60)`.
+
+**Verification (branch build `assets/index-C5SovrK5.js` +
+`assets/index-BmC11Y7k.css`).**
+
+- `npm run check`, `check:worker`, `test:worker` 2/2, `build` pass.
+- `qa:race` **133/133**, 0 console issues (125 pre-existing + 8 NET-01
+  raw checks): 1.6 s burst flush of 48 held states at 38 m/s (progress
+  ≈ 60.8 m, next fresh state +1.27 m), 8.2 s silent gap then 861 m jump
+  across sector gate 1 (progress 923.49 vs expected 923.5, lap 1), 300 m
+  over-wallet jump rejected with pose/progress frozen and ack advancing
+  (settled seq 51), fresh +1.3 m state accepted, highway 121 m catch-up
+  beyond the 60 m scan (progress 113, fresh 114.3), wallet unit (clip
+  credit 237.68 m, bucket 34 m spent first, credit 66 m, TTL expiry,
+  cap 1132 m), progress unit (`advanceRacerProgress` rejects 60 m jump;
+  catch-up walks gate 1, gate 2, lap 2, finish in order).
+- Solo regression on the same build (preview `127.0.0.1:4198`):
+  `qa:smoke` PASS, `qa:sprint` PASS, `qa:circuit` 35/35 (shortcut/teleport
+  checks unchanged).
+- `mp-loss-probe` 1600 ms hold at ~136 km/h (32 held states flushed):
+  server seq/ack/inputSeq now track after the flush (350/351/351),
+  reconcile dist 0–0.01 m, 0 snaps, car continues past z ≈ 305 m (base
+  `main`: seq froze at 230 while inputSeq reached 349). 3000 ms hold
+  (61 held states): seq 436/437, 0 snaps.
+- Host-load note: one earlier full `qa:race` run at load ≈ 6.4 failed
+  the pre-existing `smooth mp` 4 s convergence wait (snapshots stalled
+  after the 600 ms hold, `ack 128` while `inputSeq 242`); the isolated
+  smooth-mp probe passed twice and the rerun passed 133/133. No
+  assertions or thresholds were weakened.
+
+**Known limit (pre-existing, out of scope).** The worker's 120 msgs/s
+per-socket rate limiter still closes the socket (`CLOSE_RATE_LIMIT` 4008)
+if a client holds all 20 Hz sends for ~8 s and the socket then delivers
+the 164 queued states as one burst; `mp-loss-probe 8200` hits this (the
+client reconnects). NET-01's 10 s credit math is covered by the raw
+single-catch-up check and a 3 s burst probe. Coalescing/dropping stale
+queued client states would be a separate follow-up.
+
 ## Landing
 
 - Fast-forwarded `main` to `12543dc`; `integrate/audio-v2` was merged on

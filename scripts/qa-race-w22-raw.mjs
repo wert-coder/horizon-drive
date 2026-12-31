@@ -82,9 +82,21 @@ export async function runW22RawQa(ctx) {
     trackOffsetPose,
     HIGHWAY_DEFAULT_DISTANCE,
     RACE_RULES,
+    RACE_GATE_S,
     RACE_COUNTDOWN_MS,
     CAR_FLAG_WRECKED,
     CAR_FLAG_INVULN,
+    RACE_ARBITRATION,
+    CIRCUIT_LENGTH,
+    createRacerProgress,
+    advanceRacerProgress,
+    advanceRacerProgressCatchUp,
+    refillPoseBudget,
+    grantPoseStallCredit,
+    activePoseStallCredit,
+    poseStepAllowedWithCatchUp,
+    spendPoseWallet,
+    maxPoseStallCreditMeters,
   } = rules;
   const CLIENT_FLAGS = 2 | 4 | 8;
 
@@ -1530,4 +1542,346 @@ export async function runW22RawQa(ctx) {
       hLob1.roster.every((p) => p.status === 'lobby' && p.ready === false),
     fmt({ host: hLob1.config, guest: hLob2.config, roster: hLob1.roster.map((p) => `${p.name}:${p.status}`) }),
   );
+
+  // ======================================================================
+  // Room NET01: NET-01 delivery-stall catch-up. Burst-flushed states after a
+  // 1.6 s blackout and a single long plausible catch-up must be accepted at
+  // the pose-rate bound with progress advancing; jumps beyond the wallet
+  // still reject and the anchor never freezes. Highway catch-up exercises
+  // the widened projection scan; pure helper checks cover gate/lap order.
+  // ======================================================================
+  const ROOM_N = 'NTQAA';
+  const N1 = await join('NET-Runner', ROOM_N, { name: 'Runner', vehicle: 'muscle', paint: 0xc4121f });
+  const idN = N1.welcome.playerId;
+  const N = N1.c;
+  const maxMuscle = maxPlausibleSpeedMs(specOf('muscle').boostSpeedKph);
+
+  await startAndGo(N, [N], 2);
+  {
+    const RING_L = CIRCUIT_LENGTH;
+    const sGrid = CIRCUIT_GRID_SLOTS[0].s;
+    const SPEED = 38;
+    const STEP_S = 1 / 30;
+    let seq = 0;
+    const sendRing = (s, opts) => {
+      seq++;
+      N.send(stateMsg(seq, offsetPose(wrapCircuitS(s), 0), opts));
+      return seq;
+    };
+    await sleep(120);
+    let markN = N.messages.length;
+    let sNow = sGrid + 1.5;
+    const firstSeq = sendRing(sNow, { vz: SPEED });
+    const snapFirst = await waitNew(N, markN, (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === firstSeq, 'net01 first state');
+    const tFirst = tupleOf(snapFirst, idN);
+
+    // Hold 48 generated states (1.6 s at 30 Hz) and flush them at once.
+    const held = [];
+    let sHeld = sNow;
+    for (let i = 0; i < 48; i++) {
+      sHeld += SPEED * STEP_S;
+      seq++;
+      held.push(stateMsg(seq, offsetPose(wrapCircuitS(sHeld), 0), { vz: SPEED }));
+    }
+    const lastBurstSeq = seq;
+    const burstDistance = 48 * SPEED * STEP_S;
+    await sleep(1600);
+    markN = N.messages.length;
+    for (const m of held) N.send(m);
+    const snapBurst = await waitNew(
+      N,
+      markN,
+      (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === lastBurstSeq,
+      'net01 burst flush accepted',
+      4000,
+    );
+    const tBurst = tupleOf(snapBurst, idN);
+    const burstPose = offsetPose(wrapCircuitS(sHeld), 0);
+    const burstRel = wrapCircuitS(sHeld);
+    check(
+      'net01 raw: 1.6 s of burst-flushed states at speed is accepted and advances progress past the 34 m cap',
+      firstSeq === 1 &&
+        tFirst.seq === 1 &&
+        tFirst.progress === 0 &&
+        tBurst.seq === lastBurstSeq &&
+        near(tBurst.x, burstPose.x, 0.03) &&
+        near(tBurst.z, burstPose.z, 0.03) &&
+        burstRel > 50 &&
+        near(tBurst.progress, burstDistance, 0.5) &&
+        tBurst.progress > 50,
+      fmt({
+        first: { seq: tFirst.seq, progress: tFirst.progress },
+        burst: { seq: tBurst.seq, progress: tBurst.progress, rel: +burstRel.toFixed(2), burstDistance: +burstDistance.toFixed(2) },
+        lastBurstSeq,
+      }),
+    );
+
+    // A fresh state after the flush still advances the accepted anchor.
+    await sleep(40);
+    markN = N.messages.length;
+    sNow = sHeld + SPEED * STEP_S;
+    const freshSeq = sendRing(sNow, { vz: SPEED });
+    const snapFresh = await waitNew(N, markN, (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === freshSeq, 'net01 fresh after burst');
+    const tFresh = tupleOf(snapFresh, idN);
+    check(
+      'net01 raw: state stream after a burst flush keeps advancing (anchor not frozen)',
+      tFresh.seq === freshSeq && near(tFresh.progress - tBurst.progress, SPEED * STEP_S, 0.2),
+      fmt({ seq: tFresh.seq, dProgress: +(tFresh.progress - tBurst.progress).toFixed(3) }),
+    );
+
+    // One long plausible catch-up jump across sector gate 1 (s = 912.69).
+    const gate1 = RACE_GATE_S[0];
+    const jumpTargetS = gate1 + 3.3;
+    await sleep(8200);
+    markN = N.messages.length;
+    const jumpSeq = sendRing(jumpTargetS, { vz: SPEED });
+    const snapJump = await waitNew(N, markN, (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === jumpSeq, 'net01 long catch-up', 4000);
+    const tJump = tupleOf(snapJump, idN);
+    const jumpPose = offsetPose(wrapCircuitS(jumpTargetS), 0);
+    const jumpDelta = wrapCircuitS(jumpTargetS) - wrapCircuitS(sNow);
+    check(
+      'net01 raw: single long plausible catch-up after a silent gap is accepted with sub-stepped progress',
+      tJump.seq === jumpSeq &&
+        near(tJump.x, jumpPose.x, 0.03) &&
+        near(tJump.z, jumpPose.z, 0.03) &&
+        near(tJump.progress - tFresh.progress, jumpDelta, 1.5) &&
+        tJump.lap === 1 &&
+        tJump.progress > gate1 &&
+        maxMuscle > 70 && maxMuscle < 72,
+      fmt({ seq: tJump.seq, progress: tJump.progress, expected: +(tFresh.progress + jumpDelta).toFixed(2), maxMuscle }),
+    );
+
+    // A jump far beyond the remaining wallet is rejected without poisoning the anchor.
+    markN = N.messages.length;
+    const badSeq = sendRing(jumpTargetS + 300, { vz: SPEED });
+    const snapRej = await waitNew(N, markN, (m) => m.t === 'snapshot' && m.ackSeq >= badSeq, 'net01 rejected jump ack');
+    const tRej = tupleOf(snapRej, idN);
+    const tRejSnap = lastSnap(N, markN);
+    const tRejLater = tupleOf(tRejSnap, idN);
+    await sleep(160);
+    const tRejSettled = tupleOf(lastSnap(N), idN);
+    check(
+      'net01 raw: implausible jump beyond the pose wallet is rejected (ack advances, pose/progress stay)',
+      tRej.seq === jumpSeq &&
+        near(tRej.x, tJump.x, 0.001) &&
+        near(tRej.z, tJump.z, 0.001) &&
+        tRejLater.seq === jumpSeq &&
+        tRejSettled.seq === jumpSeq &&
+        near(tRejSettled.progress, tJump.progress, 0.001),
+      fmt({ seq: tRej.seq, settled: tRejSettled.seq, progress: tRejSettled.progress, badSeq }),
+    );
+
+    markN = N.messages.length;
+    const recoverSeq = sendRing(jumpTargetS + 1.3, { vz: SPEED });
+    const snapRecover = await waitNew(N, markN, (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === recoverSeq, 'net01 recovery state');
+    const tRecover = tupleOf(snapRecover, idN);
+    check(
+      'net01 raw: normal state after a rejected jump is accepted from the old anchor',
+      tRecover.seq === recoverSeq && near(tRecover.progress - tJump.progress, 1.3, 0.15),
+      fmt({ seq: tRecover.seq, dProgress: +(tRecover.progress - tJump.progress).toFixed(3) }),
+    );
+  }
+
+  // Return to lobby, switch to a highway sprint, and verify a long single
+  // catch-up jump finds the true road position beyond the default scan.
+  const nLobbyMark = N.messages.length;
+  N.send({ t: 'returnLobby' });
+  await waitNew(
+    N,
+    nLobbyMark,
+    (m) => m.t === 'lobby' && m.roster?.every((p) => p.status === 'lobby'),
+    'net01 returnLobby',
+    4000,
+  );
+  const nHwMark = N.messages.length;
+  N.send({ t: 'start', laps: 1, track: 'highway', distanceM: 3000 });
+  await waitNew(N, nHwMark, (m) => m.t === 'countdown', 'net01 highway countdown', 4000);
+  await waitNew(N, nHwMark, (m) => m.t === 'go', 'net01 highway go', 9000);
+  {
+    const hGrid = trackGridSlot('highway', 3000, 0);
+    let seqH = 0;
+    const sendHw = (s, lateral, opts) => {
+      seqH++;
+      N.send(
+        stateMsg(seqH, trackOffsetPose('highway', 3000, s, lateral), {
+          ...opts,
+          y: trackOffsetPose('highway', 3000, s, lateral).y,
+        }),
+      );
+      return seqH;
+    };
+    await sleep(120);
+    let markH = N.messages.length;
+    const hFirstSeq = sendHw(hGrid.s + 1.0, hGrid.lateral, { vz: 40 });
+    const hSnapFirst = await waitNew(
+      N,
+      markH,
+      (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === hFirstSeq,
+      'net01 hw first state',
+    );
+    const hFirst = tupleOf(hSnapFirst, idN);
+    await sleep(1700);
+    const hTargetS = hGrid.s + 121;
+    const hTarget = trackOffsetPose('highway', 3000, hTargetS, 0);
+    markH = N.messages.length;
+    const hJumpSeq = sendHw(hTargetS, 0, { vz: 40 });
+    const hSnapJump = await waitNew(
+      N,
+      markH,
+      (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === hJumpSeq,
+      'net01 hw catch-up',
+      4000,
+    );
+    const hJump = tupleOf(hSnapJump, idN);
+    await sleep(40);
+    markH = N.messages.length;
+    const hFreshSeq = sendHw(hTargetS + 1.3, 0, { vz: 40 });
+    const hSnapFresh = await waitNew(
+      N,
+      markH,
+      (m) => m.t === 'snapshot' && tupleOf(m, idN)?.seq === hFreshSeq,
+      'net01 hw fresh state',
+    );
+    const hFresh = tupleOf(hSnapFresh, idN);
+    check(
+      'net01 raw: highway catch-up beyond the default 60 m scan is accepted with sprint progress',
+      hFirst.seq === hFirstSeq &&
+        hFirst.progress === 0 &&
+        hJump.seq === hJumpSeq &&
+        near(hJump.x, hTarget.x, 0.05) &&
+        near(hJump.z, hTarget.z, 0.05) &&
+        near(hJump.progress, hTargetS, 0.6) &&
+        hJump.progress > 100 &&
+        hFresh.seq === hFreshSeq &&
+        near(hFresh.progress - hJump.progress, 1.3, 0.2),
+      fmt({
+        jump: { seq: hJump.seq, progress: hJump.progress, x: hJump.x, z: hJump.z },
+        target: { s: +hTargetS.toFixed(2), x: +hTarget.x.toFixed(2), z: +hTarget.z.toFixed(2) },
+        fresh: { seq: hFresh.seq, progress: hFresh.progress },
+      }),
+    );
+  }
+  const nCloseMark = N.messages.length;
+  N.send({ t: 'returnLobby' });
+  await waitNew(
+    N,
+    nCloseMark,
+    (m) => m.t === 'lobby' && m.roster?.every((p) => p.status === 'lobby'),
+    'net01 cleanup lobby',
+    4000,
+  ).catch(() => null);
+  N.close();
+
+  // ---- NET-01 pure helper checks (credit wallet + sub-stepped progress) ---
+  {
+    const budget = { meters: 0, atMs: 1000 };
+    const credit = { meters: 0, untilMs: 0 };
+    refillPoseBudget(budget, 3400, maxMuscle);
+    const refilled = budget.meters;
+    grantPoseStallCredit(budget, credit, 0, 2400, 3400, maxMuscle);
+    const live = activePoseStallCredit(credit, 3400);
+    const expectedCredit = maxMuscle * RACE_ARBITRATION.poseRateFactor * 2.4 - RACE_RULES.maxForwardStepMeters;
+    const allowBig = poseStepAllowedWithCatchUp(budget, credit, 100, 3400);
+    const rejectHuge = poseStepAllowedWithCatchUp(budget, credit, 100 + live + 34, 3400);
+    const spent = spendPoseWallet(budget, credit, 100, 3400);
+    const left = activePoseStallCredit(credit, 3400);
+    const expired = activePoseStallCredit(credit, credit.untilMs + 1);
+    const capped = maxPoseStallCreditMeters(maxMuscle);
+    check(
+      'net01 unit: clipped stall refill is credited at the pose rate, spent after the bucket, and expires by TTL',
+      near(refilled, RACE_RULES.maxForwardStepMeters, 0.001) &&
+        near(live, expectedCredit, 0.02) &&
+        allowBig === true &&
+        rejectHuge === false &&
+        near(spent, 100 - RACE_RULES.maxForwardStepMeters, 0.01) &&
+        near(left, live - spent, 0.02) &&
+        expired === 0 &&
+        near(capped, maxMuscle * RACE_ARBITRATION.poseRateFactor * (RACE_ARBITRATION.poseStallMaxGapMs / 1000), 0.02),
+      fmt({ refilled, live, expectedCredit, spent, left, capped }),
+    );
+  }
+  {
+    const gridS = CIRCUIT_GRID_SLOTS[0].s;
+    const p = createRacerProgress(gridS, 2, 'u', 'Unit', 'ring', 0);
+    const pose60 = offsetPose(wrapCircuitS(gridS + 60), 0);
+    advanceRacerProgress(p, pose60.x, pose60.z, 1);
+    const rejectedDelta =
+      p.rejectedSteps === 1 &&
+      p.events.includes('invalid') &&
+      near(p.prevS, gridS, 0.001) &&
+      p.started === false;
+    // Realistic catch-up steps stay below half the circuit (and inside the
+    // 10 s stall-credit cap), so the ring's shortest-path projection is exact.
+    advanceRacerProgressCatchUp(p, pose60.x, pose60.z, 1);
+    const startOk =
+      p.started === true &&
+      p.rejectedSteps === 1 &&
+      p.events.includes('start') &&
+      near(p.prevS, wrapCircuitS(gridS + 60), 0.05) &&
+      near(p.distance, 60, 0.3) &&
+      p.lap === 1;
+    const hop = (fromS, dist, now) => {
+      const target = wrapCircuitS(fromS + dist);
+      const pose = offsetPose(target, 0);
+      advanceRacerProgressCatchUp(p, pose.x, pose.z, now);
+      return target;
+    };
+    let sTrack = wrapCircuitS(gridS + 60);
+    sTrack = hop(sTrack, 1100, 2); // crosses sector 1 (912.69)
+    const gate1Ok =
+      p.lap === 1 &&
+      p.nextGate === 1 &&
+      p.events.filter((e) => e === 'sector').length === 1 &&
+      near(p.distance, 1160, 0.6) &&
+      near(p.prevS, 1151, 0.05);
+    sTrack = hop(sTrack, 1100, 3); // crosses sector 2 (1825.39)
+    const gate2Ok =
+      p.lap === 1 &&
+      p.nextGate === 2 &&
+      p.events.filter((e) => e === 'sector').length === 1 &&
+      near(p.distance, 2260, 0.6);
+    sTrack = hop(sTrack, 600, 4); // crosses the finish line: lap 2
+    const lapOk =
+      p.lap === 2 &&
+      p.lapTimes.length === 1 &&
+      p.nextGate === 0 &&
+      p.finished === false &&
+      p.events.filter((e) => e === 'lap').length === 1 &&
+      near(p.lastEventLapTime, 3, 0.001) &&
+      near(p.distance, 2860, 0.6);
+    const lapPosOk = near(p.prevS, wrapCircuitS(wrapCircuitS(wrapCircuitS(gridS + 60) + 1100) + 1100 + 600), 0.05);
+    sTrack = hop(sTrack, 1100, 5); // crosses sector 1 on lap 2
+    const lap2Gate1Ok = p.lap === 2 && p.nextGate === 1 && p.events.includes('sector');
+    sTrack = hop(sTrack, 1100, 6); // crosses sector 2 on lap 2
+    const lap2Gate2Ok = p.lap === 2 && p.nextGate === 2 && p.events.includes('sector');
+    sTrack = hop(sTrack, 500, 7); // crosses the finish line: finish
+    const finishOk =
+      p.finished === true &&
+      p.lapTimes.length === 2 &&
+      p.events.includes('lap') &&
+      p.events.includes('finish') &&
+      near(p.finishTime, 7, 0.001) &&
+      near(p.lastEventLapTime, 3, 0.001);
+    const creditUnderHalfLap =
+      maxPoseStallCreditMeters(maxMuscle) + RACE_RULES.maxForwardStepMeters < CIRCUIT_LENGTH / 2;
+    check(
+      'net01 unit: >34 m progress jumps stay rejected by advanceRacerProgress; catch-up walks gates, laps and finish in order',
+      rejectedDelta && startOk && gate1Ok && gate2Ok && lapOk && lapPosOk && lap2Gate1Ok && lap2Gate2Ok && finishOk && creditUnderHalfLap,
+      fmt({
+        rejectedDelta,
+        startOk,
+        gate1Ok,
+        gate2Ok,
+        lapOk,
+        lapPosOk,
+        lap2Gate1Ok,
+        lap2Gate2Ok,
+        finishOk,
+        creditUnderHalfLap,
+        lap: p.lap,
+        events: p.events,
+        distance: +p.distance.toFixed(2),
+      }),
+    );
+  }
 }

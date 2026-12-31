@@ -1254,12 +1254,10 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live 10/10 suites green
       (aaa 22/22, smoke, crash 11/11, sprint, garage 20/20, circuit 35/35,
       preview 21/21, mobile 20/20, damage 54/54, audio 35/35)
-- [ ] NET-01 follow-up (separate, not fixed here): server pose-budget
-      (`maxForwardStepMeters` 34 m, `refillPoseBudget`/`poseStepAllowed`,
-      `advanceRacerProgress`) permanently rejects a single >34 m state step
-      after a long blackout at speed, freezing the server-authoritative
-      pose/progress while the predicted local car keeps driving smoothly;
-      needs a bounded stall catch-up design reviewed against raw QA
+- [x] NET-01 follow-up — server pose-budget stall catch-up implemented on
+      `fix/net01-stall-catchup` (separate branch from `main` `0109740`, not
+      merged/deployed — awaiting approval; see § Multiplayer delivery-stall
+      catch-up (NET-01) below)
 
 ## Procedural audio rework (`feat/audio-rework` → `integrate/audio-v2`, merged to `main` in `ccbe0d8`, deployed 2026-12-31)
 
@@ -1308,3 +1306,52 @@ restyle and solo damage tuning); merged to `main` in `ccbe0d8`; deployed
 - [x] DEPLOY — `npm run deploy` from `ccbe0d8` / `3fcaf1b` exit 0; Worker
       `7d696ebf-5f0a-4149-9cc8-184d05af494a`; live `qa:audio` 35/35 + 10/10
       suites green, 0 console issues
+
+## Multiplayer delivery-stall catch-up — NET-01 (`fix/net01-stall-catchup`, 2026-12-31, pending approval)
+
+Branch `fix/net01-stall-catchup` from `main` `0109740`. Handoff:
+`docs/handoffs/player-car-glitch.md` § NET-01 follow-up. Not merged to
+`main`, not deployed.
+
+- [x] NET-01a Bounded stall credit (`src/shared/race-rules.ts`):
+      `RACE_ARBITRATION.poseStallGapMs` 120, `poseStallMaxGapMs` 10000,
+      `poseStallCreditTtlMs` 1500, `progressCatchUpStepMeters` 30;
+      `PoseStallCredit` + `activePoseStallCredit`,
+      `maxPoseStallCreditMeters`, `grantPoseStallCredit` (credits only the
+      clipped part of the elapsed-time refill at the existing pose rate
+      `maxPlausibleSpeedMs * 1.6`, capped at 10 s allowance — under half a
+      lap for every vehicle — TTL refreshed only when credit is added),
+      `poseStepAllowedWithCatchUp` (34 m per-message cap plus live
+      credit), `spendPoseWallet` (bucket first, then credit)
+- [x] NET-01b Sub-stepped catch-up progress (`advanceRacerProgressCatchUp`):
+      unchanged `advanceRacerProgress` fast path for deltas ≤ 34 m; longer
+      credit-backed steps walk the centreline in ≤ 30 m sub-steps so gates,
+      laps and finish process in order, preserving events/lap times;
+      `advanceRacerProgress` and solo > 34 m rejection untouched.
+      `trackProgressAtInto`/`trackWithinCorridor`/`withinTrackCorridor`
+      gained a trailing `scanMeters = 60` parameter (ring path unchanged)
+- [x] NET-01c Worker wiring (`worker/race-room.ts`): `RoomPlayer` gains
+      `poseStallCredit`/`lastStateAtMs`; reset on race start, respawn,
+      reconnect resume and stored-room normalize; `handleState` refills,
+      grants credit on arrival gap, widens the highway corridor scan only
+      while credit is live, validates/spends the wallet; `advanceProgress`
+      calls `advanceRacerProgressCatchUp` with a highway scan wide enough
+      for the 10 s credit cap + one step + 60 m
+- [x] NET-01d Raw QA (`scripts/qa-race-w22-raw.mjs`, +8 checks): 1.6 s burst
+      of 48 held states accepted past 34 m cap, anchor keeps advancing;
+      8.2 s silent gap then 861 m jump across sector gate 1 accepted with
+      sub-stepped progress (lap 1); 300 m over-wallet jump rejected with
+      pose/progress frozen and ack advancing, fresh state recovered;
+      highway 121 m catch-up beyond default 60 m scan accepted; wallet unit
+      (credit, bucket-first spend, TTL, cap); progress unit (rejection
+      preserved, gates/lap/finish order)
+- [x] NET-01e Verification: `check`, `check:worker`, `test:worker` 2/2,
+      `build` (`assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`);
+      `qa:race` **133/133** (0 console issues); `qa:smoke` PASS, `qa:sprint`
+      PASS, `qa:circuit` 35/35 on the branch build; `mp-loss-probe`
+      1600 ms hold at ~136 km/h now tracks (server seq 350/351/351, 0
+      snaps) and a 3000 ms hold tracks too (seq 436/437, 0 snaps).
+      Pre-existing 120 msgs/s rate limiter still closes a socket if an
+      8.2 s continuous 20 Hz send is flushed as one 164-message burst
+      (out of scope, documented in `docs/QA.md`)
+- [ ] NET-01f Merge + deploy — awaiting explicit approval

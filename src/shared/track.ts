@@ -253,9 +253,10 @@ export function trackProgressAtInto(
   z: number,
   hintS: number,
   out: TrackProgress,
+  scanMeters = 60,
 ): TrackProgress {
   if (normalizeTrackId(track) === 'highway') {
-    const p = endlessProgressAtInto(x, z, hintS, scratchEndlessProgress, 60);
+    const p = endlessProgressAtInto(x, z, hintS, scratchEndlessProgress, scanMeters);
     out.s = p.s;
     out.x = p.x;
     out.y = p.roadY;
@@ -284,8 +285,9 @@ export function trackProgressAt(
   z: number,
   hintS = 0,
   out?: TrackProgress,
+  scanMeters = 60,
 ): TrackProgress {
-  return trackProgressAtInto(track, distanceM, x, z, hintS, out ?? makeTrackProgress());
+  return trackProgressAtInto(track, distanceM, x, z, hintS, out ?? makeTrackProgress(), scanMeters);
 }
 
 /** Signed forward delta along the track (shortest wrap for loops, linear for sprints). */
@@ -332,9 +334,10 @@ export function trackWithinCorridor(
   z: number,
   hintS = 0,
   padding = TRACK_CORRIDOR_PADDING,
+  scanMeters = 60,
 ): boolean {
   if (normalizeTrackId(track) === 'highway') {
-    const p = endlessProgressAtInto(x, z, hintS, scratchEndlessProgress, 60);
+    const p = endlessProgressAtInto(x, z, hintS, scratchEndlessProgress, scanMeters);
     return p.distance <= ENDLESS_ROAD_HALF + padding;
   }
   void distanceM;
