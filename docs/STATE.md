@@ -54,18 +54,33 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `docs/plans/crash-slowmo-wasted.md`, handoff
   `docs/handoffs/crash-slowmo-wasted.md`.
 
-**After v0.9.0 — in progress on feature branches (2026-12-30, not merged
-yet):**
+**After v0.9.0 — in progress on feature branches (not merged yet):**
 
+- `integrate/mp-ui-map-polish` (2026-12-31, **verified, awaiting merge
+  approval**) — integrates `fix/logic-polish` (`616825d` speed-unit
+  persistence), `fix/map-polish` (`9443a5d` pause world map, phone map
+  layout/pinch, MP rivals + Endless arrow, GPS/route polish), `fix/ui-polish`
+  (`850e8f0` touch Sprint finish card + landscape minimap column, hotkey
+  guards, SPEED UNITS control), `fix/mp-polish` (`aaf82b7` results host
+  migration, rematch notices, DNF overlay, driver-name lock), plus
+  `5d1d2f6` broadcast restyle of inner views/race HUD/MP overlays/touch/
+  sprint/world map/boot and `475ed02` solo damage balance (solo impact
+  ×0.55, no passive leak/wear HP drain; shared formula + MP damage
+  untouched). Verified: `check`, `check:worker`, `test:worker` 2/2,
+  `build`; 16-suite browser matrix green (0 console issues, `qa:damage`
+  54/54), `qa:race` 119/119, restyle computed-style checks 47/47. `main`
+  and production remain v0.9.0 until approval. Handoff
+  `docs/handoffs/mp-ui-map-polish.md`.
 - `feat/audio-rework` — better crash sound + vehicle rev/speed sounds using
   the existing procedural WebAudio graph (`src/audio/engine-audio.ts`).
+  Parked (staged/uncommitted on `integrate/audio` in the main worktree).
 - `feat/perf-pf00` — M10 PF-00 performance baseline harness
   (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
-  `__HD__.perfDebug()`).
+  `__HD__.perfDebug()`). Gate run still pending on a quiet host.
 - `feat/road-character-rc01` — M8 RC-01 shared road-character contract +
   car vertical state machine + `qa:airtime` (no authored features yet).
 
-**Last updated:** 2026-12-30.
+**Last updated:** 2026-12-31.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 

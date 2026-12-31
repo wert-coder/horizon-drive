@@ -583,6 +583,12 @@ for the three new vehicles, spec-scaled HUD/audio/wind/camera and save v2.
 User request: staged crash damage/wear, critical leak, damaged-only wear,
 Game Over overlay with restart/title, staged visuals & audio, HP save rules.
 
+> Later change (2026-12-31, `integrate/mp-ui-map-polish`, not merged yet):
+> solo balance no longer drains HP from critical leak or wear and scales
+> solo impact loss ×0.55 in `car.ts`; the shared formula and multiplayer
+> server-authoritative damage are unchanged. The table below records the
+> v0.6.0 shipped behaviour; see § Branch QA — `integrate/mp-ui-map-polish`.
+
 | Area | Result |
 |---|---|
 | Impact formula (`qa:damage`) | Closing-speed brackets hit: 15 km/h tap 4.08 HP (3–5), 50 km/h 24.85 HP (20–28), 100 km/h 70.27 HP (65–80); monotonic 4.09 < 10.86 < 25.14 < 42.93 < 70.28 HP across 15/29/50/72/100 km/h; sub-3 m/s contact cosmetic (0 HP); probes side-effect-free |
@@ -949,3 +955,22 @@ handoff `docs/handoffs/crash-slowmo-wasted.md`.
 | Live QA on production (`https://horizon-drive.wert-coder.workers.dev/`, `c5f929e` build, serial) | 9/9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:circuit` 35/35 (incl. Time Trial GAME OVER cue → Game Over → restart), `qa:damage` 52/52 (incl. 4 cue checks), `qa:mobile` 20/20, `qa:endless` 19/19, `qa:sprint` PASS, `qa:preview` 21/21. `qa:damage`'s first live attempt hit a 30 s initial `page.goto` load timeout; the rerun passed (no thresholds changed). Live headless probe: T+150 ms `mode='wasted'` overlay visible / HUD off / Game Over closed / `sessionTime` frozen at 2.62; T+1.5 s title `GAME OVER`, speed 16.8 km/h, FOV 62; T+3.0 s speed 0, FOV 54.8; T+4.4 s `mode='gameover'`, overlay hidden, Game Over view/menu active, HUD visible, camera restored, `cockpitActive=true`; 0 console issues; captures reviewed (raw shots kept outside the repo) |
 | Not re-run on final build | `qa:garage`, `qa:visual`, `qa:handling` (no changes to those systems); `qa:solid`, `qa:pov`, `qa:endless`, `qa:aaa`, `qa:lanes`, `qa:roads` were not re-run locally after the title-only revision (pre-title build results listed above; live `qa:aaa`/`qa:endless` re-run green) |
 | Known limits | No skip input on the 4.2 s cue; reduced-motion keeps a static framing; QA clock pause freezes frames while the real-time cue timer runs, so scripts resume `simPause(false)` to finish; `qa:race` spawns local `wrangler@4 dev --local` on :8787 and needs a prior build; shipped in v0.9.0 (package 0.9.0, footer `V0.9`) |
+
+## Branch QA — `integrate/mp-ui-map-polish` (2026-12-31, not merged / not deployed)
+
+Branch from `main` @ `e88524d` (post-v0.9.0 docs). Integrates four fix
+branches (`fix/logic-polish`, `fix/map-polish`, `fix/ui-polish`,
+`fix/mp-polish`) plus two follow-up commits: broadcast inner-view restyle
+(`5d1d2f6`) and solo damage balance (`475ed02`). `main` and production
+remain v0.9.0. Handoff: `docs/handoffs/mp-ui-map-polish.md`.
+
+| Area | Result |
+|---|---|
+| Typecheck / worker / build | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-DALyHb_k.js` 1,436.69 kB / 415.12 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip |
+| Local browser matrix (16 suites, serial, preview `127.0.0.1:4194`, 0 console issues) | `qa:smoke` PASS, `qa:mobile` 20/20, `qa:preview` 21/21, `qa:sprint` PASS, `qa:garage` 20/20, `qa:aaa` 22/22, `qa:crash` 11/11, `qa:circuit` 35/35, `qa:endless` 19/19, `qa:roads` 113/113, `qa:damage` 54/54, `qa:solid` 79/79, `qa:pov` 106/106, `qa:lanes` 27/27, `qa:handling` 9/9, `qa:visual` PASS |
+| Multiplayer (`qa:race`, local Worker/DO + Chromium, idle host) | **119/119** checks, 0 console issues — raw W20–W22 + v0.9 protocol, W21/W22 browser flows, highway sprint, car-car collision, mobile lobby; MP server damage values unchanged (e.g. 10 m/s chip 38.62 HP). Two earlier attempts on a loaded host flaked (wrangler-dev trace-export `page.goto` timeout; snapshot-tick assertion at load ≈ 68); idle rerun passes 119/119 |
+| Solo damage balance (`qa:damage`, 54 checks) | Solo probes: 15 km/h tap 1.36 HP (bracket 0.9–1.8), 50 km/h 8.26 HP (7–9.5), 100 km/h 23.36 HP (20–26); 4×100 km/h hits = 93.4 < 100 and 5th wrecks; monotonic speed/kind/direction/mass ratios unchanged; heavy-on-boost 0 HP/s drain (HP 40 → 40) and critical at speed 0 HP/s drain (HP 4.5 stays, reaches >15 km/h, still `playing`); stages, lamps, speed caps, zone physics, save/continue 25% clamp, R never repairs, GAME OVER cue → Game Over (`cause: damage`, `CHASSIS FAILURE`), mode-aware restarts and wreck FX all pass |
+| Inner-view restyle (`tmp/check-restyle.mjs`, desktop 1280×720 + phone 390×844 + landscape 844×390) | 47/47 computed-style checks: flat slate cards (no gradient/blur), flat red `#ef4444` primary with white text, flat dark secondary buttons, red kickers/rules, red pressed segments/switches, garage scrim `backdrop-filter: none`, red garage/MP selections, flat wasted cue (white title, red rule), flat game-over card, no old orange/indigo tokens or backdrop blur in visible views, touch buttons flat dark with `--ht-accent: #ef4444`; 0 console issues. Screenshots in `qa-shots/inner-after/` (desktop/phone/landscape), baseline `qa-shots/inner-before/` |
+| Branch-specific polish verified | Pause world map freezes sim/stats/GPS/autosave, phone map layout/pinch, MP rivals on minimap (`check-map` 14/14, `qa:mobile`, `qa:endless`, `qa:roads`); touch Sprint finish card + landscape minimap column, hotkey guards, SPEED UNITS persistence/live sync (`qa:sprint`, `qa:mobile`, `check-ui` PASS, `check-units-integrate` 8/8); results host migration, rematch notices, DNF overlay, name lock (`qa:race` + `check-results-mpfix` 10/10) |
+| Runtime-unverified notices | Code paths added but not exercised by automated QA: `RECONNECTING — TRY AGAIN`, `CAN'T RETURN TO LOBBY RIGHT NOW`, `friendlyError('bad_phase')`, lobby `onError` notice |
+| Not run | Live/production QA and deploy (branch not merged); `docs/QA.md` release verification for this branch pending approval and deploy |

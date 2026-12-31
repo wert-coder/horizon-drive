@@ -1166,3 +1166,52 @@ tables; no merge/deploy without explicit approval.
       every later phase/release gate. QA: full serial local matrix incl.
       `qa:render`, `qa:perf`, `qa:race`, `qa:visual`; live QA after
       approved deploy
+
+## Multiplayer, UI, map & logic polish — `integrate/mp-ui-map-polish` (2026-12-31, verified, awaiting merge approval)
+
+Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
+`docs/handoffs/mp-ui-map-polish.md`; QA table in `docs/QA.md`
+§ Branch QA — `integrate/mp-ui-map-polish`.
+
+- [x] MP-01 results-phase host migration: recompute `resultsHost` on lobby
+      updates during `finished`; promoted host can return the room to lobby
+      for a rematch (`aaf82b7`)
+- [x] MP-02 rematch feedback: REMATCH checks `sendReturnLobby()` success and
+      shows immediate notices for reconnecting / non-host / rejected
+      requests; server `not_host` / `bad_phase` messages surfaced
+- [x] MP-03 DID NOT FINISH overlay for locally abandoned racers; driver name
+      locked while connecting/connected
+- [x] MAP-01 world map freezes sim/stats/GPS/autosave while open; Pause →
+      Map action (`data-action="map"`), M works while paused (`9443a5d`)
+- [x] MAP-02 responsive map canvas scale, square map box + pointer mapping,
+      pinch/double-tap zoom, multi-pointer tracking, HiDPI hold-B peek,
+      destination pin, 44 px map controls, phone layout
+- [x] MAP-03 MP rivals on Ring/Highway minimaps, player arrow on Endless
+      map; off-road direct routes marked, stale selection cleared, spline
+      fast-travel heading
+- [x] UI-01 touch Sprint finish card (tap RACE AGAIN / MENU, stays until
+      chosen), landscape minimap column clears race panel, aux buttons ≥44 px
+      (`850e8f0`)
+- [x] UI-02 drive hotkeys ignored while typing / behind dialogs; SPEED UNITS
+      control (KM/H / MPH) persisted (`616825d`) and applied live + garage/MP/
+      Game Over conversions (`U` syncs); garage mid-run note; room-code copy
+      failure notice; viewport/legend/aria fixes
+- [x] UI-03 broadcast restyle of inner views (pause, leave, settings, garage,
+      multiplayer setup/lobby, results, Game Over, GAME OVER cue), in-race HUD/
+      MP overlays, sprint panels, world map, boot screen and touch controls —
+      flat slate plates, 1 px hairlines, flat `#ef4444` primary, red kickers,
+      no orange gradients/glows or backdrop blur; skin-only overrides in
+      `src/ui/broadcast.css` + `src/game/sprint.css` + `src/style.css`
+      (`5d1d2f6`); computed-style checks 47/47 + screenshots desktop/phone/
+      landscape
+- [x] DMG-01 solo balance: `SOLO_IMPACT_SCALE = 0.55` in `car.ts` (solo
+      impacts + rough landings; MP host keeps raw server figure); solo passive
+      leak/wear drain removed (`475ed02`); shared `damage-rules.ts` and MP
+      damage untouched; `qa:damage` updated to 54 checks (solo brackets,
+      4-hit survival, zero passive drain)
+- [x] QA-01 `check`, `check:worker`, `test:worker` 2/2, `build`; 16-suite
+      browser matrix green (0 console issues); `qa:race` 119/119 on idle host
+- [ ] MERGE — awaiting user approval to merge `integrate/mp-ui-map-polish`
+      into `main`, deploy, and run live QA (production remains v0.9.0)
+- [ ] AUDIO-01 audio rework (`feat/audio-rework` / `integrate/audio`, parked)
+- [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)

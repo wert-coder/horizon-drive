@@ -15,7 +15,7 @@ src/
   main.ts               wiring, game state machine, save flow, HUD data
   shared/               pure, dependency-free simulation contracts (client + Worker + QA)
     vehicle-specs.ts    roster specs, paints, camera/HUD/audio/model metadata
-    damage-rules.ts     impact formula, stages, critical leak, damaged-only wear
+    damage-rules.ts     impact formula, stages, leak/wear helpers (shared with MP)
     road-profile.ts     road profiles, lane centres, paint/barrier/bridge specs
     lanes.ts            lane-state machine (LaneState/stepLane), blind-spot clearances, recovery, recycle helpers
     collision.ts        shape-aware numeric contacts (circle/capsule/OBB), allocation-free 2D SAT, circle sweep TOI, rail skin
@@ -54,7 +54,7 @@ src/
     hud.ts              speedo, minimap, clock, drift score, toasts, race + multiplayer race HUD (Broadcast shell: timing strip, telemetry dash, heading-up radar)
     world-map.ts        full-screen Amalfi Coast map overlay (M): shared relief basemap, pan/zoom 1–4.5×, pins/selection, GPS route, fast travel, legend/scale/north/coords
     menus.ts            title/pause/settings/garage/multiplayer setup/lobby/leave views
-    broadcast.css       Broadcast overlay styling (title/pause/phone overrides, system font stacks)
+    broadcast.css       Broadcast skin (title + inner views, race HUD/MP overlays, touch; system font stacks)
   audio/engine-audio.ts WebAudio engine/wind/tire/UI
   save/save.ts          versioned localStorage save + settings (healthy-only HP, >=25% load clamp)
 worker/                Cloudflare Worker + Durable Object classes (W20+, bundled by wrangler, strict check)
@@ -309,8 +309,9 @@ geometry and race validation stay identical everywhere.
 - `vehicle-specs.ts` — the four-vehicle registry (`hatch`, `gt`, `muscle`,
   `trail`) with physics, durability, camera anchors, HUD/audio scales and
   model paths; default remains `gt`.
-- `damage-rules.ts` — pure impact damage, damage stages and effects, leak
-  and damaged-only wear, plus normalized cosmetic damage.
+- `damage-rules.ts` — pure impact damage, damage stages and effects,
+  `leakRate`/`wearRate` helpers (shared contract; solo no longer drains
+  passively), and normalized cosmetic damage.
 - `road-profile.ts` — per-kind widths, lane counts/centres, paint, curbs,
   barriers, median and bridge specs.
 - `lanes.ts` — lane offsets, safe margins, blind-spot clearances, lane-state
@@ -443,6 +444,31 @@ in `src/core/types.ts` are additive and optional.
   adds `sessionFlags.wasted` and `wasted { active, elapsed, duration,
   remaining, timeScale, overlayVisible }` while `gameOver` stays
   `mode === 'gameover'`.
+
+### Solo balance + broadcast inner-view restyle (2026-12-31, `integrate/mp-ui-map-polish`)
+
+- **Solo damage (`src/vehicle/car.ts`)**: the shared `computeImpactDamage`
+  formula and all multiplayer/server-authoritative damage are unchanged.
+  Solo applies `SOLO_IMPACT_SCALE = 0.55` to `handleCrash` hp loss when
+  `!serverDamage` (MP host keeps the raw server figure; `collisionProbe`
+  on the MP host also reports raw) and to rough-landing damage. Solo GT
+  wall values: 15 km/h ≈ 1.36 HP, 50 km/h ≈ 8.26 HP, 100 km/h ≈ 23.36 HP
+  (four hard hits survive, the fifth wrecks). The passive leak/wear drain
+  block is removed in solo: `leakRateNow` stays 0 and HP drops only via
+  impacts and rough landings; stages, lamps, speed/power caps, FX, save
+  rules and Game Over flow are unchanged. `leakRate`/`wearRate` remain
+  exported from `damage-rules.ts` for the shared contract.
+- **Broadcast skin (`src/ui/broadcast.css` override layer loaded after
+  `ui.css`, plus `src/game/sprint.css` and boot/world-map palette in
+  `src/style.css`)**: inner views (pause, leave, settings, garage,
+  multiplayer lobby/setup, results, Game Over, GAME OVER cue), in-race
+  HUD/MP overlays and touch controls use the title-screen language — flat
+  slate plates, 1 px hairlines, flat `#ef4444` primary buttons with white
+  text, flat dark secondary buttons, red kickers/rules, no orange
+  gradients/glows and no backdrop blur over WebGL (garage stage vignette
+  keeps `backdrop-filter: none`). Skin properties only; layout, markup,
+  QA selectors/classes/`data-*` unchanged. Semantic status colours
+  (green/amber/red/cyan) are kept.
 
 ## Driver-eye POV, cockpits and camera settings (W15)
 
