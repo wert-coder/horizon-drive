@@ -441,9 +441,7 @@ const menus = new Menus(
     onRaceReady: (ready, vehicleId, paint, laps, track, distanceM) =>
       onMultiplayerReady(ready, vehicleId, paint, laps, track, distanceM),
     onRaceStart: (laps, track, distanceM) => onMultiplayerStart(laps, track, distanceM),
-    onRaceRematch: () => {
-      mp.sendReturnLobby();
-    },
+    onRaceRematch: () => mp.sendReturnLobby(),
     onPlayerNameChange: (name) => {
       playerName = name.slice(0, 14);
     },
@@ -465,7 +463,7 @@ const mp = new RaceClient(scene, {
   },
   onPhase: (phase) => onMultiplayerPhase(phase),
   onError: (code, message) => {
-    if (code === 'not_host' || code === 'bad_message') {
+    if (code === 'not_host' || code === 'bad_message' || code === 'bad_phase') {
       menus.setMultiplayerNotice(message);
     }
   },

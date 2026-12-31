@@ -321,6 +321,7 @@ function strOr(v: unknown, fallback: string): string {
 }
 
 function friendlyError(code: string | null, fallback?: string): string {
+  const serverMessage = fallback && fallback.trim() ? fallback.toUpperCase() : '';
   switch (code) {
     case 'room_full':
       return 'ROOM IS FULL';
@@ -332,13 +333,13 @@ function friendlyError(code: string | null, fallback?: string): string {
     case 'rate_limited':
       return 'TOO MANY ATTEMPTS — WAIT A MOMENT';
     case 'not_host':
-      return 'ONLY THE HOST CAN START';
+      return serverMessage || 'ONLY THE HOST CAN START';
+    case 'bad_phase':
+      return serverMessage || "CAN'T DO THAT RIGHT NOW";
     case 'matchmaker_unavailable':
       return 'MULTIPLAYER UNAVAILABLE — CHECK CONNECTION';
     default:
-      return fallback && fallback.trim()
-        ? fallback.toUpperCase()
-        : 'MULTIPLAYER UNAVAILABLE — CHECK CONNECTION';
+      return serverMessage || 'MULTIPLAYER UNAVAILABLE — CHECK CONNECTION';
   }
 }
 
@@ -575,6 +576,7 @@ export class RaceClient {
       wrongWay: false,
       finished: false,
       finishTime: 0,
+      abandoned: false,
       sector: 0,
       standings: this.standingsView,
       connection: 'offline',
@@ -2711,6 +2713,7 @@ export class RaceClient {
       : p.finished
         ? p.finishTime
         : 0;
+    h.abandoned = this.localStatusValue() === 'abandoned';
     h.sector = p.sector;
     h.invulnSeconds = this.localInvulnSeconds();
     h.respawning = phase === 'racing' && this.localWrecked && !this.localFinished && !this.resultsActive;

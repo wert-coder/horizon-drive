@@ -1710,9 +1710,10 @@ export class HUD {
 
     const fin = race.finished === true || race.phase === 'finished';
     if (fin) {
+      const abandoned = mp && race.abandoned === true;
       let finKey: string;
       if (mp) {
-        finKey = `mp|${sprint ? `s${sprintDistanceM}` : 'r'}|${race.finishTime}|${race.bestLap ?? ''}|${race.position}|${race.totalRacers}`;
+        finKey = `mp|${sprint ? `s${sprintDistanceM}` : 'r'}|${abandoned ? 'dnf' : 'fin'}|${race.finishTime}|${race.bestLap ?? ''}|${race.position}|${race.totalRacers}`;
       } else {
         const notes: string[] = [];
         if (race.newBestTotal) notes.push('NEW BEST TOTAL');
@@ -1727,15 +1728,22 @@ export class HUD {
         if (mp) {
           const totalRacers = Math.max(1, Math.round(finiteOr(race.totalRacers, 1)));
           const pos = Math.max(1, Math.min(totalRacers, Math.round(finiteOr(race.position, 1))));
-          this.raceFinishTitleEl.textContent = `P${pos} OF ${totalRacers}`;
-          if (sprint) {
-            this.raceFinishNoteEl.textContent = `SPRINT COMPLETE \u00b7 ${(sprintDistanceM / 1000).toFixed(1)} KM`;
-            this.raceFinishBestEl.textContent = `${(sprintDistanceM / 1000).toFixed(1)} KM`;
+          if (abandoned) {
+            this.raceFinishTitleEl.textContent = 'DID NOT FINISH';
+            this.raceFinishTotalEl.textContent = '--:--.---';
+            this.raceFinishBestEl.textContent = '--:--.---';
+            this.raceFinishNoteEl.textContent = `P${pos} OF ${totalRacers}`;
           } else {
-            this.raceFinishNoteEl.textContent =
-              race.bestLap == null
-                ? 'RACE COMPLETE'
-                : `RACE COMPLETE \u00b7 BEST LAP ${formatRaceTime(race.bestLap)}`;
+            this.raceFinishTitleEl.textContent = `P${pos} OF ${totalRacers}`;
+            if (sprint) {
+              this.raceFinishNoteEl.textContent = `SPRINT COMPLETE \u00b7 ${(sprintDistanceM / 1000).toFixed(1)} KM`;
+              this.raceFinishBestEl.textContent = `${(sprintDistanceM / 1000).toFixed(1)} KM`;
+            } else {
+              this.raceFinishNoteEl.textContent =
+                race.bestLap == null
+                  ? 'RACE COMPLETE'
+                  : `RACE COMPLETE \u00b7 BEST LAP ${formatRaceTime(race.bestLap)}`;
+            }
           }
         } else {
           const notes: string[] = [];

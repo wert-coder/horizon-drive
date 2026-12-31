@@ -358,6 +358,8 @@ export interface RaceHudData {
   wrongWay: boolean;
   finished: boolean;
   finishTime: number;
+  /** Additive v0.9 multiplayer: local racer was classified abandoned/DNF. */
+  abandoned?: boolean;
   /** 0..2 current sector. */
   sector?: number;
   /** Seconds of respawn invulnerability remaining. */
@@ -440,8 +442,8 @@ export interface MenuCallbacks {
   ): void;
   /** Additive v0.7 multiplayer: host starts the race with selected laps (v0.9 track/distance). */
   onRaceStart?(laps: number, track?: TrackId, distanceM?: number): void;
-  /** Additive v0.7 multiplayer: rematch from results (host). */
-  onRaceRematch?(): void;
+  /** Additive v0.7 multiplayer: rematch from results (host); false when not sent. */
+  onRaceRematch?(): boolean | void;
   /** Additive v0.7 multiplayer: leave room / disconnect from lobby or race. */
   onRaceLeave?(): void;
   /** Additive v0.8 multiplayer: lobby display-name edited locally. */
