@@ -90,6 +90,7 @@ const DEFAULT_SETTINGS: Readonly<GameSettings> = {
   cameraShake: 0.6,
   cameraMode: 'chase',
   driverShake: true,
+  speedUnits: 'kph',
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -294,6 +295,7 @@ function sanitizeSettings(input: unknown): GameSettings {
     cameraMode: readCameraMode(record.cameraMode, DEFAULT_SETTINGS.cameraMode ?? 'chase'),
     driverShake:
       typeof shakeFlag === 'boolean' ? shakeFlag : DEFAULT_SETTINGS.driverShake ?? true,
+    speedUnits: record.speedUnits === 'mph' ? 'mph' : 'kph',
   };
 }
 
