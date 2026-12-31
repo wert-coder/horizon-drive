@@ -5884,6 +5884,13 @@ body.hd-touch-enabled .hd-gameover-foot {
   box-shadow: 0 0 0 3px rgba(122, 162, 255, 0.16);
 }
 
+.hd-mp-input:disabled {
+  opacity: 0.55;
+  cursor: default;
+  border-color: rgba(245, 247, 252, 0.08);
+  box-shadow: none;
+}
+
 .hd-mp-cars {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

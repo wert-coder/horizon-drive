@@ -1053,6 +1053,7 @@ export class Menus {
 
   // Multiplayer setup / lobby (v0.8)
   private readonly mpNameInput: HTMLInputElement;
+  private readonly mpNameLabelEl: HTMLElement;
   private readonly mpCodeInput: HTMLInputElement;
   private readonly mpCarsEl: HTMLElement;
   private readonly mpSwatchesEl: HTMLElement;
@@ -1219,6 +1220,7 @@ export class Menus {
     this.goDriftEl = this.must<HTMLElement>('[data-go="drift"]');
 
     this.mpNameInput = this.must<HTMLInputElement>('[data-mp="name"]');
+    this.mpNameLabelEl = this.must<HTMLElement>('label[for="hd-mp-name"]');
     this.mpCodeInput = this.must<HTMLInputElement>('[data-mp="code"]');
     this.mpCarsEl = this.must<HTMLElement>('.hd-mp-cars');
     this.mpSwatchesEl = this.must<HTMLElement>('.hd-mp-swatches');
@@ -2357,6 +2359,23 @@ export class Menus {
     if (this.mpTrack === 'ring' && view.laps !== this.mpLaps) this.mpLaps = view.laps;
     if (first && this.mpTrack === 'ring') this.mpLaps = view.laps;
     if (this.mpErrorText) this.mpErrorText = '';
+    // Host migration while the classification is open: refresh who may
+    // return the room to the lobby instead of keeping the stale snapshot.
+    if (view.phase === 'finished' && this.open && this.current === 'results') {
+      const host = this.isMpHost();
+      const hostChanged = host !== this.resultsHost;
+      this.resultsHost = host;
+      if (!host) {
+        this.resultsRematchPending = false;
+        this.clearResultsPending();
+      }
+      if (hostChanged) {
+        this.resultsNotice = '';
+        this.renderResults();
+      } else {
+        this.renderResultsMeta();
+      }
+    }
     this.renderMultiplayer();
   }
 
@@ -2530,10 +2549,21 @@ export class Menus {
   }
 
   private requestResultsRematch(): void {
-    if (!this.resultsHost || this.resultsRematchPending) return;
-    this.resultsRematchPending = true;
-    this.resultsNotice = '';
+    if (this.resultsRematchPending) return;
     this.clearResultsPending();
+    this.resultsNotice = '';
+    const submitted = this.resultsHost ? this.cb.onRaceRematch?.() === true : false;
+    if (!submitted) {
+      this.resultsRematchPending = false;
+      const connected =
+        this.mpConnected && this.mpLobbyView !== null && this.mpConnState === 'connected';
+      if (!connected) this.resultsNotice = 'RECONNECTING — TRY AGAIN';
+      else if (!this.resultsHost) this.resultsNotice = 'ONLY THE HOST CAN RETURN TO THE LOBBY';
+      else this.resultsNotice = "CAN'T RETURN TO LOBBY RIGHT NOW";
+      this.renderResultsMeta();
+      return;
+    }
+    this.resultsRematchPending = true;
     // If the server never answers (or the request is rejected), let the host retry.
     this.resultsPendingTimer = window.setTimeout(() => {
       this.resultsPendingTimer = 0;
@@ -2542,7 +2572,6 @@ export class Menus {
       this.renderResultsMeta();
     }, 4000);
     this.renderResultsMeta();
-    this.cb.onRaceRematch?.();
   }
 
   private clearResultsPending(): void {
@@ -2564,6 +2593,13 @@ export class Menus {
     for (let i = 0; i < this.mpSetupButtons.length; i++) {
       this.mpSetupButtons[i].disabled = busy || this.mpConnected;
     }
+    // Driver name is submitted with the join request; lock it once a session
+    // is being opened or live so the field never implies an unsent rename.
+    const locked = busy || this.mpConnected;
+    this.mpNameInput.disabled = locked;
+    this.mpNameInput.setAttribute('aria-disabled', locked ? 'true' : 'false');
+    const nameLabel = locked ? 'DRIVER NAME \u00b7 LOCKED' : 'DRIVER NAME';
+    if (this.mpNameLabelEl.textContent !== nameLabel) this.mpNameLabelEl.textContent = nameLabel;
     this.mpConnEl.classList.toggle('hd-busy', busy);
   }
 
