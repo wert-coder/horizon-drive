@@ -1,14 +1,17 @@
-// Damage 2.0 acceptance: shared impact formula, damage stages, critical leak,
-// damaged-only wear, Game Over overlay/restart, R never repairs/escapes, and
-// save/continue health rules (wrecked never saved, >=25% clamp on load).
+// Damage 2.0 acceptance (solo balance): scaled solo impact formula, damage
+// stages without a passive leak/wear death spiral, Game Over overlay/restart,
+// R never repairs/escapes, and save/continue health rules (wrecked never
+// saved, >=25% clamp on load). The shared multiplayer formula and the
+// server-authoritative MP values are covered by the qa:race suites.
 //
 //   npm run preview
 //   node scripts/qa-damage.mjs [url]
 //
 // Fails (exit 1) on: any console error, non-monotonic speed/direction/mass/
-// kind damage, bracket misses, wrong stage effects, missing leak or wear,
-// Game Over not engaging, R repairing or escaping, a wrecked save, or a
-// broken restart / title / continue flow.
+// kind damage, solo bracket misses, surviving fewer than four hard hits,
+// wrong stage effects, any passive HP drain, Game Over not engaging, R
+// repairing or escaping, a wrecked save, or a broken restart / title /
+// continue flow.
 import { chromium } from 'playwright-core';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -219,23 +222,31 @@ check(
   speedLosses.map((v) => round2(v)).join(' < '),
 );
 
+// Solo balance: probes run in solo (no server authority), so the shared
+// formula is eased by car.ts SOLO_IMPACT_SCALE (0.55): 15 km/h ~1.36 HP,
+// 50 km/h ~8.26 HP, 100 km/h ~23.36 HP.
 const tap = await frontAt(15 / 3.6);
 const mid = await frontAt(50 / 3.6);
 const hard = await frontAt(100 / 3.6);
 check(
-  '15 km/h tap bracket (1.5–3 HP)',
-  tap.hpLoss >= 1.5 && tap.hpLoss <= 3,
+  '15 km/h solo tap bracket (0.9–1.8 HP)',
+  tap.hpLoss >= 0.9 && tap.hpLoss <= 1.8,
   `${round2(tap.hpLoss)} HP`,
 );
 check(
-  '50 km/h barrier bracket (10–16 HP)',
-  mid.hpLoss >= 10 && mid.hpLoss <= 16,
+  '50 km/h solo barrier bracket (7–9.5 HP)',
+  mid.hpLoss >= 7 && mid.hpLoss <= 9.5,
   `${round2(mid.hpLoss)} HP`,
 );
 check(
-  '100 km/h barrier bracket (35–48 HP)',
-  hard.hpLoss >= 35 && hard.hpLoss <= 48,
+  '100 km/h solo barrier bracket (20–26 HP)',
+  hard.hpLoss >= 20 && hard.hpLoss <= 26,
   `${round2(hard.hpLoss)} HP`,
+);
+check(
+  'full-health GT survives four 100 km/h barrier hits and the fifth wrecks it',
+  hard.hpLoss * 4 < 100 && hard.hpLoss * 5 >= 100,
+  `4 hits = ${round2(hard.hpLoss * 4)} HP lost, 5 hits = ${round2(hard.hpLoss * 5)} HP lost`,
 );
 
 const kindSpecs = [
@@ -411,7 +422,7 @@ check(
 );
 
 /* Zone damage refines the stage-wide effects by where impacts landed:
-   engine bay -> less power + lower top speed + faster leak; front bodywork ->
+   engine bay -> less power + lower top speed; front bodywork ->
    less steering lock + pull; side panels -> pull toward the weaker flank +
    drag; rear -> looser rear axle. Deterministic fixed-step simulation. */
 await page.evaluate(() => window.__HD__.simPause(true));
@@ -526,7 +537,8 @@ check(
   JSON.stringify({ speed: cleanDrive.speedKph, surface: cleanDrive.surface, hp: cleanDrive.hp, leak: cleanDrive.leakRate }),
 );
 
-// Heavy damage on tarmac under sustained boost: damaged-only wear drains HP.
+// Heavy damage on tarmac under sustained boost: solo has no passive wear,
+// HP stays put instead of bleeding out on its own.
 await page.evaluate(() => window.__HD__.endlessJump(0));
 await sleep(250);
 await setHp(40);
@@ -540,22 +552,25 @@ await page.keyboard.up('ShiftLeft');
 await page.keyboard.up('KeyW');
 await sleep(180);
 check(
-  'damaged-only wear drains HP under sustained boost',
-  wearMid.leakRate > 0.2 &&
-    wearEnd.hp < 39.5 &&
+  'heavy damage under sustained boost has no passive HP drain',
+  wearMid.leakRate === 0 &&
+    wearEnd.leakRate === 0 &&
+    wearMid.hp === 40 &&
+    wearEnd.hp === 40 &&
     wearEnd.speedKph > 35 &&
     wearEnd.surface === 'asphalt' &&
     wearEnd.crashHold === 0 &&
     wearEnd.mode === 'playing',
   JSON.stringify({
-    rate: wearMid.leakRate,
+    rate: wearEnd.leakRate,
     hp: `${round2(wearMid.hp)} → ${round2(wearEnd.hp)}`,
     speed: wearEnd.speedKph,
   }),
 );
 
 /* ------------------------------------------------------------------ */
-/* 4. Baseline save, then critical leak to 0 -> Game Over             */
+/* 4. Baseline save, critical car stays drivable (no leak), fatal      */
+/*    wreck -> GAME OVER cue -> Game Over overlay                      */
 /* ------------------------------------------------------------------ */
 
 await setHp(62);
@@ -563,40 +578,51 @@ const baselineOk = await saveNow();
 await sleep(120);
 const baselineSave = await readSave();
 check(
-  'healthy run saves its current HP',
+  'solo run saves its current HP',
   baselineOk && baselineSave?.hp === 62 && baselineSave?.version === 2,
   `ok=${baselineOk} hp=${baselineSave?.hp}`,
 );
 
+// Critical car: holding full throttle must not leak HP away or wreck itself.
 await page.evaluate(() => window.__HD__.endlessJump(0));
 await sleep(250);
 await setHp(4.5);
 await sleep(120);
 await page.keyboard.down('KeyW');
-let wreckSnap = null;
 let maxLeak = 0;
 let maxWreckSpeed = 0;
-for (let i = 0; i < 70; i++) {
+for (let i = 0; i < 22; i++) {
   await sleep(110);
   const cur = await snap();
   maxLeak = Math.max(maxLeak, cur.leakRate);
-  if (!cur.wrecked) maxWreckSpeed = Math.max(maxWreckSpeed, cur.speedKph);
-  if (cur.wrecked) {
-    wreckSnap = cur;
-    break;
-  }
+  maxWreckSpeed = Math.max(maxWreckSpeed, cur.speedKph);
 }
 await page.keyboard.up('KeyW');
+await sleep(150);
+const criticalEnd = await snap();
 check(
-  'critical leak drains moving HP to 0 and wrecks the car',
-  !!wreckSnap &&
-    maxLeak > 0.5 &&
+  'critical car drives at speed with no passive leak or wear drain',
+  maxLeak === 0 &&
     maxWreckSpeed > 15 &&
-    wreckSnap.hp === 0 &&
+    criticalEnd.hp === 4.5 &&
+    criticalEnd.wrecked === false &&
+    criticalEnd.leakRate === 0 &&
+    criticalEnd.damageStage === 'critical' &&
+    criticalEnd.mode === 'playing',
+  JSON.stringify({ maxLeak: round2(maxLeak), maxSpeed: round2(maxWreckSpeed), hp: criticalEnd.hp }),
+);
+
+// Fatal wreck for the Game Over flow: solo HP only reaches 0 through impacts
+// (or the explicit QA hook), which reports CHASSIS FAILURE.
+await setHp(0);
+const wreckSnap = await snap();
+check(
+  'direct wreck zeroes HP, sets the wrecked state and clears leak telemetry',
+  wreckSnap.hp === 0 &&
     wreckSnap.wrecked === true &&
     wreckSnap.damage === 1 &&
     wreckSnap.leakRate === 0,
-  JSON.stringify({ maxLeak: round2(maxLeak), maxSpeed: round2(maxWreckSpeed), hp: wreckSnap?.hp }),
+  JSON.stringify({ hp: wreckSnap.hp, wrecked: wreckSnap.wrecked, leak: wreckSnap.leakRate }),
 );
 
 const wastedStart = wreckSnap;
@@ -615,7 +641,7 @@ check(
     wastedStart.sessionFlags?.gameOver === false &&
     wastedStart.controlsLocked === true &&
     wastedStart.gameOverSummary?.vehicleId === 'gt' &&
-    wastedStart.gameOverSummary?.cause === 'leak' &&
+    wastedStart.gameOverSummary?.cause === 'damage' &&
     wastedStart.gameOverSummary?.distanceKm > 0.01 &&
     wastedStart.gameOverSummary?.topSpeedKph > 15 &&
     wastedStart.gameOverSummary?.playTime > 0.5 &&
@@ -624,7 +650,7 @@ check(
     wastedUi.visible &&
     !wastedUi.leaving &&
     wastedUi.titleText === 'GAME OVER' &&
-    wastedUi.cause === 'CRITICAL ENGINE LEAK' &&
+    wastedUi.cause === 'CHASSIS FAILURE' &&
     wastedUi.vehicle === 'HORIZON GT' &&
     wastedUi.buttons === 0 &&
     wastedUi.pointerEvents === 'none' &&
@@ -696,7 +722,7 @@ const summaryOk =
   s.controlsLocked === true &&
   s.sessionFlags?.gameOver === true &&
   summary?.vehicleId === 'gt' &&
-  summary?.cause === 'leak' &&
+  summary?.cause === 'damage' &&
   summary.distanceKm > 0.01 &&
   summary.topSpeedKph > 15 &&
   summary.playTime > 0.5 &&
@@ -712,7 +738,7 @@ check(
   menu.open &&
     menu.view === 'gameover' &&
     menu.gameoverVisible &&
-    menu.cause === 'CRITICAL ENGINE LEAK' &&
+    menu.cause === 'CHASSIS FAILURE' &&
     menu.vehicle === 'HORIZON GT' &&
     /^\d+\.\d{2} KM$/.test(menu.distance) &&
     /^\d+ KM\/H$/.test(menu.topSpeed) &&
@@ -787,7 +813,7 @@ check(
   `mode=${s.mode} hp=${s.hp} view=${menu.view}`,
 );
 
-// Autosave may persist a still-alive leaking car, but a wrecked car is never
+// Autosave may persist a still-alive damaged car, but a wrecked car is never
 // persisted: HP stays > 0 and saveNow() cannot overwrite the stored run.
 const savedDuringRun = await readSave();
 const wreckedSave = await saveNow();

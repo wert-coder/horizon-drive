@@ -28,10 +28,8 @@ import {
   computeImpactDamage,
   damageFraction,
   directionFromLocalContact,
-  leakRate,
   stageEffects,
   stageFor,
-  wearRate,
   type DamageColliderKind,
   type ImpactDirection,
 } from '../shared/damage-rules';
@@ -161,6 +159,13 @@ const SUSP_ROLL_MAX = 0.085;
 const SUSP_HEAVE_W = 13;
 const SUSP_HEAVE_Z = 0.55;
 const SUSP_HEAVE_GAIN = 0.06;
+
+/* Solo balance: the shared impact formula is tuned for multiplayer balance
+ * (and stays untouched for server-authoritative races). Solo drives scale the
+ * computed impact loss down so a full-health car survives about four hard
+ * 100 km/h hits instead of two, and solo has no passive leak/wear death
+ * spiral (see the force loop below). */
+const SOLO_IMPACT_SCALE = 0.55;
 
 /* Crash response: fully inelastic normal kill + impact-proportional loss.
  * HP loss now comes from shared/damage-rules.ts; these constants shape the
@@ -2661,32 +2666,12 @@ export class Car {
     this.surface = this.world.surfaceAt(this.pos.x, this.pos.z);
 
     /* ---------------- Passive damage over time ---------------- */
-    if (!this.wrecked && !this.serverDamage) {
-      const speedKphNow = this.speed * 3.6;
-      const leakNow = leakRate(
-        this.hp,
-        maxHp,
-        speedKphNow,
-        spec.leakRate * (1 + 0.8 * clamp(this.zoneDamage.engine, 0, 1)),
-      );
-      const wearNow = wearRate(
-        this.hp,
-        maxHp,
-        this.rpm,
-        throttle,
-        this.boosting,
-        this.surface === 'asphalt',
-        speedKphNow,
-      );
-      this.leakRateNow = leakNow + wearNow;
-      const drain = (leakNow + wearNow) * h;
-      if (drain > 0) {
-        this.hp = Math.max(0, this.hp - drain);
-        if (this.hp <= 0) this.wreck('leak');
-      }
-    } else {
-      this.leakRateNow = 0;
-    }
+    // Solo has no passive engine-leak or wear HP drain: HP is lost through
+    // impacts (and rough landings) only, so a damaged car stays drivable
+    // instead of melting on its own. Multiplayer HP is server-authoritative
+    // and never drains locally. leakRate/wearRate remain exported from
+    // shared/damage-rules.ts as part of the shared contract.
+    this.leakRateNow = 0;
 
     /* ---------------- Slip + drift + G-force bookkeeping ---------------- */
     const slipAngle = Math.atan2(vL, Math.max(Math.abs(vF), 1.5));
@@ -2765,7 +2750,10 @@ export class Car {
     if (badLanding && !this.wrecked) {
       const impact = clamp(Math.abs(this.vy) * 0.45 + (pitchErr + rollErr) * 5, 4, 22);
       if (!this.serverDamage) {
-        this.hp = Math.max(0, this.hp - impact * 0.7 * this.spec.damageTaken);
+        this.hp = Math.max(
+          0,
+          this.hp - impact * 0.7 * this.spec.damageTaken * SOLO_IMPACT_SCALE,
+        );
         this.zoneDamage.front = clamp(this.zoneDamage.front + 0.08, 0, 1);
         this.zoneDamage.engine = clamp(this.zoneDamage.engine + 0.06, 0, 1);
         this.applyDamageVisual();
@@ -3626,7 +3614,10 @@ export class Car {
       direction,
       invulnerable,
     });
-    const hpLoss = result.hpLoss * this.spec.damageTaken;
+    // Solo play eases the shared (multiplayer-tuned) impact loss; the MP host
+    // keeps the raw server-authoritative figure so races stay balanced.
+    const hpLoss =
+      result.hpLoss * this.spec.damageTaken * (this.serverDamage ? 1 : SOLO_IMPACT_SCALE);
     const intensity = clamp(impact / 28, 0, 1);
 
     if (holdOverride !== undefined) {
