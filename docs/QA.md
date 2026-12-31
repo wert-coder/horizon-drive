@@ -587,7 +587,7 @@ Game Over overlay with restart/title, staged visuals & audio, HP save rules.
 > solo balance no longer drains HP from critical leak or wear and scales
 > solo impact loss ×0.55 in `car.ts`; the shared formula and multiplayer
 > server-authoritative damage are unchanged. The table below records the
-> v0.6.0 shipped behaviour; see § Branch QA — `integrate/mp-ui-map-polish`.
+> v0.6.0 shipped behaviour; see § Release verification — `integrate/mp-ui-map-polish`.
 
 | Area | Result |
 |---|---|
@@ -956,7 +956,7 @@ handoff `docs/handoffs/crash-slowmo-wasted.md`.
 | Not re-run on final build | `qa:garage`, `qa:visual`, `qa:handling` (no changes to those systems); `qa:solid`, `qa:pov`, `qa:endless`, `qa:aaa`, `qa:lanes`, `qa:roads` were not re-run locally after the title-only revision (pre-title build results listed above; live `qa:aaa`/`qa:endless` re-run green) |
 | Known limits | No skip input on the 4.2 s cue; reduced-motion keeps a static framing; QA clock pause freezes frames while the real-time cue timer runs, so scripts resume `simPause(false)` to finish; `qa:race` spawns local `wrangler@4 dev --local` on :8787 and needs a prior build; shipped in v0.9.0 (package 0.9.0, footer `V0.9`) |
 
-## Branch QA — `integrate/mp-ui-map-polish` (2026-12-31, not merged / not deployed)
+## Release verification — `integrate/mp-ui-map-polish` landed + deployed (2026-12-31)
 
 Branch from `main` @ `e88524d` (post-v0.9.0 docs). Integrates four fix
 branches (`fix/logic-polish`, `fix/map-polish`, `fix/ui-polish`,
@@ -973,4 +973,7 @@ remain v0.9.0. Handoff: `docs/handoffs/mp-ui-map-polish.md`.
 | Inner-view restyle (`tmp/check-restyle.mjs`, desktop 1280×720 + phone 390×844 + landscape 844×390) | 47/47 computed-style checks: flat slate cards (no gradient/blur), flat red `#ef4444` primary with white text, flat dark secondary buttons, red kickers/rules, red pressed segments/switches, garage scrim `backdrop-filter: none`, red garage/MP selections, flat wasted cue (white title, red rule), flat game-over card, no old orange/indigo tokens or backdrop blur in visible views, touch buttons flat dark with `--ht-accent: #ef4444`; 0 console issues. Screenshots in `qa-shots/inner-after/` (desktop/phone/landscape), baseline `qa-shots/inner-before/` |
 | Branch-specific polish verified | Pause world map freezes sim/stats/GPS/autosave, phone map layout/pinch, MP rivals on minimap (`check-map` 14/14, `qa:mobile`, `qa:endless`, `qa:roads`); touch Sprint finish card + landscape minimap column, hotkey guards, SPEED UNITS persistence/live sync (`qa:sprint`, `qa:mobile`, `check-ui` PASS, `check-units-integrate` 8/8); results host migration, rematch notices, DNF overlay, name lock (`qa:race` + `check-results-mpfix` 10/10) |
 | Runtime-unverified notices | Code paths added but not exercised by automated QA: `RECONNECTING — TRY AGAIN`, `CAN'T RETURN TO LOBBY RIGHT NOW`, `friendlyError('bad_phase')`, lobby `onError` notice |
-| Not run | Live/production QA and deploy (branch not merged); `docs/QA.md` release verification for this branch pending approval and deploy |
+| Landing | Fast-forward `main` `e88524d..232868e` (all branch commits + docs); pushed; `main == origin/main == 232868e`, working tree clean |
+| Deploy (`npm run deploy` from `232868e`) | exit 0 — Worker version `ee5e003c-b943-4da6-938b-7d75afc79d43`; 3 new assets uploaded (6 already uploaded); served live HTML references `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css` (both 200); `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
+| Live browser QA (production, serial) | 9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:damage` 54/54, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21 |
+| Not run on production | `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:race` (unchanged local behaviour verified on the same commit; live MP smoke is covered by `/api/health` + local Worker 119/119) |

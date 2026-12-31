@@ -1167,11 +1167,11 @@ tables; no merge/deploy without explicit approval.
       `qa:render`, `qa:perf`, `qa:race`, `qa:visual`; live QA after
       approved deploy
 
-## Multiplayer, UI, map & logic polish — `integrate/mp-ui-map-polish` (2026-12-31, verified, awaiting merge approval)
+## Multiplayer, UI, map & logic polish — `integrate/mp-ui-map-polish` (2026-12-31, merged + deployed)
 
 Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
 `docs/handoffs/mp-ui-map-polish.md`; QA table in `docs/QA.md`
-§ Branch QA — `integrate/mp-ui-map-polish`.
+§ Release verification — `integrate/mp-ui-map-polish`.
 
 - [x] MP-01 results-phase host migration: recompute `resultsHost` on lobby
       updates during `finished`; promoted host can return the room to lobby
@@ -1211,7 +1211,10 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       4-hit survival, zero passive drain)
 - [x] QA-01 `check`, `check:worker`, `test:worker` 2/2, `build`; 16-suite
       browser matrix green (0 console issues); `qa:race` 119/119 on idle host
-- [ ] MERGE — awaiting user approval to merge `integrate/mp-ui-map-polish`
-      into `main`, deploy, and run live QA (production remains v0.9.0)
+- [x] MERGE — fast-forward `main` `e88524d..232868e`, pushed; `npm run
+      deploy` exit 0 (Worker `ee5e003c-b943-4da6-938b-7d75afc79d43`, bundle
+      `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`); live QA 9
+      suites green (aaa 22/22, smoke, damage 54/54, mobile 20/20, crash
+      11/11, sprint, garage 20/20, circuit 35/35, preview 21/21)
 - [ ] AUDIO-01 audio rework (`feat/audio-rework` / `integrate/audio`, parked)
 - [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)

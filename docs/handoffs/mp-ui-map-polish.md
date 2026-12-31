@@ -1,7 +1,9 @@
 # Handoff — multiplayer, UI, map & logic polish (`integrate/mp-ui-map-polish`)
 
-Date: 2026-12-31. Status: **on branch, verified, not merged / not deployed**.
-Base: `main` @ `e88524d` (post-v0.9.0 docs). User brief: fix and polish
+Date: 2026-12-31. Status: **merged to `main` (`232868e`), deployed and
+live-verified** (Worker `ee5e003c-b943-4da6-938b-7d75afc79d43`; bundle
+`assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`; 9 live suites
+green, 0 console issues). Base: `main` @ `e88524d` (post-v0.9.0 docs). User brief: fix and polish
 multiplayer first, then UI, map, interface and logic; restyle inner views to
 the title-screen broadcast look; make solo play less fragile (less engine
 leak / wear death).
@@ -115,8 +117,11 @@ Worker for `qa:race`)
 - Targeted checks: `tmp/check-restyle.mjs` 47/47; earlier per-branch
   checks (`check-map` 14/14, `check-ui`, `check-units-integrate` 8/8,
   `check-results-mpfix` 10/10).
-- Not run: live/production QA and deploy (branch is not merged; `main`
-  and production remain v0.9.0).
+- Live QA on production after deploy: `qa:aaa` 22/22, `qa:smoke`
+  PASS, `qa:damage` 54/54, `qa:mobile` 20/20, `qa:crash` 11/11,
+  `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview`
+  21/21; not re-run live: `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`,
+  `qa:handling`, `qa:visual`, `qa:race`.
 
 ## Known limits / notes
 

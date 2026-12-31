@@ -1,8 +1,13 @@
 # State — resume here
 
 **Phase:** **v0.9.0 is the latest tagged release** (2026-12-30; tag
-`v0.9.0`, release commit `8218176` `release: v0.9.0`; Worker
-`370035b6-9c08-467e-8706-f7fbd1794790`, bundle
+`v0.9.0`, release commit `8218176` `release: v0.9.0`), with the post-release
+polish train merged and live (2026-12-31: `integrate/mp-ui-map-polish`
+fast-forwarded to `main` at `232868e`, deployed as Worker
+`ee5e003c-b943-4da6-938b-7d75afc79d43`, bundle
+`assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`; 9 live suites
+green, 0 console issues). v0.9.0 itself shipped (tag `v0.9.0`, release
+commit `8218176`; Worker `370035b6-9c08-467e-8706-f7fbd1794790`, bundle
 `assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). v0.9.0 ships v0.9 (Horizon
 Ring redesign, multi-track multiplayer, car-car collisions, lobby UI)
 together with the fatal crash slow-motion **GAME OVER** cue + crash
@@ -56,8 +61,10 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
 
 **After v0.9.0 — in progress on feature branches (not merged yet):**
 
-- `integrate/mp-ui-map-polish` (2026-12-31, **verified, awaiting merge
-  approval**) — integrates `fix/logic-polish` (`616825d` speed-unit
+- `integrate/mp-ui-map-polish` (2026-12-31, **merged to `main` `232868e`
+  and deployed** — Worker `ee5e003c-b943-4da6-938b-7d75afc79d43`, bundle
+  `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`, 9 live suites
+  green) — integrates `fix/logic-polish` (`616825d` speed-unit
   persistence), `fix/map-polish` (`9443a5d` pause world map, phone map
   layout/pinch, MP rivals + Endless arrow, GPS/route polish), `fix/ui-polish`
   (`850e8f0` touch Sprint finish card + landscape minimap column, hotkey
@@ -68,9 +75,10 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   ×0.55, no passive leak/wear HP drain; shared formula + MP damage
   untouched). Verified: `check`, `check:worker`, `test:worker` 2/2,
   `build`; 16-suite browser matrix green (0 console issues, `qa:damage`
-  54/54), `qa:race` 119/119, restyle computed-style checks 47/47. `main`
-  and production remain v0.9.0 until approval. Handoff
-  `docs/handoffs/mp-ui-map-polish.md`.
+  54/54), `qa:race` 119/119, restyle computed-style checks 47/47; live
+  `qa:aaa` 22/22, `qa:smoke`, `qa:damage` 54/54, `qa:mobile` 20/20,
+  `qa:crash` 11/11, `qa:sprint`, `qa:garage` 20/20, `qa:circuit` 35/35,
+  `qa:preview` 21/21. Handoff `docs/handoffs/mp-ui-map-polish.md`.
 - `feat/audio-rework` — better crash sound + vehicle rev/speed sounds using
   the existing procedural WebAudio graph (`src/audio/engine-audio.ts`).
   Parked (staged/uncommitted on `integrate/audio` in the main worktree).
