@@ -977,3 +977,27 @@ remain v0.9.0. Handoff: `docs/handoffs/mp-ui-map-polish.md`.
 | Deploy (`npm run deploy` from `232868e`) | exit 0 — Worker version `ee5e003c-b943-4da6-938b-7d75afc79d43`; 3 new assets uploaded (6 already uploaded); served live HTML references `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css` (both 200); `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
 | Live browser QA (production, serial) | 9 suites green, 0 console issues: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:damage` 54/54, `qa:mobile` 20/20, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21 |
 | Not run on production | `qa:roads`, `qa:solid`, `qa:pov`, `qa:lanes`, `qa:handling`, `qa:visual`, `qa:race` (unchanged local behaviour verified on the same commit; live MP smoke is covered by `/api/health` + local Worker 119/119) |
+
+## Player-car frame pacing fix — `fix/player-car-glitch` (verified on branch, 2026-12-31)
+
+Branch from `main` @ `8c9564f`. **Not merged or deployed**; `main` and
+production remain on `8c9564f` / `assets/index-DALyHb_k.js`. Handoff:
+`docs/handoffs/player-car-glitch.md`.
+
+| Area | Result |
+|---|---|
+| Root cause probe (solo, exact render pose, accelerating straight) | old `main`: `d2vMean 0.907`, `d2vMax 3.564`, engine dt − rAF cadence p95 1.2 ms / max 1.7 ms, max displacement error 0.0353 m; branch: `d2vMean 0.001`, `d2vMax 0.039`, `0.000 ms`, 0.0007 m |
+| Degraded-link MP probe (`mp-smooth-probe.mjs`, 70–160 ms jitter, 12% state loss, 600 ms burst; host A impaired, peer B normal) | old `main`: A `d2vMean 0.821` / max 5.988, B 0.942 / 4.072, `maxDtDiffMs 5.6`, 0 snaps/jumps; branch: both `d2vMean 0.001` / max 0.073, 0 snaps/jumps, ack caught up, reconcile dist 0.001–0.004 m |
+| Typecheck / worker / build | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-BO0btJPS.js` 1,436.77 kB / 415.15 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip |
+| Multiplayer (`qa:race`, no URL, self-hosted `wrangler dev --local` :8787, idle host) | **125/125 PASS**, 0 console issues — 119 existing + 6 new smoothness checks: solo `frames 260`, `maxDtDiffMs 0`, `seg 196`, `speed 25.8→96.9`, `d2vMean 0.0012`, `d2vMax 0.073`, `telemetryErrMax 0.0066`; degraded link `stateSent 91 / dropped 9 / flushed 12`, `ack 169 / inputSeq 170 / rec seq 169 dist 0.003`; degraded local `frames 277`, `seg 209`, `d2vMean 0.0011`, `d2vMax 0.073`, `maxDtDiffMs 0`, 0 snaps/jumps, `snapShakeCount 0`; normal peer `d2vMean 0.0011`, `d2vMax 0.0726`, 0 snaps/jumps; injected >3 m echo snap check still PASS (`snapShake [0,1]`, reconcile dist 25.004); console clean |
+| Smoothness section repeated standalone on branch build | 8/8 consecutive clean runs under host load 4–5: degraded local `d2vMean 0.001–0.012`, `d2vMax ≤ 0.12`, 0 snaps/jumps, ack convergence each run; impairment counters present every run (`stateSent ~91`, dropped 6–13, flushed 12) |
+| Full 16-suite serial browser matrix on branch preview (`127.0.0.1:4195`, 0 console issues) | `qa:smoke` PASS, `qa:mobile` 20/20, `qa:preview` 21/21, `qa:sprint` PASS, `qa:garage` 20/20, `qa:aaa` 22/22, `qa:crash` 11/11, `qa:circuit` 35/35, `qa:endless` 19/19, `qa:roads` 113/113, `qa:damage` 54/54, `qa:solid` 79/79, `qa:pov` 106/106, `qa:lanes` 27/27, `qa:handling` 9/9, `qa:visual` PASS |
+| Harness-only fix in `scripts/qa-race-browser.mjs` | highway browser check captured `progressM` rounded to 0.1 m (`3.03 → 3`) then compared `> 3` while its wait used raw `hud.progressM > 3`; now captures raw metres. Assertions and HUD text checks unchanged. Smoothness metric divides displacement by the frame's clamped simulated time (`min(rAF dt, 50 ms)`) so an OS/GC hitch > 50 ms is not misread; old timestamp bug still fails on `d2v` and `maxDtDiffMs` |
+| Not changed | local prediction/reconciliation path (already client-predicted; normal echo error 0.003–0.006 m), existing QA selectors/hooks/assertions, shared `race-rules.ts`/`damage-rules.ts`, `worker/race-room.ts` |
+
+Known follow-up (not fixed here): a single state step > `maxForwardStepMeters`
+(34 m), e.g. a ~1.6 s full blackout at ~136 km/h, is rejected by the server
+pose budget/`advanceRacerProgress` and leaves the server-authoritative pose
+and progress frozen while the client keeps driving smoothly (local predicted
+car 0 snaps, reconcile dist 0.01 m). Needs a bounded stall catch-up design;
+tracked in `docs/TASKS.md`.

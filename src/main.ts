@@ -2071,6 +2071,8 @@ interface CarPhysicsSummary {
   passes: number;
   residual: number;
   velocity: [number, number];
+  renderPosition: [number, number, number];
+  renderYaw: number;
   footprint: BodyFootprintSummary;
 }
 

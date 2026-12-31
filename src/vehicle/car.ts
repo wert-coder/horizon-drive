@@ -3279,6 +3279,8 @@ export class Car {
     passes: number;
     residual: number;
     velocity: [number, number];
+    renderPosition: [number, number, number];
+    renderYaw: number;
     yawRate: number;
     frontSlip: number;
     rearSlip: number;
@@ -3297,6 +3299,8 @@ export class Car {
       passes: this.statPasses,
       residual: this.statResidual,
       velocity: [this.vel.x, this.vel.z],
+      renderPosition: [this.renderPos.x, this.renderPos.y, this.renderPos.z],
+      renderYaw: this.renderYaw,
       yawRate: this.yawRate,
       frontSlip: this.alphaF,
       rearSlip: this.alphaR,

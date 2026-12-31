@@ -1,0 +1,149 @@
+# Handoff — player-car render glitch fix (`fix/player-car-glitch`)
+
+Date: 2026-12-31. Status: **implemented and verified on the branch; not
+merged or deployed — awaiting approval.** Base: `main` @ `8c9564f` (docs
+after the `integrate/mp-ui-map-polish` deploy). User brief: fix the
+glitching of the player's car in the driving game — find the actual root
+cause first (do not assume missing/irregular network updates), then render
+the player car from smooth interpolated/predicted state everywhere instead
+of snapping/jittering; verify at normal and degraded network rates and keep
+`qa:race` green.
+
+## Root cause (measured, not assumed)
+
+The glitch was **not** network updates and **not** the local prediction /
+reconciliation path. It was frame-loop timestamp jitter in
+`src/core/engine.ts`:
+
+- `Engine.start()` sampled `performance.now()` when the rAF callback ran and
+  derived `dt` from that, instead of using the rAF presentation timestamp
+  argument. Callback scheduling jitter alternated the engine frame `dt`
+  around the fixed 120 Hz physics step (e.g. 20.2 ms then 13.0 ms against a
+  steady 16.7 ms rAF cadence).
+- `Car.update(dt)` advances its fixed-step accumulator by that `dt` and
+  renders `renderPos`/`renderYaw` by interpolating `prevPos → pos` with
+  `alpha = accumulator / FIXED_STEP`. That interpolation is faithful, so an
+  uneven `dt` becomes uneven per-frame displacement: the predicted player
+  car, its wheels/body and the chase camera (which consumes the same
+  rendered telemetry pose) visibly judder even though the simulation is
+  deterministic and the network is quiet.
+- The local car is already client-simulated: snapshot handling never writes
+  the local pose (`applySnapshotCars` local branch leaves pose alone;
+  `reconcileLocal` only compares the echo and calls `onSnap` above the 3 m
+  threshold). Normal reconciliation echo error measured 0.001–0.006 m with
+  0 snaps.
+
+Probe evidence at a constant full-throttle straight (`smooth3.mjs`, exact
+unrounded render pose; second difference of per-frame render velocity over
+the same 189-frame accelerating segment, speed ~25.8 → 98.6 km/h):
+
+| Build | d2v mean (m/s²) | d2v max | Engine dt − rAF cadence | Max displacement error |
+|---|---|---|---|---|
+| `main` `8c9564f` (old timestamp) | 0.907 | 3.564 | p95 1.2 ms, max 1.7 ms | 0.0353 m |
+| branch (rAF timestamp) | 0.001 | 0.039 | 0.000 ms | 0.0007 m |
+
+Earlier correlation probe: on `main`, render-velocity deviation correlated
+0.86 with engine-dt error; with the rAF timestamp the correlation dropped
+to −0.07. The old build's remaining second difference is mostly the 1 cm
+rounding of the public `snapshot().pos` (the new additive exact render-pose
+readback removes that quantization in QA).
+
+Multiplayer normal and degraded-link probes on the old build showed the
+same local-car velocity jitter (d2v mean 0.82–0.94, max 4.1–6.0 m/s²) with
+**0 extra snaps** and reconciliation distance 0.005–0.006 m, confirming the
+network was not the cause.
+
+## Changes
+
+- `src/core/engine.ts` — rAF loop uses the callback `time` argument for
+  `dt`: `Math.min(Math.max((time - this.last) / 1000, 0), 0.05)`. Clamping
+  is unchanged from before (50 ms cap for background-tab / hitch safety);
+  the lower bound now also guards a non-positive first frame. `this.last`
+  is still seeded with `performance.now()` at `start()`.
+- `src/vehicle/car.ts`, `src/main.ts` — additive QA diagnostics only:
+  `Car.getPhysicsStats()` and the `CarPhysicsSummary` type returned by
+  `__HD__.carPhysics()` gain `renderPosition: [x, y, z]` and `renderYaw`
+  (the exact unrounded interpolated pose the mesh, wheels and effects use;
+  `telemetry.position`/`forward`/`quaternion` and the chase camera are
+  synced from the same `renderPos`/`renderYaw`). No runtime behaviour or
+  exported signatures changed.
+- `scripts/qa-race-browser.mjs` — new `runSmoothnessBrowser` section (6
+  checks, `qa:race` 119 → 125):
+  1. Solo: engine frame `dt` follows the clamped rAF cadence
+     (`maxDtDiffMs <= 0.25`; old build measured 1.2–5.6 ms) and the
+     predicted car renders smoothly (`d2vMean <= 0.2`, `d2vMax <= 2.0`;
+     old main measured 0.9 / 3.6–6.0) with exact render-pose readback and
+     `snapshot().pos` matching the render pose (`telemetryErrMax <= 0.02`,
+     rounding bound 0.007 m).
+  2. Multiplayer: host on a Playwright `routeWebSocket` impairment shim
+     (70–160 ms latency + jitter, 12% state loss, 600 ms burst hold then
+     flush) and peer on a normal link. The shim keeps an ordered FIFO per
+     direction (a real WebSocket never reorders), exposes exact counters,
+     and restores the healthy ordered link at the end. Checks: impairment
+     was exercised and server ack/reconciliation converge within a bounded
+     4 s wait (captured atomically when `inputSeq - ackSeq <= 2` and
+     `reconcile.seq >= ackSeq - 2`, `reconcile.dist < 0.5`); degraded-link
+     local car stays predicted with 0 snaps/jumps, gap-free render motion
+     and 0 `snapShakeCount`; normal peer likewise; clean console.
+  3. Harness-only fix exposed by steadier pacing: the existing highway
+     browser check captured `progressM` rounded to 0.1 m, then compared it
+     with `> 3` although its wait used raw `hud.progressM > 3` (3.03 m
+     rounded to `3` and tripped the check). It now captures raw metres; the
+     `> 3 m` threshold and HUD text assertions are unchanged.
+  4. The new smoothness metric divides displacement by the frame's simulated
+     time (`min(rAF dt, 50 ms)`) so an OS/GC hitch (> 50 ms frame, where the
+     engine deliberately clamps `dt`) is not misread as a smoothness
+     regression; the old timestamp bug still fails because its movement
+     follows a different clock than the clamped rAF delta (and
+     `maxDtDiffMs` checks that directly).
+- The existing injected > 3 m echo-error snap regression check in
+  `scripts/qa-race-browser.mjs` is untouched and still passes
+  (`snapShakeCount` 0 → 1, phase stays `racing`).
+
+## Verification (branch build `assets/index-BO0btJPS.js` 1,436.77 kB /
+415.15 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip)
+
+| Check | Result |
+|---|---|
+| `npm run check`, `npm run check:worker`, `npm run test:worker` | pass; worker tests 2/2 |
+| `npm run build` | pass; no type errors |
+| `qa:race` (no URL, own local `wrangler dev --local` on :8787) | **125/125 PASS**, 0 console issues; smooth checks: solo `maxDtDiffMs 0`, `d2vMean 0.0012`, `d2vMax 0.073`, `telemetryErrMax 0.0066`; degraded link `stateSent 91 / dropped 9 / flushed 12`, ack 169 / input 170 / rec seq 169 / dist 0.003; degraded local `d2vMean 0.0011`, `d2vMax 0.073`, 0 snaps/jumps; peer same; injected snap check still PASS |
+| Smoothness section repeated standalone on the branch build | 8/8 consecutive clean runs under host load 4–5 (d2v mean 0.001–0.012, max ≤ 0.12, 0 snaps/jumps, ack convergence each run) |
+| Full 16-suite serial browser matrix on branch preview (0 console issues) | `qa:smoke` PASS (22 s), `qa:mobile` 20/20 (10 s), `qa:preview` 21/21 (0 s), `qa:sprint` PASS (18 s), `qa:garage` 20/20 (41 s), `qa:aaa` 22/22 (15 s), `qa:crash` 11/11 (3 s), `qa:circuit` 35/35 (29 s), `qa:endless` 19/19 (23 s), `qa:roads` 113/113 (11 s), `qa:damage` 54/54 (71 s), `qa:solid` 79/79 (10 s), `qa:pov` 106/106 (89 s), `qa:lanes` 27/27 (64 s), `qa:handling` 9/9 (44 s), `qa:visual` PASS (50 s) |
+| Old-build vs branch degraded MP probe (`mp-smooth-probe.mjs`, 70–160 ms jitter, 12% state loss, 600 ms burst, high speed) | old: local d2v mean 0.82 / max 5.99, 0 snaps; branch: d2v mean 0.001 / max 0.073, 0 snaps/jumps, reconcile dist 0.001–0.004 |
+
+Host-load note: `qa:race` attempts on a host with load average spikes
+(3–23 from other apps) flaked on pre-existing timing checks (highway browser
+`waitForFunction` 4 s timeout, `progressM` rounding boundary), never on the
+new smoothness checks once the ordered shim and raw `progressM` capture
+were in place; the passing 125/125 run was at load ~2.3. No thresholds in
+the old checks were weakened.
+
+## Investigated but deliberately out of scope (follow-up)
+
+While verifying degraded network rates, the existing server pose-budget
+validator was found to permanently freeze a player's **server-authoritative**
+pose/progress after a long full blackout at speed. `RACE_RULES.maxForwardStepMeters`
+is 34 m; `refillPoseBudget` caps the token bucket at 34 m and
+`poseStepAllowed` rejects any single state step > 34 m, while
+`advanceRacerProgress` also rejects single deltas > 34 m. Reproduced with
+`mp-loss-probe` at ~136 km/h with a 1.6 s full stall: the local predicted car
+kept driving smoothly (0 snaps, reconcile dist 0.01 m), but the server's
+stored pose/local sequence froze at seq 230 while the client's inputSeq
+reached 349 (acks/inputs kept streaming), so peers saw a stale pose and
+standings stopped advancing until the client slowed inside the window.
+
+This is a netcode/anti-cheat policy issue, not the frame-loop rendering
+glitch, and it does not cause local-car jitter, snapping or teleporting.
+Changing it needs a bounded stall catch-up design (e.g. server-time-backed
+catch-up above 34 m with sub-stepped progress) reviewed against the raw
+anti-cheat QA. Tracked as a follow-up in `docs/TASKS.md`; the shared
+anti-cheat rules and worker were not modified on this branch.
+
+## Not done
+
+- No merge to `main`, no push of `main`, no deploy. User approval required
+  before landing; `main` and production remain on `8c9564f` /
+  `assets/index-DALyHb_k.js`.
+- The parked audio integration branch (`integrate/audio-v2`) and PF-00
+  perf gate were not touched by this branch.

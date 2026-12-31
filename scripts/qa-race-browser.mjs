@@ -41,6 +41,7 @@ export async function runBrowserQa({ baseUrl, check, fmt, sleep }) {
     await runW22Browser(browser, { baseUrl, check, fmt, sleep });
     await runHighwayBrowser(browser, { baseUrl, check, fmt, sleep });
     await runCarCarBrowser(browser, { baseUrl, check, fmt, sleep });
+    await runSmoothnessBrowser(browser, { baseUrl, check, fmt, sleep });
     await runMobile(browser, { baseUrl, check, fmt, sleep });
   } finally {
     await browser.close().catch(() => {});
@@ -1210,7 +1211,9 @@ async function runHighwayBrowser(browser, { baseUrl, check, fmt, sleep }) {
       const snap = window.__HD__.snapshot();
       return {
         s: +st.local.s.toFixed(2),
-        progressM: +(hud?.progressM ?? 0).toFixed(1),
+        // Raw metres: the wait above resolves on raw > 3 m, and 0.1 m
+        // rounding turned 3.03 m into 3 and tripped the > 3 check below.
+        progressM: hud?.progressM ?? 0,
         lapText: document.querySelector('[data-race="lap"]')?.textContent ?? '',
         toGoText: document.querySelector('[data-race="total"]')?.textContent ?? '',
         speed: snap.speedKph,
@@ -2284,4 +2287,499 @@ async function runW22Browser(browser, { baseUrl, check, fmt, sleep }) {
     }
     await W.context.close().catch(() => {});
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Player-car render smoothness (frame pacing, prediction, impaired net) */
+/* ------------------------------------------------------------------ */
+
+async function startRenderSampler(page, withMultiplayer) {
+  await page.evaluate((withMp) => {
+    const hd = window.__HD__;
+    const rows = [];
+    window.__rows = rows;
+    const tick = (now) => {
+      const s = hd.snapshot();
+      const cp = hd.carPhysics();
+      const rp = cp.renderPosition ?? [s.pos[0], s.pos[1], s.pos[2]];
+      const m = withMp ? hd.multiplayer() : null;
+      rows.push({
+        t: now,
+        rx: rp[0],
+        ry: rp[1],
+        rz: rp[2],
+        spos: [s.pos[0], s.pos[2]],
+        speedKph: s.speedKph,
+        acc: cp.accumulator,
+        fixed: cp.fixedSteps,
+        exact: !!cp.renderPosition,
+        impacts: hd.impactLog().length,
+        snaps: m ? m.snapShakeCount : 0,
+        ack: m ? m.ackSeq : 0,
+        inputSeq: m ? m.inputSeq : 0,
+        recSeq: m ? m.reconcile.seq : 0,
+        recDist: m ? m.reconcile.dist : 0,
+        snapTick: m ? m.snapshots.latestTick : 0,
+      });
+      if (rows.length < 1200) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, withMultiplayer);
+}
+
+function analyzeRenderRows(rows) {
+  const H = 1 / 120;
+  const out = {
+    frames: rows.length,
+    exact: rows.length > 0 && rows.every((r) => r.exact),
+    seg: 0,
+    d2vMean: Infinity,
+    d2vMax: Infinity,
+    maxDtDiffMs: Infinity,
+    telemetryErrMax: 0,
+    snapsDelta: 0,
+    snapEvents: [],
+    jumps: [],
+  };
+  if (rows.length < 2) return out;
+  out.snapsDelta = rows[rows.length - 1].snaps - rows[0].snaps;
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].snaps !== rows[i - 1].snaps) {
+      out.snapEvents.push({
+        i,
+        t: +((rows[i].t - rows[0].t) / 1000).toFixed(2),
+        speedKph: +rows[i].speedKph.toFixed(1),
+      });
+    }
+  }
+  const vs = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    out.telemetryErrMax = Math.max(
+      out.telemetryErrMax,
+      Math.hypot(r.rx - r.spos[0], r.rz - r.spos[1]),
+    );
+    if (i === 0) continue;
+    const a = rows[i - 1];
+    const dt = (r.t - a.t) / 1000;
+    if (!(dt > 1e-6)) continue;
+    const engdt = r.acc - a.acc + r.fixed * H;
+    const expected = Math.min(Math.max(dt, 0), 0.05);
+    const diffMs = Math.abs(engdt - expected) * 1000;
+    vs.push({
+      i,
+      t: (r.t - rows[0].t) / 1000,
+      // Displacement over the frame's simulated time: the engine clamps dt at
+      // 50 ms, so an OS/GC hitch (> 50 ms frame) intentionally moves the car
+      // 50 ms worth. Dividing by raw wall dt would flag that hitch as a
+      // smoothness failure on any loaded machine; the old scheduling-jitter
+      // bug moves the car by a different clock than the clamped rAF dt and
+      // still shows up here (and in maxDtDiffMs).
+      v: Math.hypot(r.rx - a.rx, r.rz - a.rz) / expected,
+      speedKph: r.speedKph,
+      diffMs,
+      impacts: r.impacts,
+      snaps: r.snaps,
+    });
+    const d = Math.hypot(r.rx - a.rx, r.rz - a.rz);
+    const allowed = Math.max(r.speedKph, a.speedKph) / 3.6 * dt * 1.35 + 0.35;
+    if (d > allowed) {
+      out.jumps.push({
+        i,
+        t: +((r.t - rows[0].t) / 1000).toFixed(2),
+        d: +d.toFixed(3),
+        allowed: +allowed.toFixed(3),
+        dtMs: +(dt * 1000).toFixed(1),
+        speedKph: +r.speedKph.toFixed(1),
+      });
+    }
+  }
+  // Engine dt vs rAF cadence over the whole drive (clamped rAF delta).
+  let maxDiff = 0;
+  for (const x of vs) if (x.diffMs > maxDiff) maxDiff = x.diffMs;
+  out.maxDtDiffMs = vs.length ? maxDiff : Infinity;
+
+  const start = vs.findIndex((x) => x.speedKph > 25);
+  if (start < 0) return out;
+  const baseImpacts = vs[start].impacts;
+  const baseSnaps = vs[start].snaps;
+  let end = vs.length - 1;
+  for (let i = start + 1; i < vs.length; i++) {
+    if (vs[i].impacts > baseImpacts || vs[i].speedKph < vs[i - 1].speedKph - 4 || vs[i].snaps !== baseSnaps) {
+      end = i - 2;
+      break;
+    }
+  }
+  const seg = vs.slice(start + 1, end - 1);
+  out.seg = seg.length;
+  if (seg.length < 3) {
+    out.d2vMean = Infinity;
+    out.d2vMax = Infinity;
+    return out;
+  }
+  let sum = 0;
+  let max = 0;
+  for (let i = 1; i < seg.length - 1; i++) {
+    const d = Math.abs(seg[i].v - (seg[i - 1].v + seg[i + 1].v) / 2);
+    sum += d;
+    if (d > max) max = d;
+  }
+  out.d2vMean = +(sum / (seg.length - 2)).toFixed(4);
+  out.d2vMax = +max.toFixed(4);
+  out.speedRange = [+seg[0].speedKph.toFixed(1), +seg[seg.length - 1].speedKph.toFixed(1)];
+  return out;
+}
+
+/**
+ * Regression for the player-car render glitch: the frame loop must derive dt
+ * from the rAF presentation timestamp (not performance.now() at callback
+ * entry) so fixed-step interpolation renders the predicted local car evenly,
+ * and the client-predicted local car must stay smooth with no snaps or
+ * teleports under a degraded WebSocket link (latency/jitter/loss + burst).
+ */
+async function runSmoothnessBrowser(browser, { baseUrl, check, fmt, sleep }) {
+  const allIssues = [];
+  const allWarnings = [];
+  const watch = (page, label) => {
+    const issues = [];
+    const warnings = [];
+    page.on('console', (m) => {
+      if (m.type() === 'error') issues.push(`${label}: [console.error] ${m.text()}`);
+      else if (m.type() === 'warning') warnings.push(`${label}: ${m.text()}`);
+    });
+    page.on('pageerror', (e) => issues.push(`${label}: [pageerror] ${e.message}`));
+    page.on('requestfailed', (r) => {
+      const failure = r.failure()?.errorText ?? 'failed';
+      if (failure !== 'net::ERR_ABORTED') issues.push(`${label}: [requestfailed] ${r.url()} ${failure}`);
+    });
+    return { issues, warnings };
+  };
+
+  // ---- solo: normal 60 Hz drive, exact interpolated render pose ----------
+  let solo = null;
+  let soloWatcher = { issues: [], warnings: [] };
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    try {
+      const page = await context.newPage();
+      soloWatcher = watch(page, 'Solo');
+      await page.goto(baseUrl, { waitUntil: 'load' });
+      await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 30000 });
+      await page.evaluate(() => window.__HD__.setTrafficEnabled(false));
+      await page.locator('[data-view="title"] button[data-action="new"]').first().click();
+      await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
+      await sleep(300);
+      await startRenderSampler(page, false);
+      await page.keyboard.down('KeyW');
+      await sleep(4200);
+      await page.keyboard.up('KeyW');
+      await sleep(120);
+      const rows = await page.evaluate(() => window.__rows);
+      solo = analyzeRenderRows(rows);
+    } finally {
+      allIssues.push(...soloWatcher.issues);
+      allWarnings.push(...soloWatcher.warnings);
+      await context.close().catch(() => {});
+    }
+  }
+  check(
+    'smooth solo: engine frame dt follows the rAF presentation cadence without scheduling jitter',
+    solo.frames >= 120 && solo.maxDtDiffMs <= 0.25,
+    fmt({ frames: solo.frames, maxDtDiffMs: +solo.maxDtDiffMs.toFixed(4), seg: solo.seg }),
+  );
+  check(
+    'smooth solo: predicted car render motion is smooth and telemetry/camera pose matches the mesh pose',
+    solo.exact &&
+      solo.seg >= 80 &&
+      solo.d2vMean <= 0.2 &&
+      solo.d2vMax <= 2.0 &&
+      solo.telemetryErrMax <= 0.02,
+    fmt({
+      exact: solo.exact,
+      seg: solo.seg,
+      speed: solo.speedRange,
+      d2vMean: solo.d2vMean,
+      d2vMax: solo.d2vMax,
+      telemetryErrMax: +solo.telemetryErrMax.toFixed(4),
+    }),
+  );
+
+  // ---- multiplayer: host on a degraded link, peer on a normal link -------
+  const net = { active: false, hold: false, held: [], flushed: 0, dropped: 0, stateSent: 0 };
+  let flushHeld = () => {};
+  let releaseLink = () => {};
+  let A = null;
+  let B = null;
+  let mpA = null;
+  let mpB = null;
+  let endA = null;
+  let endB = null;
+  async function openSmoothClient(label, impair) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    if (impair) {
+      await context.routeWebSocket(/.*/, (ws) => {
+        const server = ws.connectToServer();
+        // Two ordered, lossy/jittery pipes. Each direction keeps a FIFO queue
+        // with one timer so delayed frames can never arrive out of order when
+        // the impairment is lifted (a real WebSocket is ordered; an
+        // independent setTimeout per message is not).
+        const dirs = [
+          { toServer: true, queue: [], timer: null, lastDue: 0 },
+          { toServer: false, queue: [], timer: null, lastDue: 0 },
+        ];
+        const sendOne = (d, message) => {
+          try {
+            if (d.toServer) server.send(message);
+            else ws.send(message);
+          } catch { /* socket closed */ }
+        };
+        const drain = (d, upTo) => {
+          if (d.timer !== null) {
+            clearTimeout(d.timer);
+            d.timer = null;
+          }
+          while (d.queue.length && (upTo === undefined || d.queue[0].due <= upTo)) {
+            sendOne(d, d.queue.shift().message);
+          }
+          if (d.queue.length) {
+            const wait = Math.max(0, d.queue[0].due - performance.now());
+            d.timer = setTimeout(() => {
+              d.timer = null;
+              drain(d);
+            }, wait);
+          }
+        };
+        const schedule = (d, message) => {
+          const now = performance.now();
+          const delay = net.active ? 70 + Math.random() * 90 : 0;
+          const due = Math.max(now + delay, d.lastDue + 2);
+          d.lastDue = due;
+          d.queue.push({ due, message });
+          if (d.timer === null) {
+            const wait = Math.max(0, d.queue[0].due - performance.now());
+            d.timer = setTimeout(() => {
+              d.timer = null;
+              drain(d);
+            }, wait);
+          }
+        };
+        const pipe = (d, message) => {
+          if (!net.active && d.queue.length === 0) {
+            sendOne(d, message);
+            return;
+          }
+          schedule(d, message);
+        };
+        ws.onMessage((message) => {
+          if (net.active) {
+            const s = typeof message === 'string' ? message : Buffer.from(message).toString('utf8');
+            if (s.includes('"t":"state"')) {
+              net.stateSent++;
+              if (net.hold) {
+                net.held.push(message);
+                return;
+              }
+              if (Math.random() < 0.12) {
+                net.dropped++;
+                return;
+              }
+            }
+          }
+          pipe(dirs[0], message);
+        });
+        server.onMessage((message) => {
+          pipe(dirs[1], message);
+        });
+        flushHeld = () => {
+          while (net.held.length) sendOne(dirs[0], net.held.shift());
+        };
+        releaseLink = () => {
+          net.active = false;
+          for (const d of dirs) drain(d, Infinity);
+        };
+      });
+    }
+    const page = await context.newPage();
+    const watcher = watch(page, label);
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 30000 });
+    await page.locator('.hd-title button[data-action="multiplayer"]:visible').first().click();
+    await page.waitForSelector('[data-view="multiplayer"].hd-active', { timeout: 6000 });
+    await page.fill('[data-mp="name"]', label);
+    return { label, context, page, watcher };
+  }
+  try {
+    A = await openSmoothClient('SmoothAce', true);
+    B = await openSmoothClient('SmoothBee', false);
+    await A.page.locator('[data-action="mp-create"]:visible').click();
+    await A.page.waitForFunction(
+      () => window.__HD__?.multiplayer().phase === 'lobby' && window.__HD__.multiplayer().roster.length === 1,
+      null,
+      { timeout: 15000 },
+    );
+    const code = await A.page.evaluate(() => window.__HD__.multiplayer().roomCode);
+    await B.page.fill('[data-mp="code"]', code);
+    await B.page.locator('[data-action="mp-join"]:visible').click();
+    await B.page.waitForFunction(
+      () => window.__HD__?.multiplayer().phase === 'lobby' && window.__HD__.multiplayer().roster.length === 2,
+      null,
+      { timeout: 10000 },
+    );
+    await A.page.waitForFunction(() => window.__HD__?.multiplayer().roster.length === 2, null, { timeout: 10000 });
+    await A.page.locator('[data-action="mp-track"][data-track="highway"]').click();
+    await A.page.waitForFunction(() => window.__HD__?.multiplayer().track === 'highway', null, { timeout: 5000 });
+    await A.page.locator('[data-action="mp-distance"][data-distance="5000"]').click();
+    await A.page.waitForFunction(() => window.__HD__?.multiplayer().distanceM === 5000, null, { timeout: 5000 });
+    await A.page.locator('[data-action="mp-ready"]:visible').click();
+    await B.page.locator('[data-action="mp-ready"]:visible').click();
+    await A.page.waitForFunction(
+      () => window.__HD__.multiplayer().roster.filter((p) => p.ready).length === 2,
+      null,
+      { timeout: 8000 },
+    );
+    await A.page.locator('[data-action="mp-start"]:visible').click();
+    for (const c of [A, B]) {
+      await c.page.waitForFunction(
+        () => window.__HD__.multiplayer().phase === 'racing' && window.__HD__.snapshot().controlsLocked === false,
+        null,
+        { timeout: 12000 },
+      );
+    }
+    await startRenderSampler(A.page, true);
+    await startRenderSampler(B.page, true);
+    net.active = true;
+    await A.page.keyboard.down('KeyW');
+    await B.page.keyboard.down('KeyW');
+    await sleep(2000);
+    net.hold = true;
+    await sleep(600);
+    net.hold = false;
+    net.flushed = net.held.length;
+    flushHeld();
+    await sleep(1700);
+    await A.page.keyboard.up('KeyW');
+    await B.page.keyboard.up('KeyW');
+    await sleep(250);
+    // Healthy, ordered link again: pending delayed frames flush in order.
+    releaseLink();
+    // Wait (bounded) for server acks and reconciliation to converge instead of
+    // assuming a fixed 700 ms is always enough on a busy host; capture the
+    // first state that satisfies convergence atomically. The assertions below
+    // still require the gaps to be closed.
+    endA = await A.page.evaluate(async () => {
+      const hd = window.__HD__;
+      const t0 = performance.now();
+      for (;;) {
+        const m = hd.multiplayer();
+        if (
+          m &&
+          m.connected === true &&
+          m.phase === 'racing' &&
+          m.inputSeq - m.ackSeq <= 2 &&
+          m.reconcile.seq >= m.ackSeq - 2
+        ) {
+          return m;
+        }
+        if (performance.now() - t0 >= 4000) return m;
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    });
+    endB = await mpState(B);
+    const rowsA = await A.page.evaluate(() => window.__rows);
+    const rowsB = await B.page.evaluate(() => window.__rows);
+    mpA = analyzeRenderRows(rowsA);
+    mpB = analyzeRenderRows(rowsB);
+  } finally {
+    if (A) {
+      allIssues.push(...A.watcher.issues);
+      allWarnings.push(...A.watcher.warnings);
+      await A.context.close().catch(() => {});
+    }
+    if (B) {
+      allIssues.push(...B.watcher.issues);
+      allWarnings.push(...B.watcher.warnings);
+      await B.context.close().catch(() => {});
+    }
+  }
+  const ACK_GAP_MAX = 2;
+  check(
+    'smooth mp: degraded link exercised latency/jitter, state loss and a 600 ms burst, then server pose caught up',
+    !!endA &&
+      !!mpA &&
+      net.stateSent >= 40 &&
+      net.dropped >= 1 &&
+      net.flushed >= 4 &&
+      endA.phase === 'racing' &&
+      endA.ackSeq > 20 &&
+      endA.inputSeq - endA.ackSeq <= ACK_GAP_MAX &&
+      endA.reconcile.seq >= endA.ackSeq - 2 &&
+      endA.reconcile.seq > 20 &&
+      Number.isFinite(endA.reconcile.dist) &&
+      endA.reconcile.dist < 0.5,
+    fmt({
+      net: { stateSent: net.stateSent, dropped: net.dropped, flushed: net.flushed },
+      ack: endA?.ackSeq,
+      inputSeq: endA?.inputSeq,
+      rec: endA && { seq: endA.reconcile.seq, dist: endA.reconcile.dist },
+    }),
+  );
+  check(
+    'smooth mp: degraded-network local car stays predicted with no snaps/teleports and renders smoothly',
+    !!mpA &&
+      mpA.exact &&
+      mpA.frames >= 120 &&
+      mpA.seg >= 80 &&
+      mpA.snapsDelta === 0 &&
+      mpA.jumps.length === 0 &&
+      mpA.d2vMean <= 0.2 &&
+      mpA.d2vMax <= 2.0 &&
+      mpA.maxDtDiffMs <= 0.25 &&
+      endA?.snapShakeCount === 0,
+    fmt({
+      exact: mpA?.exact,
+      frames: mpA?.frames,
+      seg: mpA?.seg,
+      speed: mpA?.speedRange,
+      d2vMean: mpA?.d2vMean,
+      d2vMax: mpA?.d2vMax,
+      maxDtDiffMs: mpA && +mpA.maxDtDiffMs.toFixed(4),
+      snaps: mpA?.snapsDelta,
+      jumps: mpA?.jumps.slice(0, 3),
+      snapShake: endA?.snapShakeCount,
+    }),
+  );
+  check(
+    'smooth mp: normal-network peer stays predicted with no snaps/teleports and renders smoothly',
+    !!mpB &&
+      mpB.exact &&
+      mpB.frames >= 120 &&
+      mpB.seg >= 80 &&
+      mpB.snapsDelta === 0 &&
+      mpB.jumps.length === 0 &&
+      mpB.d2vMean <= 0.2 &&
+      mpB.d2vMax <= 2.0 &&
+      mpB.maxDtDiffMs <= 0.25 &&
+      endB?.snapShakeCount === 0,
+    fmt({
+      exact: mpB?.exact,
+      frames: mpB?.frames,
+      seg: mpB?.seg,
+      speed: mpB?.speedRange,
+      d2vMean: mpB?.d2vMean,
+      d2vMax: mpB?.d2vMax,
+      maxDtDiffMs: mpB && +mpB.maxDtDiffMs.toFixed(4),
+      snaps: mpB?.snapsDelta,
+      jumps: mpB?.jumps.slice(0, 3),
+      snapShake: endB?.snapShakeCount,
+    }),
+  );
+  check(
+    'smooth solo/mp: no console errors or page errors during frame-pacing and degraded-network checks',
+    allIssues.length === 0,
+    allIssues.length === 0
+      ? allWarnings.length
+        ? `warnings: ${allWarnings.slice(0, 3).join(' | ')}`
+        : 'clean'
+      : allIssues.slice(0, 5).join(' | '),
+  );
 }

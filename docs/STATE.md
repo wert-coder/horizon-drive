@@ -79,6 +79,24 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `qa:aaa` 22/22, `qa:smoke`, `qa:damage` 54/54, `qa:mobile` 20/20,
   `qa:crash` 11/11, `qa:sprint`, `qa:garage` 20/20, `qa:circuit` 35/35,
   `qa:preview` 21/21. Handoff `docs/handoffs/mp-ui-map-polish.md`.
+- `fix/player-car-glitch` (2026-12-31, **verified on branch, not merged
+  or deployed — awaiting approval**) — player-car/camera glitch root cause
+  was frame-loop timestamp jitter, not network: `Engine.start()` sampled
+  `performance.now()` instead of the rAF `time` argument (engine dt
+  alternated 13–20 ms around the 120 Hz step), which the fixed-step
+  render interpolation faithfully turned into visible judder. Fix:
+  `dt = clamp((time - last) / 1000, 0, 0.05)`, `last = time` in
+  `src/core/engine.ts`; additive `renderPosition`/`renderYaw` in
+  `getPhysicsStats()`/`carPhysics()`; new `runSmoothnessBrowser`
+  (`qa:race` 119 → 125) with solo cadence/smoothness, degraded-link
+  ordered WebSocket shim (70–160 ms jitter, 12% loss, 600 ms burst) and
+  normal-peer checks; highway `progressM` rounding harness fix. Verified
+  `check`, `check:worker`, `test:worker` 2/2, `build`
+  (`assets/index-BO0btJPS.js` + `assets/index-BmC11Y7k.css`), `qa:race`
+  **125/125** on idle host, smoothness standalone 8/8, 16-suite browser
+  matrix green. Follow-up documented: server pose-budget stall after a
+  >34 m single step (long blackout at speed). Handoff
+  `docs/handoffs/player-car-glitch.md`.
 - `feat/audio-rework` — better crash sound + vehicle rev/speed sounds using
   the existing procedural WebAudio graph (`src/audio/engine-audio.ts`).
   Parked (staged/uncommitted on `integrate/audio` in the main worktree).

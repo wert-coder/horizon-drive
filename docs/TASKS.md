@@ -1218,3 +1218,36 @@ Integrated branch from `main` @ `e88524d` (v0.9.0 released). Handoff
       11/11, sprint, garage 20/20, circuit 35/35, preview 21/21)
 - [ ] AUDIO-01 audio rework (`feat/audio-rework` / `integrate/audio`, parked)
 - [ ] PERF-00 PF-00 gate on quiet host (`feat/perf-pf00`, uncommitted docs)
+
+## Player-car glitch fix — `fix/player-car-glitch` (2026-12-31, verified on branch, awaiting approval)
+
+- [x] GLITCH-01 root-cause empirically: `Engine.start()` used
+      `performance.now()` at rAF callback time instead of the rAF `time`
+      argument → engine dt jittered around the 120 Hz step; fixed-step
+      render interpolation rendered the player car/camera unevenly. Not
+      network (local car client-predicted, 0 snaps, echo error 0.003–0.006 m)
+- [x] GLITCH-02 `src/core/engine.ts`: `dt = clamp((time - last) / 1000, 0,
+      0.05)`, `last = time`; first frame seeded with `performance.now()`
+- [x] GLITCH-03 additive QA diagnostics: `renderPosition`/`renderYaw` on
+      `Car.getPhysicsStats()` and `CarPhysicsSummary` (`__HD__.carPhysics()`)
+- [x] GLITCH-04 `scripts/qa-race-browser.mjs` `runSmoothnessBrowser`: solo
+      rAF cadence + render smoothness/exact pose/telemetry match; MP host on
+      ordered degraded-link shim (70–160 ms latency/jitter, 12% state loss,
+      600 ms burst) + normal peer; 0 snaps/jumps; clean console (`qa:race`
+      119 → 125); existing >3 m echo-snap check untouched and passing
+- [x] GLITCH-05 harness fix: highway browser check captures raw
+      `hud.progressM` instead of 0.1 m-rounded value before comparing `> 3`
+      (same assertion, no weakening); smoothness metric uses clamped
+      simulated frame time so OS/GC hitches don't false-fail
+- [x] QA-02 `check`, `check:worker`, `test:worker` 2/2, `build`
+      (`assets/index-BO0btJPS.js` + `assets/index-BmC11Y7k.css`);
+      `qa:race` **125/125** on idle host; smoothness standalone 8/8; 16-suite
+      serial browser matrix green (0 console issues)
+- [ ] MERGE + DEPLOY — awaiting user approval; `main` and production remain
+      at `8c9564f` / `assets/index-DALyHb_k.js`
+- [ ] NET-01 follow-up (separate, not fixed here): server pose-budget
+      (`maxForwardStepMeters` 34 m, `refillPoseBudget`/`poseStepAllowed`,
+      `advanceRacerProgress`) permanently rejects a single >34 m state step
+      after a long blackout at speed, freezing the server-authoritative
+      pose/progress while the predicted local car keeps driving smoothly;
+      needs a bounded stall catch-up design reviewed against raw QA

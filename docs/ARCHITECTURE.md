@@ -297,6 +297,17 @@ message shapes or 14-number snapshot tuples.
    Low quality uses the plain renderer; the showroom path renders the studio
    scene directly.
 
+The engine loop derives `dt` from the rAF callback's presentation timestamp
+argument (`time`), not from `performance.now()` sampled when the callback
+runs: `dt = clamp((time - last) / 1000, 0, 0.05)`, `last = time`. The
+50 ms cap covers background tabs and long hitches; the rAF timestamp keeps
+the fixed-step accumulator's alpha (and therefore the interpolated player
+render pose) tied to the display cadence instead of scheduling jitter.
+`car.update` renders the player car, wheels, effects and telemetry/camera
+pose from the interpolated `renderPos`/`renderYaw` (`prevPos → pos` by the
+accumulator alpha). `__HD__.carPhysics()` exposes the exact render pose
+additively as `renderPosition`/`renderYaw` for QA.
+
 Paused freezes simulation; sky advances only when playing (and slowly on title).
 
 ## Shared pure modules (v0.6 foundation)
@@ -1199,3 +1210,32 @@ Package `0.9.0`, footer `V0.9 · AMALFI COAST`. Plan
   `MULTIPLAYER SPRINT`, `DISTANCE`/`TIME`/`TO GO`, `x.x/5.0 KM`,
   `SPRINT COMPLETE · n.n KM`, `SPRINT`/`+N M` standings); ring HUD
   unchanged. Title footer `V0.9 · AMALFI COAST` since the v0.9.0 release.
+
+## Player-car frame pacing fix (fix/player-car-glitch, 2026-12-31)
+
+Root cause of the visible player-car/camera jitter: `Engine.start()` fed
+`dt` from `performance.now()` sampled at rAF callback execution instead of
+the rAF `time` argument, so scheduler jitter alternated the engine frame
+delta around the fixed 120 Hz physics step (e.g. 20.2/13.0 ms against a
+steady 16.7 ms display). `Car.update` advances its fixed-step accumulator
+by `dt` and interpolates `prevPos → pos` by `accumulator / FIXED_STEP`;
+faithful interpolation of the jittered delta showed up as uneven per-frame
+displacement of the predicted player car and the chase camera, unrelated to
+network updates. The loop now uses `dt = clamp((time - last) / 1000, 0,
+0.05)` with `last = time`.
+
+QA-only diagnostics: `Car.getPhysicsStats()` and `CarPhysicsSummary`
+(`__HD__.carPhysics()`) gain additive `renderPosition: [x, y, z]` and
+`renderYaw` (the exact unrounded pose the mesh/camera use). No runtime
+behaviour or exported signature changed. `scripts/qa-race-browser.mjs`
+adds `runSmoothnessBrowser` (6 checks, `qa:race` 119 → 125): solo rAF
+cadence `maxDtDiffMs <= 0.25`; exact render-pose motion smooth
+(`d2vMean <= 0.2`, `d2vMax <= 2.0`) with telemetry pose matching within
+rounding (`telemetryErrMax <= 0.02`); a Playwright `routeWebSocket`
+ordered FIFO shim with 70–160 ms latency/jitter, 12% state loss and a
+600 ms burst exercising degraded-link prediction with a bounded atomic
+ack/reconciliation convergence wait; normal-link peer; clean console. The
+existing >3 m echo-error snap regression check is untouched. Handoff:
+`docs/handoffs/player-car-glitch.md`. The server-side pose-budget stall
+behaviour after a >34 m single step (long blackout at speed) is a separate
+netcode follow-up, not changed here.

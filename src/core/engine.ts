@@ -742,11 +742,17 @@ export class Engine {
 
   start(): void {
     this.last = performance.now();
-    const loop = (): void => {
+    const loop = (time: number): void => {
       requestAnimationFrame(loop);
-      const now = performance.now();
-      const dt = Math.min((now - this.last) / 1000, 0.05);
-      this.last = now;
+      /* Use the display frame timestamp that rAF hands us, not
+       * performance.now() sampled when the callback happens to run. Callback
+       * scheduling jitter of a few milliseconds alternates the frame dt
+       * around the fixed 120 Hz physics step, and fixed-step render
+       * interpolation faithfully turns that into uneven per-frame car and
+       * camera displacement (visible judder at 60 Hz). The rAF timestamp is
+       * the presentation cadence itself, so dt stays steady. */
+      const dt = Math.min(Math.max((time - this.last) / 1000, 0), 0.05);
+      this.last = time;
       for (const cb of this.frameCbs) cb(dt);
       this.render();
       this.adapt(dt);
