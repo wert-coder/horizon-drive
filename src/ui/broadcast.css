@@ -902,12 +902,13 @@ body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl .hd-map-mode {
   padding: 2px 5px;
 }
 
-/* Landscape touch: minimap tucks under the race panel at the top-right,
-   clear of the camera/pause cluster, steer pad and pedal cluster. */
+/* Touch: minimap drops to the left column below the camera/pause cluster so
+   it never collides with the race panel (or its taller multiplayer standings)
+   on the right; steer pad, pedals and dash stay clear underneath. */
 body.hd-touch-enabled .hd-root.bgp-mode .hd-corner.hd-bl {
-  left: auto !important;
-  right: 12px !important;
-  top: 118px !important;
+  left: 12px !important;
+  right: auto !important;
+  top: 148px !important;
   bottom: auto !important;
   padding: 0;
   pointer-events: none;
@@ -988,5 +989,17 @@ body.hd-touch-live .bgp-dash {
   }
   body.hd-touch-live .bgp-dash {
     bottom: 176px !important;
+  }
+  /* Sprint portrait: the gate banner owns the band under the camera/pause
+     cluster, so tuck the minimap just beneath it. Short phones hide it while
+     the sprint HUD (which already carries the gate arrow) is running. */
+  body.hd-touch-enabled.hd-sprint-running .hd-root.bgp-mode .hd-corner.hd-bl {
+    top: 281px !important;
+  }
+}
+
+@media (orientation: portrait) and (max-height: 720px) {
+  body.hd-touch-enabled.hd-sprint-running .hd-root.bgp-mode .hd-corner.hd-bl {
+    display: none !important;
   }
 }

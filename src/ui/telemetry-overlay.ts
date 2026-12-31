@@ -250,6 +250,7 @@ export class TelemetryOverlay {
     if (this.visible === visible) return;
     this.visible = visible;
     this.root.classList.toggle('is-visible', visible);
+    this.root.setAttribute('aria-hidden', visible ? 'false' : 'true');
   }
 
   update(dt: number, t: CarTelemetry, driftScore = 0): void {

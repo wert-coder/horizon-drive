@@ -5,6 +5,7 @@ import type {
   LobbyView,
   MenuCallbacks,
   PlayMode,
+  SpeedUnits,
 } from '../core/types';
 import {
   VEHICLES,
@@ -47,7 +48,8 @@ import {
  *    `[data-results="summary|list|empty|note|rematch|rematch-sub"]` hooks.
  *  - `[data-setting]`: quality (native <select> mirror), volume,
  *    steerSensitivity, dayCycleMinutes, fov, cameraShake, cameraMode
- *    (`button[data-camera="chase|far|hood|driver"]`), driverShake, muted
+ *    (`button[data-camera="chase|far|hood|driver"]`), driverShake, muted,
+ *    speedUnits (`button[data-units="kph|mph"]`)
  */
 
 type MenuView =
@@ -158,7 +160,18 @@ const DEFAULTS: Readonly<GameSettings> = {
   cameraShake: 0.6,
   cameraMode: 'chase',
   driverShake: true,
+  speedUnits: 'kph',
 };
+
+function speedUnitLabel(units: SpeedUnits | undefined): 'KM/H' | 'MPH' {
+  return units === 'mph' ? 'MPH' : 'KM/H';
+}
+
+/** Convert a speed in km/h for display under the current units preference. */
+function speedValue(kph: number, units: SpeedUnits | undefined): number {
+  const value = Number.isFinite(kph) ? Math.max(0, kph) : 0;
+  return Math.round(units === 'mph' ? value * 0.621371 : value);
+}
 
 const GO_SVG = `
   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -287,7 +300,7 @@ const MENU_HTML = `
           <span class="hd-legend-item"><kbd>BRAKE</kbd>SLOW</span>
           <span class="hd-legend-item"><kbd>DRIFT</kbd>HANDBRAKE</span>
           <span class="hd-legend-item"><kbd>BOOST</kbd>NITRO</span>
-          <span class="hd-legend-item"><kbd>HORN</kbd>HORN</span>
+          <span class="hd-legend-item"><kbd>HORN</kbd>SOUND HORN</span>
         </div>
       </div>
 
@@ -330,7 +343,7 @@ const MENU_HTML = `
                 <span><kbd>BRAKE</kbd>SLOW</span>
                 <span><kbd>DRIFT</kbd>HANDBRAKE</span>
                 <span><kbd>BOOST</kbd>NITRO</span>
-                <span><kbd>HORN</kbd>HORN</span>
+                <span><kbd>HORN</kbd>SOUND HORN</span>
               </div>
             </div>
           </div>
@@ -497,6 +510,19 @@ const MENU_HTML = `
                   <div class="hd-slider">
                     <input class="hd-range" id="hd-fov" data-setting="fov" type="range" min="50" max="85" step="1" value="62" aria-label="Field of view in degrees">
                     <output class="hd-value" id="hd-fov-value" for="hd-fov">62&deg;</output>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hd-setting">
+                <div class="hd-setting-info">
+                  <span class="hd-setting-name">SPEED UNITS</span>
+                  <span class="hd-setting-desc">Speedometer, map and garage figures. U toggles live.</span>
+                </div>
+                <div class="hd-setting-control">
+                  <div class="hd-seg hd-seg-units" data-setting="speedUnits" role="group" aria-label="Speed units">
+                    <button type="button" class="hd-seg-btn" data-units="kph" aria-pressed="true">KM/H</button>
+                    <button type="button" class="hd-seg-btn" data-units="mph" aria-pressed="false">MPH</button>
                   </div>
                 </div>
               </div>
@@ -748,7 +774,7 @@ const MENU_HTML = `
                 <div class="hd-mp-roombar">
                   <div class="hd-mp-code-wrap">
                     <span class="hd-mp-label">ROOM CODE</span>
-                    <b class="hd-mp-room-code" data-mp="room">-----</b>
+                    <b class="hd-mp-room-code" data-mp="room" tabindex="-1">-----</b>
                   </div>
                   <button type="button" class="hd-mp-copy" data-action="mp-copy" aria-label="Copy room code">COPY</button>
                   <span class="hd-mp-count" data-mp="count">1/8</span>
@@ -962,6 +988,7 @@ function normalizeSettings(input: Partial<GameSettings> | null | undefined): Gam
         ? source.cameraMode
         : 'chase',
     driverShake: source.driverShake !== false,
+    speedUnits: source.speedUnits === 'mph' ? 'mph' : 'kph',
   };
 }
 
@@ -997,6 +1024,7 @@ export class Menus {
   private readonly shakeInput: HTMLInputElement;
   private readonly shakeValue: HTMLOutputElement;
   private readonly cameraButtons: HTMLButtonElement[];
+  private readonly unitButtons: HTMLButtonElement[];
   private readonly driverShakeInput: HTMLInputElement;
   private readonly driverShakeValue: HTMLElement;
   private readonly settingsBody: HTMLElement;
@@ -1078,6 +1106,7 @@ export class Menus {
   private mpErrorText = '';
   private mpConnState: 'offline' | 'connecting' | 'connected' | 'reconnecting' = 'offline';
   private mpCopyTimer = 0;
+  private mpCopyNotice = '';
 
   private open = false;
   private current: MenuView = 'title';
@@ -1152,6 +1181,9 @@ export class Menus {
     this.shakeValue = this.must<HTMLOutputElement>('#hd-shake-value');
     this.cameraButtons = Array.from(
       this.overlay.querySelectorAll<HTMLButtonElement>('button[data-camera]'),
+    );
+    this.unitButtons = Array.from(
+      this.overlay.querySelectorAll<HTMLButtonElement>('button[data-units]'),
     );
     this.driverShakeInput = this.must<HTMLInputElement>('#hd-driver-shake');
     this.driverShakeValue = this.must<HTMLElement>('.hd-driver-shake-value');
@@ -1469,6 +1501,16 @@ export class Menus {
       });
     }
 
+    for (const button of this.unitButtons) {
+      button.addEventListener('click', () => {
+        const units: SpeedUnits = button.dataset.units === 'mph' ? 'mph' : 'kph';
+        if (this.settings.speedUnits === units) return;
+        this.settings.speedUnits = units;
+        this.renderUnits();
+        this.emit();
+      });
+    }
+
     const onDriverShake = (): void => {
       const enabled = this.driverShakeInput.checked;
       if (this.settings.driverShake !== false === enabled) return;
@@ -1613,7 +1655,8 @@ export class Menus {
     const top = Number.isFinite(summary.topSpeedKph)
       ? Math.max(0, summary.topSpeedKph)
       : 0;
-    this.goTopSpeedEl.textContent = `${Math.round(top)} KM/H`;
+    const units = this.settings.speedUnits ?? 'kph';
+    this.goTopSpeedEl.textContent = `${speedValue(top, units)} ${speedUnitLabel(units)}`;
     this.goTimeEl.textContent = formatRunTime(summary.playTime ?? 0);
     const drift = Number.isFinite(summary.driftScore)
       ? Math.max(0, Math.round(summary.driftScore))
@@ -1830,8 +1873,8 @@ export class Menus {
   private openGarage(): void {
     if (!this.open || this.current === 'garage') return;
     if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
-    this.renderGarage();
     this.showView('garage');
+    this.renderGarage();
     this.cb.onGarageViewChange?.(true, this.previousView);
   }
 
@@ -1916,7 +1959,8 @@ export class Menus {
       name.textContent = spec.name;
       const meta = document.createElement('span');
       meta.className = 'hd-mp-car-meta';
-      meta.textContent = `${spec.className} · ${spec.topSpeedKph} KM/H`;
+      const units = this.settings.speedUnits ?? 'kph';
+      meta.textContent = `${spec.className} · ${speedValue(spec.topSpeedKph, units)} ${speedUnitLabel(units)}`;
       card.append(name, meta);
       this.mpCarsEl.appendChild(card);
     }
@@ -1978,6 +2022,7 @@ export class Menus {
   private openMultiplayer(): void {
     if (!this.open || this.current === 'multiplayer') return;
     if (this.current === 'title' || this.current === 'pause') this.previousView = this.current;
+    this.mpCopyNotice = '';
     if (!this.mpConnected) {
       this.mpVehicle = this.garageVehicle;
       this.mpPaint = this.garagePaint;
@@ -2142,26 +2187,50 @@ export class Menus {
     const view = this.mpLobbyView;
     if (!view) return;
     const code = view.roomCode;
-    const done = (): void => {
-      this.mpCopyBtn.textContent = 'COPIED';
+    if (this.mpCopyNotice) {
+      this.mpCopyNotice = '';
+      this.renderMultiplayer();
+    }
+    const label = (text: string, ms: number): void => {
+      this.mpCopyBtn.textContent = text;
       if (this.mpCopyTimer) window.clearTimeout(this.mpCopyTimer);
       this.mpCopyTimer = window.setTimeout(() => {
         this.mpCopyTimer = 0;
         this.mpCopyBtn.textContent = 'COPY';
-      }, 1300);
+      }, ms);
+    };
+    const done = (): void => label('COPIED', 1300);
+    const fail = (): void => {
+      this.selectRoomCode();
+      this.mpCopyNotice = 'COPY BLOCKED · ROOM CODE SELECTED — COPY IT MANUALLY';
+      label('COPY FAILED', 1800);
+      this.renderMultiplayer();
     };
     try {
       const clip = navigator.clipboard;
       if (clip && typeof clip.writeText === 'function') {
-        void clip.writeText(code).then(done, () => {
-          this.mpCodeInput.value = code;
-        });
+        void clip.writeText(code).then(done, fail);
         return;
       }
     } catch {
       /* clipboard unavailable (non-secure context) */
     }
-    this.mpCodeInput.value = code;
+    fail();
+  }
+
+  /** Focus and highlight the visible room code for manual copying. */
+  private selectRoomCode(): void {
+    const el = this.mpRoomEl;
+    try {
+      el.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    } catch {
+      /* selection/focus unavailable */
+    }
   }
 
   private setMpError(message: string): void {
@@ -2238,6 +2307,7 @@ export class Menus {
       this.mpConnected = false;
       this.mpLobbyView = null;
       this.mpLocalReady = false;
+      this.mpCopyNotice = '';
       if (this.resultsRematchPending) {
         this.clearResultsPending();
         this.resultsRematchPending = false;
@@ -2508,8 +2578,9 @@ export class Menus {
     const connected = this.mpConnected && view !== null;
 
     this.renderMpSetupState();
-    if (this.mpErrorEl.textContent !== this.mpErrorText) this.mpErrorEl.textContent = this.mpErrorText;
-    this.mpErrorEl.hidden = this.mpErrorText === '';
+    const notice = this.mpErrorText || this.mpCopyNotice;
+    if (this.mpErrorEl.textContent !== notice) this.mpErrorEl.textContent = notice;
+    this.mpErrorEl.hidden = notice === '';
 
     const id = this.mpVehicle;
     for (const card of Array.from(this.mpCarsEl.querySelectorAll<HTMLButtonElement>('.hd-mp-car'))) {
@@ -2837,9 +2908,11 @@ export class Menus {
       swatch.setAttribute('aria-checked', active ? 'true' : 'false');
     }
 
+    const units = this.settings.speedUnits ?? 'kph';
+    const unitLabel = speedUnitLabel(units);
     const stats: Array<[string, string, string]> = [
-      ['topSpeed', 'TOP SPEED', `${spec.topSpeedKph} KM/H`],
-      ['boost', 'BOOST', `${spec.boostSpeedKph} KM/H`],
+      ['topSpeed', 'TOP SPEED', `${speedValue(spec.topSpeedKph, units)} ${unitLabel}`],
+      ['boost', 'BOOST', `${speedValue(spec.boostSpeedKph, units)} ${unitLabel}`],
       ['mass', 'MASS', `${spec.mass} KG`],
       ['hp', 'DURABILITY', `${spec.maxHp} HP`],
     ];
@@ -2874,6 +2947,32 @@ export class Menus {
     this.renderShake();
     this.renderCameraMode();
     this.renderDriverShake();
+    this.renderUnits();
+  }
+
+  private renderUnits(): void {
+    const units = this.settings.speedUnits ?? 'kph';
+    const unitLabel = speedUnitLabel(units);
+    for (const button of this.unitButtons) {
+      button.setAttribute('aria-pressed', button.dataset.units === units ? 'true' : 'false');
+    }
+    for (const card of Array.from(this.garageCards.querySelectorAll<HTMLButtonElement>('.hd-car-card'))) {
+      const id = card.dataset.vehicle;
+      if (!id || !(VEHICLE_IDS as readonly string[]).includes(id)) continue;
+      const spec = specOf(id as VehicleId);
+      const speed = card.querySelector<HTMLElement>('.hd-car-card-speed b');
+      const label = card.querySelector<HTMLElement>('.hd-car-card-speed i');
+      if (speed) speed.textContent = String(speedValue(spec.topSpeedKph, units));
+      if (label) label.textContent = unitLabel;
+    }
+    for (const card of Array.from(this.mpCarsEl.querySelectorAll<HTMLButtonElement>('.hd-mp-car'))) {
+      const id = card.dataset.vehicle;
+      if (!id || !(VEHICLE_IDS as readonly string[]).includes(id)) continue;
+      const spec = specOf(id as VehicleId);
+      const meta = card.querySelector<HTMLElement>('.hd-mp-car-meta');
+      if (meta) meta.textContent = `${spec.className} · ${speedValue(spec.topSpeedKph, units)} ${unitLabel}`;
+    }
+    this.renderGarage();
   }
 
   private renderQuality(): void {

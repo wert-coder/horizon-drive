@@ -440,6 +440,61 @@
   color: rgba(245, 247, 252, 0.5);
 }
 
+/* Touch finish actions: phones have no T/R/Esc keys, so the card exposes
+   tap targets wired to the same restart/menu paths. */
+.sp-card-actions {
+  position: relative;
+  z-index: 2;
+  display: none;
+  width: 100%;
+  margin-top: 16px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(245, 247, 252, 0.08);
+  gap: 10px;
+}
+
+.sp-card-btn {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 247, 252, 0.18);
+  background: rgba(10, 15, 25, 0.72);
+  color: var(--sp-text);
+  font-family: var(--sp-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sp-card-btn-primary {
+  border-color: transparent;
+  background: linear-gradient(120deg, #ff7a48, #ff9a63);
+  color: #1a0a04;
+  box-shadow: 0 8px 22px rgba(255, 106, 61, 0.28);
+}
+
+.sp-card-btn:focus-visible {
+  outline: 2px solid var(--sp-accent-2);
+  outline-offset: 2px;
+}
+
+body.hd-touch-enabled .sp-card-hint {
+  display: none;
+}
+
+body.hd-touch-enabled .sp-root.sp-finished .sp-card-actions {
+  display: flex;
+}
+
 /* ══════════════════════════════════════════════════════════════════════════
    Motion
    ══════════════════════════════════════════════════════════════════════════ */
@@ -532,6 +587,12 @@
 }
 
 @media (max-width: 520px) {
+  /* Touch portrait: drop the banner below the camera/pause cluster so the
+     two never overlap on narrow phone screens. */
+  body.hd-touch-enabled .sp-run {
+    top: calc(148px + env(safe-area-inset-top, 0px));
+  }
+
   .sp-tag {
     font-size: 7px;
     letter-spacing: 0.2em;
