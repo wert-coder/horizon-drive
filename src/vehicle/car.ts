@@ -37,8 +37,12 @@ import {
   colliderBounds,
   colliderCircleContact,
   colliderPointDistance,
+  colliderVerticalSpan,
+  PLAYER_BODY_BOTTOM_EXTENT,
+  PLAYER_BODY_TOP_EXTENT,
   RAIL_CONTACT_SKIN,
   sweepCircleCollider,
+  verticalSpansOverlap,
   type Bounds2D,
   type CircleContact,
   type SweepHit,
@@ -77,10 +81,6 @@ const COLLISION_SUBSTEP_CAP = 48;
 const SWEEP_SLIDE_ITERS = 8;
 const COLLISION_PASSES = 12;
 const CONTACT_SKIN = 0.002;
-/** Vertical body span relative to the chassis origin (m). */
-const CAR_BOTTOM_EXTENT = 0.95;
-const CAR_TOP_EXTENT = 0.85;
-const VERTICAL_SKIN = 0.02;
 
 const GRAVITY = 9.81;
 const MIN_CLEARANCE = 0.32;
@@ -2998,12 +2998,15 @@ export class Car {
    * Overhead arms, signs, billboard panels and bridge cap beams are ignored.
    */
   private overlapsVertical(c: Collider): boolean {
-    const cMin = typeof c.yMin === 'number' && Number.isFinite(c.yMin) ? c.yMin : c.y;
-    const cMax =
-      typeof c.yMax === 'number' && Number.isFinite(c.yMax) ? c.yMax : c.y + c.height;
-    return (
-      this.pos.y - CAR_BOTTOM_EXTENT < cMax - VERTICAL_SKIN &&
-      this.pos.y + CAR_TOP_EXTENT > cMin + VERTICAL_SKIN
+    // Shared RC-03 span rule: an airborne body clears a roof when its bottom
+    // is above the collider top; a landing body overlaps and collides.
+    const span = colliderVerticalSpan(c);
+    return verticalSpansOverlap(
+      this.pos.y,
+      span.min,
+      span.max,
+      PLAYER_BODY_BOTTOM_EXTENT,
+      PLAYER_BODY_TOP_EXTENT,
     );
   }
 

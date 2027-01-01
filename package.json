@@ -32,7 +32,8 @@
     "qa:damage": "node scripts/qa-damage.mjs",
     "qa:pov": "node scripts/qa-pov.mjs",
     "qa:solid": "node scripts/qa-solid.mjs",
-    "qa:roads": "node scripts/qa-roads.mjs"
+    "qa:roads": "node scripts/qa-roads.mjs",
+    "qa:surroundings": "node scripts/qa-surroundings.mjs"
   },
   "dependencies": {
     "three": "0.170.0"

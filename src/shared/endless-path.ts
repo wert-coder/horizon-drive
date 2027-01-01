@@ -13,6 +13,15 @@
 
 import type { RoadProfile } from './road-profile';
 import { profileFor } from './road-profile';
+import { endlessFeatureLift, endlessRoadCurvature } from './road-character';
+
+/**
+ * Canonical curvature field. The formula lives in `road-character.ts` (RC-03)
+ * so the seeded feature deck validates against the exact same field with no
+ * import cycle; re-exported here for the centreline integrator and existing
+ * `roadCurvature` consumers.
+ */
+export const roadCurvature = endlessRoadCurvature;
 
 export const ENDLESS_STEP = 3;
 export const ENDLESS_ROAD_WIDTH = 20;
@@ -109,16 +118,11 @@ export function landHeight(x: number, z: number): number {
   return broad * 24 + mid * 6 + fine * 0.9 + lift * lift * 260;
 }
 
-/** Curvature (1/m) as a function of arc length. Long straights + sweepers. */
-export function roadCurvature(s: number): number {
-  const straight = 0.28 + 0.72 * smoothstep(-0.25, 0.35, Math.sin(s * 0.00083 + 1.7));
-  return (
-    (0.00085 * Math.sin(s * 0.00052 + 0.4) +
-      0.0005 * Math.sin(s * 0.00145 + 2.1) +
-      0.00028 * Math.sin(s * 0.0046 + 4.3)) *
-    straight
-  );
-}
+/**
+ * Curvature (1/m) as a function of arc length. Long straights + sweepers.
+ * The canonical implementation is `endlessRoadCurvature` in
+ * `./road-character` (re-exported above as `roadCurvature`).
+ */
 
 /** Signed bridge lift (meters above the grounded centreline) at arc length s. */
 export function bridgeLift(s: number): number {
@@ -136,6 +140,24 @@ export function bridgeDip(s: number, lateral: number): number {
   const depth = BRIDGE_DIP * smoothstep(0, 5.5, lift);
   const fade = 1 - smoothstep(26, 92, lateral);
   return depth * fade;
+}
+
+/**
+ * Total vertical lift of the shared path at arc `s`: the pre-existing viaduct
+ * `bridgeLift` plus, only when explicitly opted in, the RC-03 seeded feature
+ * deck. The multiplayer sprint and every shared track/race-rules query call
+ * the pose helpers WITHOUT the opt-in, so they stay on the flat/bridge-only
+ * path (no protocol, worker or race-rules change). The solo EndlessDrive
+ * world applies the deck itself through its own gated accessor.
+ */
+export function endlessPathLift(s: number, verticalFeatures = false): number {
+  return bridgeLift(s) + (verticalFeatures ? endlessFeatureLift(s) : 0);
+}
+
+/** Opt-in pose/progress options for the shared Endless path queries. */
+export interface EndlessPathPoseOptions {
+  /** Include the RC-03 seeded feature deck (default false = MP-flat). */
+  verticalFeatures?: boolean;
 }
 
 // --------------------------------------------------------- canonical centreline
@@ -325,9 +347,10 @@ export function endlessRoadPoseAtInto(
   s: number,
   lateral: number,
   out: EndlessRoadPose,
+  options?: EndlessPathPoseOptions,
 ): EndlessRoadPose {
   const p = endlessPoseAtInto(s, scratchPose);
-  const roadY = p.y + bridgeLift(s) + ENDLESS_ROAD_LIFT;
+  const roadY = p.y + endlessPathLift(s, options?.verticalFeatures === true) + ENDLESS_ROAD_LIFT;
   out.s = s;
   out.lateral = lateral;
   out.heading = p.heading;
@@ -344,8 +367,13 @@ export function endlessRoadPoseAtInto(
 }
 
 /** Allocation-free variant for callers that own the output record. */
-export function endlessRoadPoseAt(s: number, lateral: number, out?: EndlessRoadPose): EndlessRoadPose {
-  return endlessRoadPoseAtInto(s, lateral, out ?? makeEndlessRoadPose());
+export function endlessRoadPoseAt(
+  s: number,
+  lateral: number,
+  out?: EndlessRoadPose,
+  options?: EndlessPathPoseOptions,
+): EndlessRoadPose {
+  return endlessRoadPoseAtInto(s, lateral, out ?? makeEndlessRoadPose(), options);
 }
 
 /**
@@ -359,6 +387,7 @@ export function endlessProgressAtInto(
   hintS: number,
   out: EndlessRoadProgress,
   scanMeters = 45,
+  options?: EndlessPathPoseOptions,
 ): EndlessRoadProgress {
   const center = Math.round((Number.isFinite(hintS) ? hintS : 0) / ENDLESS_STEP);
   const span = Math.max(2, Math.ceil(scanMeters / ENDLESS_STEP));
@@ -411,7 +440,7 @@ export function endlessProgressAtInto(
   out.yaw = Math.atan2(tx, tz);
   out.lateral = lateral;
   out.distance = Math.sqrt(bestDistSq);
-  out.roadY = bestY + bridgeLift(s) + ENDLESS_ROAD_LIFT;
+  out.roadY = bestY + endlessPathLift(s, options?.verticalFeatures === true) + ENDLESS_ROAD_LIFT;
   return out;
 }
 
@@ -421,6 +450,14 @@ export function endlessProgressAt(
   hintS: number,
   scanMeters = 45,
   out?: EndlessRoadProgress,
+  options?: EndlessPathPoseOptions,
 ): EndlessRoadProgress {
-  return endlessProgressAtInto(x, z, hintS, out ?? makeEndlessRoadProgress(), scanMeters);
+  return endlessProgressAtInto(
+    x,
+    z,
+    hintS,
+    out ?? makeEndlessRoadProgress(),
+    scanMeters,
+    options,
+  );
 }

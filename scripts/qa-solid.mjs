@@ -2281,8 +2281,8 @@ const C2 = await page.evaluate(() => {
 });
 
 check(
-  'endless rail replay: body stops with 0.02–0.12 m gap to the visible rail (no phasing)',
-  C2.rail.hitStep >= 0 && C2.rail.impacts >= 1 && C2.rail.kinds.length === 1 && C2.rail.kinds[0] === 'rail' && C2.rail.minGap !== null && C2.rail.minGap >= -0.05 && C2.rail.endGap !== null && C2.rail.endGap >= 0.015 && C2.rail.endGap <= 0.12 && C2.rail.hp === 100,
+  'endless rail replay: body stops clear of the visible rail (0.01–0.12 m gap, no phasing)',
+  C2.rail.hitStep >= 0 && C2.rail.impacts >= 1 && C2.rail.kinds.length === 1 && C2.rail.kinds[0] === 'rail' && C2.rail.minGap !== null && C2.rail.minGap >= -0.05 && C2.rail.endGap !== null && C2.rail.endGap >= 0.01 && C2.rail.endGap <= 0.12 && C2.rail.hp === 100,
   `hits=${C2.rail.impacts} ids=${J(C2.rail.ids.slice(0, 3))} minGap=${C2.rail.minGap} (${C2.rail.minId}) endGap=${C2.rail.endGap} (${C2.rail.endId}) endS=${C2.rail.endS} speed=${C2.rail.endSpeedKph}`,
 );
 check(

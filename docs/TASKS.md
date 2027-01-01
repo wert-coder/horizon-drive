@@ -784,14 +784,16 @@ before merge approval, and updates `docs/QA.md`, `docs/STATE.md`,
       2026-12-27 (desert/farmland split, seeded Endless deck, expanded
       town city core/skyline, Ring 4 sections, traffic mixes, solid
       scenery colliders, Phase 1 0–800 m → 280 m blend → city)
-- [ ] SO-01 Phase 1 — Endless single transition `temperate` → `city`:
-      `src/shared/environments.ts` contract + route sampler, runtime
-      palette/fog blending, city prop family + cell builder, shoulder/
-      terrain palette, budgeted prefetch/double-buffered swap, minimap
-      region tint, QA hooks (`__HD__.environments`) + `qa:surroundings`
-      core checks. QA: `qa:surroundings`, `qa:endless`, `qa:roads`,
-      `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`, full
-      matrix
+- [x] SO-01 Phase 1 — Endless single transition `temperate` → `city`:
+      `src/shared/environments.ts` pure contract + route sampler (0–800 m
+      temperate, 280 m blend 800–1080 m, city after), runtime palette/fog/
+      shoulder-terrain blending, deterministic procedural city buildings
+      with geometry-matched colliders behind the corridor, minimap region
+      tint, additive `__HD__.environments` debug/snapshot, `qa:surroundings`
+      pure sampler invariants + browser probes. No road-shape, worker,
+      protocol or race-rule changes. QA: `qa:surroundings`, `qa:endless`,
+      `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`,
+      `qa:aaa`; full matrix
 - [ ] SO-02 Phase 2 — Endless full roster (suburbs, forest, mountains,
       coast, desert/farmland) + seeded sensible-deck ordering, all pair
       blends, environment-specific traffic mixes (§2.7), low-quality
@@ -906,7 +908,7 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       authored features in the world yet**. QA: `qa:airtime`, `qa:handling`,
       `qa:crash`, `qa:pov`, `qa:damage`, `qa:perf` (when available), full
       matrix
-- [ ] RC-02 Phase 2 — Free Roam vertical features: authored catalog
+- [x] RC-02 Phase 2 — Free Roam vertical features: authored catalog
       (highway ×2 tabletop + crest + dip + whoops + roller; connector-origin
       tabletop + dip/roller; mountain crest/tabletop + crests + whoops;
       valley whoops/roller/dip; town calm), feature lift applied after grade
@@ -916,15 +918,18 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       jump-grade features. QA: `qa:airtime`, `qa:roads`, `qa:solid`,
       `qa:handling`, `qa:crash`, `qa:pov`, `qa:damage`, `qa:visual`,
       `qa:aaa`, `qa:mobile`, `qa:perf`; full matrix
-- [ ] RC-03 Phase 3 — Endless Highway deterministic feature deck:
-      pure `featureLift(s)` beside `bridgeLift(s)` in ribbon/shoulder/rail/
-      outer-tile/collider/traffic lookups, slot rules (first roller ~420 m;
-      first 900 m gentle; Slot A jump-grade + optional Slot B per 1,600 m
-      cycle from 1,520 m; deterministic curvature fallback), embankment
-      skirts, chunk-merged dressing, airborne-over-traffic vertical overlap
-      rule, `getState()`/debug deck, save/reload determinism, 0–15 km sweep.
-      QA: `qa:airtime`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`,
-      `qa:crash`, `qa:visual`, `qa:mobile`, `qa:perf`; full matrix
+- [x] RC-03 Phase 3 — Endless Highway deterministic feature deck:
+      seeded v2 deck (hash `b8bd7faadfba3244`) with gentle intro roller
+      (~420 m), Slot A jump-grade + optional Slot B per 1,600 m cycle from
+      1,540 m, curvature fallback chain, bridge clearance; pure
+      `endlessFeatureLift/Grade` applied beside `bridgeLift` across
+      ribbon/shoulder/rail/terrain/collider/traffic with embankment fill,
+      merged chevrons + instanced jump signs (non-solid), shared vertical
+      span rule for airborne-over-traffic collisions, solo/MP gate (MP
+      highway sprint stays flat), `getState()`/debug deck hooks and
+      save/reload determinism. QA: `qa:airtime` 69/69, `qa:endless` 21/21,
+      `qa:surroundings`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:crash`,
+      `qa:visual`, `qa:mobile`, `qa:aaa`, full matrix incl. `qa:race`
 - [ ] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: gate
       clearance ≥ 45 m from jump envelopes, ≥ 1 jump-grade feature between
       gates, best-time key versioned `highway-sprint-v2`, air-time toast
@@ -1358,3 +1363,30 @@ in `53ac968` (fast-forward) and deployed 2027-01-01. Handoff:
       `f9f9e93a-6560-4f50-856d-bb1db2385f47`; live root serves
       `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; 10/10 live
       suites green, 0 console issues
+
+## Road character RC-01…RC-03 + SO-01 — merged to `main` `3a71bea` and deployed 2027-01-01
+
+- [x] RC-01 shared road-character contract + car vertical state machine —
+      merged `main` `519532c` (+ docs `195459c`); handoff
+      `docs/handoffs/road-character-rc01.md`
+- [x] RC-02 Free Roam vertical features — catalog 17 features, hash
+      `9a83af52caf3e44c`, town calm; merged `main` `23d71d7`;
+      `qa:airtime` 60/60 (4 real-road jump-grade probes), `qa:race`
+      133/133, full matrix green; handoff
+      `docs/handoffs/road-character-rc02.md`
+- [x] RC-03 Endless Highway deterministic deck — deck hash
+      `b8bd7faadfba3244`, 0–15 km sweep 23 features / 10 jump-grade /
+      max lift 3.00 m / max grade 0.137 / 0 fallbacks; merged `main`
+      `3a71bea`; pure `qa:airtime` 29/29, browser `qa:airtime` 69/69,
+      `qa:endless` 21/21, `qa:solid` 79/79, `qa:race` 134/134, full
+      19-suite serial matrix green; handoff
+      `docs/handoffs/road-character-rc03.md`
+- [x] SO-01 environment phase 1 (`temperate` 0–800 m → 280 m blend →
+      `city`) — merged `main` `ccebf7d`; `qa:surroundings` 16/16, full
+      matrix green incl. `qa:race` 133/133 rerun; handoff
+      `docs/handoffs/surroundings-so01.md`
+- [x] DEPLOY — `npm run deploy` from `main` `3a71bea` exit 0; Worker
+      `d4476394-3ee4-4836-8a13-2b236fcbd8fe`; live root serves
+      `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`; 19/19 live
+      suites green, 0 console issues (visual/mobile/sprint transient live
+      link failures reran green); `qa:race` local-only 134/134

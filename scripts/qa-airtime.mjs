@@ -15,26 +15,33 @@
 import { chromium } from 'playwright-core';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const QA_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 import {
   AIR_PHYSICS,
   AIR_STATES,
   BALLISTIC_GRAVITY,
   BRIDGE_CLEARANCE_M,
+  ENDLESS_CREST_LANDING_M,
   ENDLESS_DECK,
   ENDLESS_DECK_BRIDGE_PHASE_M,
   ENDLESS_DECK_BRIDGE_SPAN_M,
+  ENDLESS_DECK_CACHE_CYCLES,
   ENDLESS_DECK_EDGE_MARGIN_M,
   ENDLESS_DECK_FIRST_FEATURE_S,
   ENDLESS_DECK_FREE_WINDOW_END_M,
   ENDLESS_DECK_FREE_WINDOW_START_M,
   ENDLESS_DECK_GENTLE_UNTIL_M,
+  ENDLESS_DECK_HASH_CYCLES,
   ENDLESS_DECK_PERIOD_M,
   ENDLESS_DECK_SEED,
   ENDLESS_DECK_SLOT_A_OFFSET_M,
   ENDLESS_DECK_SLOT_B_OFFSET_M,
   ENDLESS_DECK_SLOT_JITTER_M,
   ENDLESS_DECK_VERSION,
+  ENDLESS_TABLETOP_LANDING_M,
   JUMP_MIN_AIR_TIME,
   JUNCTION_CLEARANCE_M,
   LANDING_CHIP_FLOOR_HP_FRAC,
@@ -69,13 +76,20 @@ import {
   WHOOPS_WAVELENGTH_MAX_M,
   WHOOPS_WAVELENGTH_MIN_M,
   activeFeatureAt,
+  buildEndlessCycleFeatures,
   canonicalFeatureString,
+  endlessDeck,
   endlessDeckHash,
   endlessDeckNoise,
   endlessDeckWindow,
   endlessFeatureGrade,
+  endlessFeatureLandingM,
   endlessFeatureLift,
+  endlessRoadCurvature,
+  endlessSlotAFeature,
+  endlessSlotBFeature,
   endlessSlotJitter,
+  endlessStraightness,
   evaluateFeature,
   evaluateFeatureGrade,
   evaluateFeatureLift,
@@ -98,6 +112,10 @@ import {
   smootherstepSecondDerivative,
   validateFeature,
 } from '../src/shared/road-character.ts';
+import {
+  colliderVerticalSpan,
+  verticalSpansOverlap,
+} from '../src/shared/collision.ts';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:4173/';
 
@@ -524,22 +542,89 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
   const canon = canonicalFeatureString(sample);
   const ok =
     ROAD_CATALOG_VERSION === 1 &&
-    ROAD_CATALOG.length === 0 &&
     catFrozen &&
     /^[0-9a-f]{16}$/.test(hash) &&
-    hash === 'c3ecb4a9034eb169' &&
+    hash === '9a83af52caf3e44c' &&
     canon === 'rc-crest|crest|highway|1200|28|0|32|2|0|' &&
     sampleHash === '17bcc9076e8ebdeb' &&
     sampleHash === roadCatalogHash([sample]) &&
     mutated !== sampleHash &&
     hashString('horizon') === 'b78a2d1851c5cbd8' &&
     /^[0-9a-f]{16}$/.test(hashString(''));
-  check('catalog skeleton is empty in RC-01 with pinned hash', ok, `catalog ${ROAD_CATALOG.length} · hash ${hash} · sample ${sampleHash}`);
+  check('catalog is frozen + hashing stable (RC-02 authored)', ok, `catalog ${ROAD_CATALOG.length} · hash ${hash} · sample ${sampleHash}`);
+}
+
+{
+  // RC-02 authored catalog invariants (static): plan §4.1 layout, all valid,
+  // no overlapping footprints, town calm, all spline ids are real road splines.
+  const ids = new Set();
+  const bad = [];
+  const bySpline = new Map();
+  const allowedSplines = new Set(['highway', 'connector-origin', 'mountain', 'valley', 'town']);
+  for (const f of ROAD_CATALOG) {
+    if (ids.has(f.id)) bad.push(`dup:${f.id}`);
+    ids.add(f.id);
+    if (!allowedSplines.has(f.splineId)) bad.push(`spline:${f.id}:${f.splineId}`);
+    const errs = validateFeature(f);
+    if (errs.length) bad.push(`${f.id}:${errs[0]}`);
+    if (f.start < 0) bad.push(`negstart:${f.id}`);
+    const list = bySpline.get(f.splineId) || [];
+    list.push(f);
+    bySpline.set(f.splineId, list);
+  }
+  for (const [sid, list] of bySpline) {
+    const sorted = list.slice().sort((a, b) => a.start - b.start);
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      if (featureEnd(prev) > cur.start - 1) bad.push(`overlap:${sid}:${prev.id}->${cur.id}`);
+    }
+  }
+  const count = (sid, kind) =>
+    ROAD_CATALOG.filter((f) => f.splineId === sid && (kind ? f.kind === kind : true)).length;
+  const highwayOk =
+    count('highway') === 6 &&
+    count('highway', 'tabletop') === 2 &&
+    count('highway', 'crest') === 1 &&
+    count('highway', 'dip') === 1 &&
+    count('highway', 'whoops') === 1 &&
+    count('highway', 'roller') === 1;
+  const connectorOk =
+    count('connector-origin') === 3 &&
+    count('connector-origin', 'tabletop') === 1 &&
+    count('connector-origin', 'dip') === 1 &&
+    count('connector-origin', 'roller') === 1;
+  const mountainOk =
+    count('mountain', 'crest') + count('mountain', 'tabletop') >= 3 &&
+    count('mountain', 'whoops') === 1 &&
+    count('mountain') === 4;
+  const valleyOk =
+    count('valley', 'whoops') === 2 &&
+    count('valley', 'roller') === 1 &&
+    count('valley', 'dip') === 1 &&
+    count('valley', 'crest') === 0 &&
+    count('valley', 'tabletop') === 0 &&
+    count('valley') === 4;
+  const town = ROAD_CATALOG.filter((f) => f.splineId === 'town');
+  const townBad = town.filter((f) => f.kind !== 'roller' || f.height > 0.5);
+  // The 4 plan §4.1 jump-grade features probed in the browser below.
+  const jumpIds = ['hw-tabletop-a', 'hw-tabletop-b', 'cx-tabletop-a', 'mt-crest-a'];
+  const jumpOk = jumpIds.every((id) => {
+    const f = ROAD_CATALOG.find((x) => x.id === id);
+    return !!f && (f.kind === 'tabletop' || f.kind === 'crest');
+  });
+  const ok2 =
+    ROAD_CATALOG.length === 17 &&
+    bad.length === 0 &&
+    townBad.length === 0 &&
+    highwayOk && connectorOk && mountainOk && valleyOk && jumpOk;
+  check('RC-02 authored catalog: coverage, no overlaps, valid features, town calm', ok2,
+    `count=${ROAD_CATALOG.length} bad=${bad.slice(0, 4).join(';') || 'none'} townBad=${townBad.length} jump=${jumpOk}`);
 }
 
 {
   const constsOk =
-    ENDLESS_DECK_VERSION === 1 &&
+    ENDLESS_DECK_VERSION === 2 &&
     ENDLESS_DECK_SEED === 0x5eed1a7e &&
     ENDLESS_DECK_PERIOD_M === 1600 &&
     ENDLESS_DECK_BRIDGE_PHASE_M === 760 &&
@@ -552,11 +637,19 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
     ENDLESS_DECK_SLOT_A_OFFSET_M === 1540 &&
     ENDLESS_DECK_SLOT_B_OFFSET_M === 1960 &&
     ENDLESS_DECK_SLOT_JITTER_M === 60 &&
+    ENDLESS_CREST_LANDING_M === 110 &&
+    ENDLESS_TABLETOP_LANDING_M === 150 &&
+    ENDLESS_DECK_HASH_CYCLES === 10 &&
+    ENDLESS_DECK_CACHE_CYCLES >= 12 &&
     Object.isFrozen(ENDLESS_DECK) &&
     ENDLESS_DECK.periodM === ENDLESS_DECK_PERIOD_M &&
     ENDLESS_DECK.seed === ENDLESS_DECK_SEED &&
-    endlessDeckHash() === 'e59fe6ea8e75e5fa';
-  check('Endless deck skeleton constants + pinned hash', constsOk, `seed 0x${ENDLESS_DECK_SEED.toString(16)} · hash ${endlessDeckHash()}`);
+    endlessDeckHash() === 'b8bd7faadfba3244';
+  check(
+    'Endless deck constants + RC-03 pinned deck hash',
+    constsOk,
+    `v${ENDLESS_DECK_VERSION} seed 0x${ENDLESS_DECK_SEED.toString(16)} · hash ${endlessDeckHash()}`,
+  );
 }
 
 {
@@ -585,9 +678,7 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
       w.slotAArc < cycleStart + ENDLESS_DECK_SLOT_A_OFFSET_M + ENDLESS_DECK_SLOT_JITTER_M &&
       w.slotBArc >= cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M &&
       w.slotBArc < cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M + ENDLESS_DECK_SLOT_JITTER_M &&
-      w.features.length === 0 &&
-      endlessFeatureLift(s) === 0 &&
-      endlessFeatureGrade(s) === 0;
+      Array.isArray(w.features);
     if (!cond) {
       ok = false;
       notes.push(`s=${s}`);
@@ -603,7 +694,7 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
   const window0 = endlessDeckWindow(0);
   const window1 = endlessDeckWindow(1600);
   check(
-    'Endless deck window deterministic, gentle < 900 m, zero lift until RC-03',
+    'Endless deck window/slot arcs deterministic (RC-03 populated)',
     ok &&
       noiseOk &&
       near(window0.slotAArc, 1560.8661803789437, 1e-9) &&
@@ -612,9 +703,275 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
       near(endlessSlotJitter(0, 0), 20.8662, 1e-3) &&
       near(endlessSlotJitter(0, 1), 24.7977, 1e-3) &&
       near(endlessSlotJitter(5, 0), 11.3525, 1e-3) &&
-      near(endlessSlotJitter(5, 1), 44.0692, 1e-3),
-    notes.length ? notes.join(',') : `${samples.length} arcs · gentle@420=${endlessDeckWindow(420).gentle} @900=${endlessDeckWindow(900).gentle}`,
+      near(endlessSlotJitter(5, 1), 44.0692, 1e-3) &&
+      window0.features.length >= 2,
+    notes.length ? notes.join(',') : `cycle0 features ${window0.features.length}`,
   );
+}
+
+/* ---- RC-03: pure 0–15 km Endless deck sweep --------------------------- */
+{
+  const SWEEP_M = 15000;
+  const CYCLES = Math.ceil(SWEEP_M / ENDLESS_DECK_PERIOD_M) + 1; // 0..9 + margin
+  const errors = [];
+  const all = [];
+  const jumpStarts = [];
+  const kindCounts = {};
+  let fallbackCount = 0;
+
+  for (let c = 0; c < CYCLES; c++) {
+    const fs = buildEndlessCycleFeatures(c);
+    const a = endlessSlotAFeature(c);
+    if (a && a.fallback !== 'none') fallbackCount++;
+    for (const f of fs) {
+      const verr = validateFeature(f);
+      if (verr.length) errors.push(`${f.id}: ${verr.join(';')}`);
+      all.push(f);
+      kindCounts[f.kind] = (kindCounts[f.kind] ?? 0) + 1;
+      const end = featureEnd(f);
+      const c0 = c * ENDLESS_DECK_PERIOD_M;
+      const winLo = c0 + ENDLESS_DECK_FREE_WINDOW_START_M + ENDLESS_DECK_EDGE_MARGIN_M; // 1520
+      const winHi = c0 + ENDLESS_DECK_FREE_WINDOW_END_M - ENDLESS_DECK_EDGE_MARGIN_M; // 2280
+      if (f.id.endsWith('-r0')) {
+        if (Math.abs(f.start - ENDLESS_DECK_FIRST_FEATURE_S) > 1e-9) {
+          errors.push('intro roller not at 420');
+        }
+        if (end > c0 + ENDLESS_DECK_BRIDGE_PHASE_M - BRIDGE_CLEARANCE_M) {
+          errors.push('intro roller violates first bridge clearance');
+        }
+      } else {
+        if (f.start < winLo - 1e-6) errors.push(`${f.id} starts before margined window ${f.start.toFixed(1)} < ${winLo}`);
+        if (end > winHi + 1e-6) errors.push(`${f.id} ends after margined window ${end.toFixed(1)} > ${winHi}`);
+      }
+      // Bridge span + 80 m clearance (absolute bridge interval this cycle).
+      const bridgeLo = c0 + ENDLESS_DECK_BRIDGE_PHASE_M - BRIDGE_CLEARANCE_M; // 680
+      const bridgeHi =
+        c0 + ENDLESS_DECK_BRIDGE_PHASE_M + ENDLESS_DECK_BRIDGE_SPAN_M + BRIDGE_CLEARANCE_M; // 1520
+      if (f.start < bridgeHi && end > bridgeLo) {
+        errors.push(`${f.id} overlaps bridge clearance [${bridgeLo},${bridgeHi}]`);
+      }
+      if ((f.kind === 'crest' || f.kind === 'tabletop') && f.start < SWEEP_M) {
+        jumpStarts.push({ c, start: f.start, kind: f.kind });
+      }
+    }
+  }
+
+  // Global footprint overlap across cycle boundaries (tails cross 1600).
+  const sorted = [...all].sort((p, q) => p.start - q.start);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    if (cur.start < featureEnd(prev) - 1e-6) {
+      errors.push(`overlap ${prev.id} [${prev.start.toFixed(1)},${featureEnd(prev).toFixed(1)}] vs ${cur.id} [${cur.start.toFixed(1)},${featureEnd(cur).toFixed(1)}]`);
+    }
+  }
+
+  // Exactly one guaranteed Slot A jump-grade per cycle whose slot is < 15 km.
+  let guaranteed = 0;
+  for (let c = 0; c < CYCLES; c++) {
+    const a = endlessSlotAFeature(c);
+    if (!a) {
+      errors.push(`cycle ${c}: Slot A missing`);
+      continue;
+    }
+    if (a.feature.kind !== 'crest' && a.feature.kind !== 'tabletop') {
+      errors.push(`cycle ${c}: Slot A is ${a.feature.kind}, not jump-grade`);
+    }
+    if (a.feature.start < SWEEP_M) guaranteed++;
+  }
+  // Cycles 0..8 Slot A starts are < 15000 (cycle 9 starts ~15990).
+  if (guaranteed !== 9) errors.push(`expected 9 guaranteed jumps <15 km, got ${guaranteed}`);
+
+  // First 900 m: only the gentle 420 m roller; lift stays roller-sized.
+  const early = all.filter((f) => f.start < ENDLESS_DECK_GENTLE_UNTIL_M);
+  if (early.length !== 1 || early[0].kind !== 'roller') {
+    errors.push(`first 900 m must contain only the 420 roller, got ${early.map((f) => f.id).join(',')}`);
+  }
+  let earlyMaxLift = 0;
+  for (let s = 0; s < ENDLESS_DECK_GENTLE_UNTIL_M; s += 1) {
+    const l = endlessFeatureLift(s);
+    if (!Number.isFinite(l)) errors.push(`non-finite lift at ${s}`);
+    if (l < -1e-9) errors.push(`negative lift before 900 at ${s}`);
+    earlyMaxLift = Math.max(earlyMaxLift, l);
+  }
+  if (earlyMaxLift > 1.0 + 1e-6) errors.push(`early lift ${earlyMaxLift} exceeds gentle roller cap`);
+
+  // Full 0–15 km lift/grade sweep: finite, bounded, zero inside bridge zones.
+  let maxLift = 0;
+  let maxGrade = 0;
+  for (let s = 0; s <= SWEEP_M; s += 1) {
+    const l = endlessFeatureLift(s);
+    const g = endlessFeatureGrade(s);
+    if (!Number.isFinite(l) || !Number.isFinite(g)) {
+      errors.push(`non-finite deck value at ${s}`);
+      break;
+    }
+    maxLift = Math.max(maxLift, Math.abs(l));
+    maxGrade = Math.max(maxGrade, Math.abs(g));
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    const rel = s - c * ENDLESS_DECK_PERIOD_M;
+    if (rel >= 680 && rel <= 1520 && Math.abs(l) > 1e-9) {
+      errors.push(`deck lift ${l} inside bridge clearance at s=${s} rel=${rel}`);
+    }
+  }
+  if (maxLift > 5.0 + 1e-6) errors.push(`deck lift ${maxLift} exceeds 5 m vocabulary cap`);
+  if (maxGrade > 0.14 + 1e-3) errors.push(`deck grade ${maxGrade} exceeds 14%`);
+
+  check(
+    'Endless 0–15 km sweep: valid features, no overlaps, bridge windows, gentle intro',
+    errors.length === 0,
+    errors.slice(0, 4).join(' | ') ||
+      `${all.length} features · jumps ${jumpStarts.length} · kinds ${JSON.stringify(kindCounts)} · maxLift ${maxLift.toFixed(2)} · maxGrade ${maxGrade.toFixed(3)} · fallbacks ${fallbackCount}`,
+  );
+}
+
+/* ---- RC-03: lift/grade match feature profiles + determinism ---------- */
+{
+  let ok = true;
+  const notes = [];
+  // Sample across several cycles including feature interiors and boundaries.
+  for (let s = 0; s <= 12000; s += 0.5) {
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    let expectedLift = 0;
+    let expectedGrade = 0;
+    for (const cc of c > 0 ? [c - 1, c] : [c]) {
+      for (const f of endlessDeck.cycleFeatures(cc)) {
+        const u = s - f.start;
+        const L = featureFootprint(f);
+        if (u > 0 && u < L) {
+          expectedLift += evaluateFeatureLift(f, s);
+          expectedGrade += evaluateFeatureGrade(f, s);
+        }
+      }
+    }
+    if (Math.abs(endlessFeatureLift(s) - expectedLift) > 1e-9) {
+      ok = false;
+      notes.push(`lift mismatch @${s}`);
+      break;
+    }
+    if (Math.abs(endlessFeatureGrade(s) - expectedGrade) > 1e-9) {
+      ok = false;
+      notes.push(`grade mismatch @${s}`);
+      break;
+    }
+  }
+  const h1 = endlessDeckHash();
+  const h2 = endlessDeckHash();
+  const lA = endlessFeatureLift(4321.25);
+  const lB = endlessFeatureLift(4321.25);
+  const gA = endlessFeatureGrade(9876.5);
+  const gB = endlessFeatureGrade(9876.5);
+  check(
+    'Endless lift/grade equal summed profiles; hash+values deterministic',
+    ok && h1 === h2 && lA === lB && gA === gB && /^[0-9a-f]{16}$/.test(h1),
+    notes[0] || `hash ${h1} · lift@4321 ${r(lA, 4)} · grade@9876 ${r(gA, 5)}`,
+  );
+}
+
+/* ---- RC-03: deterministic curvature fallback chain -------------------- */
+{
+  // Harsh curvature fails every jump straightness rule -> whoops last resort.
+  const harsh = endlessSlotAFeature(2, () => 0.01);
+  const harshOk =
+    harsh !== null &&
+    harsh.feature.kind === 'whoops' &&
+    harsh.fallback === 'crest-to-whoops' &&
+    harsh.feature.start > 0;
+  // 0.0016/m fails the tabletop 0.0015 cap and the 8°/110 m crest heading
+  // check under constant curvature, so the chain still resolves to whoops.
+  const mid = endlessSlotAFeature(4, () => 0.0016);
+  const midOk = mid !== null && (mid.feature.kind === 'crest' || mid.feature.kind === 'whoops');
+  // Same input -> same output (deterministic fallback).
+  const again = endlessSlotAFeature(2, () => 0.01);
+  const stable =
+    harsh && again && harsh.feature.id === again.feature.id && harsh.feature.start === again.feature.start;
+  // Canonical road curvature stays below the crest landing cap globally.
+  let maxK = 0;
+  for (let s = 0; s <= 15000; s += 2) maxK = Math.max(maxK, Math.abs(endlessRoadCurvature(s)));
+  const curvatureOk = maxK < LANDING_ZONE_MAX_CURVATURE;
+  // Straightness helper sanity: a long straight passes; a tight arc fails.
+  const straight = endlessStraightness(0, 110, { curvatureAt: () => 0 });
+  const curved = endlessStraightness(0, 110, { curvatureAt: () => 0.01 });
+  check(
+    'Endless curvature fallback deterministic (tabletop→crest→whoops)',
+    harshOk && midOk && stable && curvatureOk && straight.straight && !curved.straight,
+    `harsh=${harsh?.feature.kind}/${harsh?.fallback} mid=${mid?.feature.kind}/${mid?.fallback} maxK=${maxK.toFixed(5)}`,
+  );
+}
+
+/* ---- RC-03: shared vertical-overlap rule (airborne over traffic) ------ */
+{
+  // Traffic car collider: y = road surface, height 1.45 -> roof y+1.45.
+  const traffic = { y: 10, height: 1.45 };
+  const span = colliderVerticalSpan(traffic);
+  const grounded = verticalSpansOverlap(10.5, span.min, span.max); // chassis near road
+  const airborneClear = verticalSpansOverlap(13.2, span.min, span.max); // body bottom 12.25 > roof 11.45
+  const landingHit = verticalSpansOverlap(11.2, span.min, span.max); // descending into roof
+  const explicit = colliderVerticalSpan({ yMin: 9, yMax: 12 });
+  const explicitOk = explicit.min === 9 && explicit.max === 12;
+  check(
+    'Vertical span rule: grounded/landing collide, airborne clears roof',
+    span.min === 10 && near(span.max, 11.45) && grounded && !airborneClear && landingHit && explicitOk,
+    `grounded=${grounded} clear=${airborneClear} landing=${landingHit}`,
+  );
+}
+
+/* ---- RC-03: multiplayer-flat shared path (esbuild-bundled) ---------- */
+{
+  const { build } = await import('esbuild');
+  const entry = [
+    "export { endlessRoadPoseAtInto, endlessProgressAtInto, endlessPathLift, bridgeLift, makeEndlessRoadPose, makeEndlessRoadProgress } from './src/shared/endless-path.ts';",
+    "export { trackPoseAtInto, HIGHWAY_GRID_SLOTS } from './src/shared/track.ts';",
+    "export { endlessFeatureLift } from './src/shared/road-character.ts';",
+  ].join('\n');
+  const out = await build({
+    stdin: { contents: entry, resolveDir: QA_ROOT, loader: 'ts' },
+    bundle: true,
+    format: 'esm',
+    write: false,
+    logLevel: 'error',
+  });
+  const shared = await import(
+    `data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`
+  );
+  let poseDelta = 0;
+  let optDelta = 0;
+  let trackDelta = 0;
+  const pose = shared.makeEndlessRoadPose();
+  for (let s = -60; s <= 5000; s += 3) {
+    shared.endlessRoadPoseAtInto(s, 2.083, pose);
+    const flat = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 2.083, flat, { verticalFeatures: false });
+    poseDelta = Math.max(poseDelta, Math.abs(pose.roadY - flat.roadY));
+    const vert = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 2.083, vert, { verticalFeatures: true });
+    optDelta = Math.max(optDelta, Math.abs(vert.roadY - pose.roadY));
+  }
+  const tp = { s: 0, x: 0, y: 0, z: 0, yaw: 0, tx: 0, tz: 1, rx: 1, rz: 0 };
+  for (let s = -60; s <= 5000; s += 7) {
+    shared.trackPoseAtInto('highway', 3000, s, tp);
+    const fp = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 0, fp);
+    trackDelta = Math.max(trackDelta, Math.abs(tp.y - fp.roadY));
+  }
+  const gridFlat = shared.HIGHWAY_GRID_SLOTS.every((g) => Number.isFinite(g.y));
+  check(
+    'MP highway shared path stays flat (deck opt-in only; track adapter unchanged)',
+    poseDelta === 0 && trackDelta < 1e-6 && optDelta > 1.5 && gridFlat,
+    `default-vs-flat Δ${poseDelta.toExponential(1)} · track Δ${trackDelta.toExponential(1)} · opt-in Δ${optDelta.toFixed(2)} m`,
+  );
+}
+
+/* Pure-only gate: `QA_AIRTIME_PURE=1 node scripts/qa-airtime.mjs` runs the
+   Node contract/sweep checks without launching Chromium. */
+if (process.env.QA_AIRTIME_PURE === '1') {
+  const pureFailed = checks.filter((c) => !c.ok);
+  if (pureFailed.length) {
+    console.log('--- failed pure checks ---');
+    for (const c of pureFailed) console.log(`FAIL ${c.name} — ${c.detail}`);
+  }
+  console.log(`AIRTIME PURE QA — ${checks.length} checks, ${pureFailed.length} failed`);
+  process.exit(pureFailed.length ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -680,12 +1037,12 @@ try {
   });
   const bd = base.d;
   check(
-    'airtimeDebug: Free Roam baseline shows empty catalog and no lift',
+    'airtimeDebug: Free Roam baseline reports authored catalog (no active feature at spawn)',
     trafficOff === false &&
       base.off === false &&
       bd.world === 'free-roam' &&
-      bd.catalogHash === 'c3ecb4a9034eb169' &&
-      bd.catalogCount === 0 &&
+      bd.catalogHash === '9a83af52caf3e44c' &&
+      bd.catalogCount === 17 &&
       bd.lift === 0 &&
       bd.grade === 0 &&
       bd.feature === null &&
@@ -714,9 +1071,314 @@ try {
     }),
   );
 
+  /* ---- RC-02 authored-arc validation against real road geometry ---- */
+  const catalogCheck = await page.evaluate((features) => {
+    const HD = window.__HD__;
+    const dbg = HD.roadsDebug;
+    const pts = HD.roadPoints(1);
+    const geo = {};
+    for (const s of dbg.splines) {
+      const g = pts.find((p) => p.id === s.id);
+      if (!g) continue;
+      const P = g.points;
+      const arcs = [0];
+      for (let i = 1; i < P.length; i++) {
+        arcs.push(arcs[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+      }
+      const total = arcs[arcs.length - 1];
+      const idxAt = (a) => {
+        let lo = 0, hi = P.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (arcs[mid] < a) lo = mid + 1; else hi = mid; }
+        return lo;
+      };
+      const kap = [];
+      const base = 21;
+      for (let i = 0; i < P.length; i++) {
+        const a = arcs[i];
+        let ds, turn;
+        if (s.closed) {
+          const am = idxAt(((a - base) % total + total) % total);
+          const ap = idxAt((a + base) % total);
+          const pm = P[am], pp = P[ap], pc = P[i];
+          const h1 = Math.atan2(pc[0] - pm[0], pc[1] - pm[1]);
+          const h2 = Math.atan2(pp[0] - pc[0], pp[1] - pc[1]);
+          turn = h2 - h1;
+          ds = 2 * base;
+        } else {
+          const am = idxAt(Math.max(0, a - base));
+          const ap = idxAt(Math.min(total, a + base));
+          const pm = P[am], pp = P[ap], pc = P[i];
+          const h1 = Math.atan2(pc[0] - pm[0], pc[1] - pm[1]);
+          const h2 = Math.atan2(pp[0] - pc[0], pp[1] - pc[1]);
+          turn = h2 - h1;
+          ds = Math.max(1, arcs[ap] - arcs[am]);
+        }
+        while (turn > Math.PI) turn -= 2 * Math.PI;
+        while (turn < -Math.PI) turn += 2 * Math.PI;
+        kap.push({ a, k: Math.abs(turn) / ds });
+      }
+      geo[s.id] = { s, P, arcs, total, kap };
+    }
+    const wrapDist = (a, b, L) => { const d = Math.abs(a - b) % L; return Math.min(d, L - d); };
+    const distToOpening = (x, o, L) => {
+      const len = ((o.end - o.start) % L + L) % L;
+      const rel = ((x - o.start) % L + L) % L;
+      if (rel <= len) return 0;
+      const after = rel - len;
+      return Math.min(rel, L - rel, after, L - after);
+    };
+    const maxKInWindow = (g, a0, a1) => {
+      let m = 0;
+      for (const p of g.kap) {
+        let inWin;
+        if (g.s.closed) {
+          const da = ((p.a - a0) % g.total + g.total) % g.total;
+          inWin = da <= (a1 - a0);
+        } else {
+          inWin = p.a >= a0 && p.a <= a1;
+        }
+        if (inWin && p.k > m) m = p.k;
+      }
+      return m;
+    };
+    const clearance = [];
+    const curvature = [];
+    const gates = [];
+    const bridge = [];
+    const jumpIds = new Set(['hw-tabletop-a', 'hw-tabletop-b', 'cx-tabletop-a', 'mt-crest-a']);
+    for (const f of features) {
+      const g = geo[f.splineId];
+      if (!g) { clearance.push({ id: f.id, minClear: -1 }); continue; }
+      const L = g.total;
+      const foot = f.ramp + f.top + f.down;
+      const end = f.start + foot;
+      const isTabletop = f.kind === 'tabletop';
+      const isJump = jumpIds.has(f.id);
+      const margin = isTabletop ? 150 : (f.kind === 'crest' ? 75 : 0);
+      const endCheck = end + margin;
+      let minClear = Infinity;
+      if (g.s.openings.length === 0) {
+        minClear = Math.min(f.start, L - endCheck);
+      } else {
+        for (const o of g.s.openings) {
+          minClear = Math.min(minClear, distToOpening(f.start, o, L), distToOpening(endCheck, o, L));
+        }
+      }
+      clearance.push({ id: f.id, splineId: f.splineId, minClear: +minClear.toFixed(1) });
+      if (f.splineId === 'highway') {
+        let nearest = Infinity;
+        for (let i = 0; i < g.P.length; i++) {
+          const [x, z] = g.P[i];
+          if (!(z > 1180 && z < 1820 && Math.abs(x) < 960)) continue;
+          const a = g.arcs[i];
+          const da = ((a - f.start) % L + L) % L;
+          const dFeat = da <= foot ? 0 : Math.min(da - foot, L - da);
+          if (dFeat < nearest) nearest = dFeat;
+        }
+        bridge.push({ id: f.id, d: nearest === Infinity ? null : +nearest.toFixed(1) });
+      }
+      if (isJump) {
+        const limit = isTabletop ? 0.0015 : 0.0022;
+        const mk = maxKInWindow(g, f.start, endCheck);
+        curvature.push({ id: f.id, kind: f.kind, maxK: +mk.toFixed(5), limit, ok: mk < limit });
+      }
+      if (f.splineId === 'highway') {
+        const land = isTabletop ? 150 : 0;
+        const span = foot + land;
+        let minGate = Infinity;
+        for (let kGate = 1; kGate <= 9; kGate++) {
+          const ga = L * kGate / 10;
+          const rel = ((ga - f.start) % L + L) % L;
+          const d = rel <= span ? 0 : Math.min(rel - span, L - rel);
+          if (d < minGate) minGate = d;
+        }
+        gates.push({ id: f.id, minGate: +minGate.toFixed(1) });
+      }
+    }
+    return { clearance, curvature, gates, bridge };
+  }, ROAD_CATALOG.map((f) => ({ ...f })));
+  const clearBad = catalogCheck.clearance.filter((c) => c.minClear < (c.splineId === 'connector-origin' ? 150 : 120));
+  check(
+    'RC-02 features clear real junction mouths (>=120 m; connector-origin >=150 m)',
+    clearBad.length === 0 && catalogCheck.clearance.length === ROAD_CATALOG.length,
+    clearBad.length ? clearBad.map((c) => `${c.id}@${c.minClear}`).slice(0, 4).join(' ') : `min ${Math.min(...catalogCheck.clearance.map((c) => c.minClear)).toFixed(0)} m`,
+  );
+  const bridgeBad = catalogCheck.bridge.filter((b) => b.d !== null && b.d < 80);
+  check(
+    'RC-02 highway features clear the bridge span by >=80 m',
+    bridgeBad.length === 0,
+    bridgeBad.length ? bridgeBad.map((b) => `${b.id}@${b.d}`).join(' ') : `nearest ${Math.min(...catalogCheck.bridge.filter((b) => b.d !== null).map((b) => b.d)).toFixed(0)} m`,
+  );
+  const curvBad = catalogCheck.curvature.filter((c) => !c.ok);
+  check(
+    'RC-02 jump-grade features sit on legal curvature (tabletop k<0.0015, crest k<0.0022)',
+    curvBad.length === 0 && catalogCheck.curvature.length === 4,
+    catalogCheck.curvature.map((c) => `${c.id}:${c.maxK}`).join(' '),
+  );
+  const gateBad = catalogCheck.gates.filter((g) => g.minGate < 45);
+  check(
+    'RC-02 highway features clear Sprint gate planes by >=45 m',
+    gateBad.length === 0,
+    gateBad.length ? gateBad.map((g) => `${g.id}@${g.minGate}`).join(' ') : `nearest ${Math.min(...catalogCheck.gates.map((g) => g.minGate)).toFixed(0)} m`,
+  );
+
+  /* ---- RC-02 real-road catalog probes (Free Roam, 4 jump-grade features) ---- */
+  const jumpProbeIds = ['hw-tabletop-a', 'hw-tabletop-b', 'cx-tabletop-a', 'mt-crest-a'];
+  const roadProbes = await page.evaluate((probeIds) => {
+    const HD = window.__HD__;
+    HD.setTrafficEnabled(false);
+    HD.simPause(true);
+    const out = [];
+    for (const id of probeIds) {
+      HD.garageSelect('muscle');
+      const start = HD.roadCharacterFeaturePose(id, 0);
+      if (!start) { out.push({ id, missing: true }); continue; }
+      const approach = 30;
+      const pose = HD.roadCharacterFeaturePose(id, -approach);
+      const speed = 55.6; // m/s ~ 200 km/h (inside Ridgeback GT top speed)
+      // Highway is a divided road: drive in the right lane (3 m right of the
+      // median barrier) so the probe is not depenetrated by it.
+      const lane = start.splineId === 'highway' ? 3.0 : 0;
+      const rx = Math.cos(pose.yaw);
+      const rz = -Math.sin(pose.yaw);
+      HD.teleport(pose.x + rx * lane, pose.z + rz * lane, pose.yaw);
+      HD.setInvuln(true);
+      HD.debugSetMotion(Math.sin(pose.yaw) * speed, Math.cos(pose.yaw) * speed);
+      HD.simPause(false);
+      let sawAir = false;
+      let maxAirTime = 0;
+      let maxAirDist = 0;
+      let maxLift = 0;
+      let maxSpeedKph = 0;
+      let landings = 0;
+      let prevAir = false;
+      let offPavement = 0;
+      let launchKph = 0;
+      let finalState = 'grounded';
+      let sinceLanding = -1;
+      for (let i = 0; i < 480; i++) {
+        // Pure-pursuit steering keeps the car centered on the road while the
+        // fixed-step probe measures launch/landing (no input drift on curves).
+        const s0 = HD.snapshot();
+        const dbg0 = HD.roadCharacterDebug();
+        let steer = 0;
+        if (dbg0.surface && dbg0.surface.splineId === start.splineId) {
+          const rel = dbg0.surface.arc - start.arc + 16;
+          const tgt = HD.roadCharacterFeaturePose(id, rel);
+          if (tgt) {
+            const tx = tgt.x + Math.cos(tgt.yaw) * lane;
+            const tz = tgt.z - Math.sin(tgt.yaw) * lane;
+            let err = Math.atan2(tx - s0.pos[0], tz - s0.pos[2]) - s0.heading;
+            while (err > Math.PI) err -= 2 * Math.PI;
+            while (err < -Math.PI) err += 2 * Math.PI;
+            steer = Math.max(-0.5, Math.min(0.5, err * 2));
+          }
+        }
+        HD.simStep(1 / 120, { throttle: prevAir ? 0 : 1, boost: !prevAir, steer });
+        const d = HD.airtimeDebug();
+        const s = HD.snapshot();
+        const dbg = HD.roadCharacterDebug();
+        if (d.airborne) sawAir = true;
+        if (d.airborne && !prevAir) launchKph = s.speedKph;
+        if (d.airTime > maxAirTime) maxAirTime = d.airTime;
+        if (d.lastAirTime > maxAirTime) maxAirTime = d.lastAirTime;
+        if (d.lastAirDistance > maxAirDist) maxAirDist = d.lastAirDistance;
+        if (Math.abs(d.lift) > Math.abs(maxLift)) maxLift = d.lift;
+        if (s.speedKph > maxSpeedKph) maxSpeedKph = s.speedKph;
+        if (dbg.surface && !dbg.surface.onPavement) offPavement++;
+        if (prevAir && !d.airborne) {
+          landings++;
+          if (sinceLanding < 0) sinceLanding = 0;
+        }
+        prevAir = d.airborne;
+        finalState = d.airState;
+        if (sinceLanding >= 0) {
+          sinceLanding++;
+          if (sinceLanding > 60) break;
+        }
+      }
+      const end = HD.airtimeDebug();
+      HD.simPause(true);
+      out.push({
+        id,
+        pose,
+        sawAir,
+        maxAirTime: +maxAirTime.toFixed(3),
+        maxAirDist: +maxAirDist.toFixed(2),
+        maxLift: +maxLift.toFixed(2),
+        maxSpeedKph: +maxSpeedKph.toFixed(1),
+        launchKph: +launchKph.toFixed(1),
+        landings,
+        finalAirState: finalState,
+        lastAirTime: end.lastAirTime,
+        lastAirDist: end.lastAirDistance,
+        lastVy: end.lastLandingVy,
+        hp: HD.snapshot().hp,
+        offPavement,
+      });
+    }
+    HD.simPause(true);
+    HD.garageSelect('gt');
+    return out;
+  }, jumpProbeIds);
+  for (const p of roadProbes) {
+    check(`RC-02 real road probe ${p.id} exists`, !p.missing, p.missing ? 'missing pose' : `arc ${r(p.pose.arc, 1)}/${r(p.pose.length, 1)}`);
+    if (p.missing) continue;
+    check(
+      `RC-02 real road probe ${p.id} gets airtime at speed`,
+      p.sawAir && p.maxAirTime >= 0.25 && p.landings >= 1,
+      `air=${p.sawAir} t=${r(p.maxAirTime, 2)} d=${r(p.maxAirDist, 1)} lift=${r(p.maxLift, 2)} launch=${r(p.launchKph, 0)} kph`,
+    );
+    check(
+      `RC-02 real road probe ${p.id} lands cleanly on pavement`,
+      (p.finalAirState === 'grounded' || p.finalAirState === 'landing') &&
+        p.landings >= 1 &&
+        p.offPavement === 0,
+      `final=${p.finalAirState} landings=${p.landings} off=${p.offPavement} hp=${p.hp} vy=${r(p.lastVy, 2)}`,
+    );
+  }
+
+  /* ---- roadCharacterDebug hook presence ---- */
+  const debugHook = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const pose = HD.roadCharacterFeaturePose('hw-tabletop-a', 42);
+    HD.teleport(pose.x, pose.z, pose.yaw);
+    const d = HD.roadCharacterDebug();
+    return {
+      has: typeof HD.roadCharacterDebug === 'function',
+      world: d?.world,
+      catalogCount: d?.catalogCount,
+      catalogHash: d?.catalogHash,
+      bySpline: d?.catalogBySpline,
+      hasSurface: !!d?.surface,
+      surfaceSpline: d?.surface?.splineId,
+      onPavement: d?.surface?.onPavement,
+      featureId: d?.feature?.id,
+      lift: d?.lift,
+    };
+  });
+  check(
+    'RC-02 roadCharacterDebug hook reports catalog/surface',
+    debugHook.has &&
+      debugHook.catalogCount === 17 &&
+      debugHook.catalogHash === '9a83af52caf3e44c' &&
+      debugHook.bySpline?.['connector-origin'] === 3 &&
+      debugHook.bySpline?.mountain === 4 &&
+      debugHook.bySpline?.valley === 4 &&
+      debugHook.bySpline?.highway === 6 &&
+      debugHook.hasSurface &&
+      debugHook.surfaceSpline === 'highway' &&
+      debugHook.onPavement === true &&
+      debugHook.featureId === 'hw-tabletop-a' &&
+      debugHook.lift > 0 &&
+      (debugHook.world === 'free-roam' || debugHook.world === 'endless' || debugHook.world === 'circuit'),
+    JSON.stringify(debugHook),
+  );
+
   /* ---- Synthetic profile install + analytic surface ---- */
   const synth = await page.evaluate((crest) => {
     const HD = window.__HD__;
+    HD.garageSelect('gt');
     const on = HD.setAirtimeProfile({ baseY: 600, z0: 0, features: [crest] });
     HD.teleport(0, crest.start + 14, 0);
     const d = HD.airtimeDebug();
@@ -1363,27 +2025,224 @@ try {
     `hp=${cliffInvuln.hpAtLanding}/${cliffInvuln.hp0} scrub=${cliffInvuln.scrub} spikes=${cliffInvuln.impactSpikes}`,
   );
 
-  /* ---- Endless mode exposes the deck skeleton through airtimeDebug ---- */
+  /* ---- RC-03: Endless seeded deck through airtimeDebug + debug hooks ---- */
   const endlessDbg = await page.evaluate(() => {
     const HD = window.__HD__;
     HD.setAirtimeProfile(null);
     HD.endlessStart(0, 5);
     const d0 = HD.airtimeDebug();
     const s = HD.snapshot();
-    return { d0, world: d0.world, deck: d0.endlessDeck, deckHash: d0.endlessDeckHash, endless: s.endless.active };
+    return {
+      d0,
+      world: d0.world,
+      deck: d0.endlessDeck,
+      deckHash: d0.endlessDeckHash,
+      endless: s.endless.active,
+      state: s.endless,
+    };
   });
   check(
-    'airtimeDebug in Endless reports deck window/hash with zero lift (skeleton)',
+    'airtimeDebug in solo Endless reports the RC-03 deck window/hash and zero lift at s=0',
     endlessDbg.world === 'endless' &&
       endlessDbg.deck !== null &&
       endlessDbg.deck.cycle === 0 &&
       endlessDbg.deck.gentle === true &&
-      endlessDbg.deck.features.length === 0 &&
-      endlessDbg.deckHash === 'e59fe6ea8e75e5fa' &&
+      endlessDbg.deck.features.length === 3 &&
+      endlessDbg.deckHash === 'b8bd7faadfba3244' &&
       endlessDbg.d0.lift === 0 &&
       endlessDbg.d0.grade === 0 &&
-      endlessDbg.d0.catalogHash === null,
-    JSON.stringify({ deckHash: endlessDbg.deckHash, gentle: endlessDbg.deck?.gentle, features: endlessDbg.deck?.features?.length }),
+      endlessDbg.d0.catalogHash === null &&
+      endlessDbg.d0.verticalEnabled === true &&
+      endlessDbg.state.verticalFeatures === true &&
+      endlessDbg.state.deckHash === 'b8bd7faadfba3244' &&
+      endlessDbg.state.deckFeatures === 3,
+    JSON.stringify({
+      deckHash: endlessDbg.deckHash,
+      features: endlessDbg.deck?.features?.length,
+      state: {
+        deckHash: endlessDbg.state.deckHash,
+        deckFeatures: endlessDbg.state.deckFeatures,
+        vf: endlessDbg.state.verticalFeatures,
+      },
+    }),
+  );
+
+  const crestInfo = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const d0 = HD.airtimeDebug();
+    const f = d0.endlessDeck.features.find((x) => x.kind === 'crest' || x.kind === 'tabletop');
+    if (!f) return null;
+    const apexS = f.start + f.ramp + f.top * 0.5 + 0.01;
+    // This suite runs with traffic off for the synthetic probes; turn the
+    // Endless fleet back on so the traffic-height probe has cars to sample.
+    HD.setTrafficEnabled(true);
+    HD.endlessJump(apexS, 1.58);
+    return { f, apexS };
+  });
+  await page.waitForTimeout(350);
+  const endlessCrest = await page.evaluate((info) => {
+    if (!info) return null;
+    const { f, apexS } = info;
+    const HD = window.__HD__;
+    const d = HD.airtimeDebug();
+    const sn = HD.snapshot();
+    const at = HD.endlessDeckAt(apexS);
+    const off = HD.endlessVerticalFeatures(false);
+    const dOff = HD.airtimeDebug();
+    const atOff = HD.endlessDeckAt(apexS);
+    const snOff = HD.snapshot();
+    const on = HD.endlessVerticalFeatures(true);
+    const dOn = HD.airtimeDebug();
+    const atOn = HD.endlessDeckAt(apexS);
+    const cars = HD.trafficCars(false);
+    const heightRows = cars
+      .filter((c) => Math.abs(c.s - apexS) <= 140)
+      .map((c) => ({
+        s: c.s,
+        dy: Math.abs((c.y ?? 0) - HD.heightAt(c.x, c.z)),
+        y: c.y ?? null,
+      }));
+    return {
+      feature: f,
+      apexS,
+      lift: d.lift,
+      grade: d.grade,
+      activeId: d.feature?.id ?? null,
+      activeKind: d.feature?.kind ?? null,
+      verticalEnabled: d.verticalEnabled,
+      stateLift: sn.endless.featureLift,
+      stateVertical: sn.endless.verticalFeatures,
+      pos: sn.pos,
+      heightAtCar: d.heightAtCar,
+      at,
+      off,
+      dOffLift: dOff.lift,
+      dOffGrade: dOff.grade,
+      dOffActive: dOff.feature,
+      dOffVertical: dOff.verticalEnabled,
+      atOffLift: atOff.lift,
+      atOffCanonical: atOff.canonicalLift,
+      offStateLift: snOff.endless.featureLift,
+      offStateVertical: snOff.endless.verticalFeatures,
+      on,
+      dOnLift: dOn.lift,
+      atOnLift: atOn.lift,
+      cars: cars.length,
+      heightRows,
+    };
+  }, crestInfo);
+  check(
+    'Endless crest reports active deck feature/lift and car lands on lifted road',
+    endlessCrest !== null &&
+      endlessCrest.lift > 0.5 &&
+      Math.abs(endlessCrest.lift - endlessCrest.at.lift) < 1e-3 &&
+      Math.abs(endlessCrest.lift - endlessCrest.at.canonicalLift) < 0.08 &&
+      endlessCrest.activeId === endlessCrest.feature.id &&
+      endlessCrest.activeKind === endlessCrest.feature.kind &&
+      endlessCrest.verticalEnabled === true &&
+      endlessCrest.stateVertical === true &&
+      Math.abs(endlessCrest.stateLift - endlessCrest.lift) < 0.01 &&
+      Number.isFinite(endlessCrest.pos[1]) &&
+      Number.isFinite(endlessCrest.heightAtCar) &&
+      endlessCrest.pos.slice(0, 3).every((v) => Number.isFinite(v)),
+    JSON.stringify({
+      s: +(endlessCrest?.apexS ?? 0).toFixed(1),
+      lift: endlessCrest?.lift,
+      active: endlessCrest?.activeId,
+      pos: endlessCrest?.pos,
+      carY: endlessCrest?.heightAtCar,
+    }),
+  );
+  check(
+    'Endless vertical deck gate off (MP-flat path) zeroes lift/active and restores cleanly',
+    endlessCrest !== null &&
+      endlessCrest.off.enabled === false &&
+      endlessCrest.dOffLift === 0 &&
+      endlessCrest.dOffGrade === 0 &&
+      endlessCrest.dOffActive === null &&
+      endlessCrest.dOffVertical === false &&
+      endlessCrest.atOffLift === 0 &&
+      Math.abs(endlessCrest.atOffCanonical - endlessCrest.at.canonicalLift) < 1e-9 &&
+      endlessCrest.offStateLift === 0 &&
+      endlessCrest.offStateVertical === false &&
+      endlessCrest.on.enabled === true &&
+      Math.abs(endlessCrest.dOnLift - endlessCrest.lift) < 0.01 &&
+      Math.abs(endlessCrest.atOnLift - endlessCrest.lift) < 0.01,
+    JSON.stringify({
+      off: endlessCrest?.dOffLift,
+      canonical: endlessCrest?.atOffCanonical,
+      on: endlessCrest?.dOnLift,
+    }),
+  );
+  check(
+    'Endless traffic y follows the lifted road height at a crest',
+    endlessCrest !== null &&
+      endlessCrest.cars > 0 &&
+      endlessCrest.heightRows.length > 0 &&
+      endlessCrest.heightRows.every((row) => Number.isFinite(row.dy) && row.dy <= 0.06),
+    JSON.stringify({
+      cars: endlessCrest?.cars,
+      nearCrest: endlessCrest?.heightRows.length ?? 0,
+      maxDy: endlessCrest && endlessCrest.heightRows.length
+        ? Math.max(...endlessCrest.heightRows.map((r) => r.dy)).toFixed(4)
+        : null,
+    }),
+  );
+
+  const endlessSweep = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const rows = [];
+    for (let s = 1500; s <= 2350; s += 50) {
+      HD.endlessJump(s, 0);
+      const d = HD.airtimeDebug();
+      const sn = HD.snapshot();
+      const at = HD.endlessDeckAt(s);
+      rows.push({
+        s,
+        lift: d.lift,
+        grade: d.grade,
+        posY: sn.pos[1],
+        x: sn.pos[0],
+        z: sn.pos[2],
+        finite:
+          Number.isFinite(d.lift) &&
+          Number.isFinite(d.grade) &&
+          Number.isFinite(sn.pos[1]) &&
+          Number.isFinite(sn.pos[0]) &&
+          Number.isFinite(sn.pos[2]) &&
+          Number.isFinite(d.heightAtCar),
+        active: d.feature?.id ?? null,
+        canonical: at.canonicalLift,
+        enabled: at.enabled,
+        stateLift: sn.endless.featureLift,
+        stateCycle: sn.endless.deckCycle,
+        stateFeatures: sn.endless.deckFeatures,
+      });
+    }
+    return rows;
+  });
+  const sweepOk =
+    endlessSweep.length === 18 &&
+    endlessSweep.every(
+      (r) =>
+        r.finite &&
+        r.enabled === true &&
+        Math.abs(r.lift - r.canonical) < 1e-3 &&
+        Math.abs(r.lift - r.stateLift) < 0.01 &&
+        r.stateFeatures >= 1,
+    ) &&
+    endlessSweep.some((r) => r.active !== null) &&
+    endlessSweep.some((r) => r.lift > 1.5) &&
+    endlessSweep.some((r) => r.lift < 0) === false;
+  check(
+    'Endless jump-window teleport sweep: finite pose/lift, features reported, no NaN',
+    sweepOk,
+    JSON.stringify({
+      samples: endlessSweep.length,
+      maxLift: +Math.max(...endlessSweep.map((r) => r.lift)).toFixed(2),
+      active: endlessSweep.filter((r) => r.active).length,
+      cycles: [...new Set(endlessSweep.map((r) => r.stateCycle))],
+    }),
   );
 } catch (err) {
   check('browser probe run completed', false, String(err?.message ?? err).split('\n')[0]);

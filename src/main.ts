@@ -24,12 +24,12 @@ import {
   ROAD_CATALOG,
   ROAD_FEATURE_KINDS,
   activeFeatureAt,
+  endlessActiveFeatureAt,
   endlessDeckHash,
   endlessDeckWindow,
   endlessFeatureGrade,
   endlessFeatureLift,
   evaluateFeature,
-  evaluateRoadCharacter,
   featureEnd,
   featureFootprint,
   roadCatalogHash,
@@ -87,6 +87,7 @@ import {
   specOf,
   type VehicleId,
 } from './shared/vehicle-specs';
+import { createEnvironmentRuntimeState, resetEnvironmentRuntime, updateEndlessEnvironmentRuntime, snapshotEnvironmentRuntime } from './world/environment-runtime';
 
 /* PF-00 performance instrumentation (measurement only; read by qa:perf). */
 const perf = new PerfDebug();
@@ -145,6 +146,7 @@ const traffic = new TrafficSystem(scene, terrain, roads, (x, z, radius) => {
 const wildlife = new WildlifeSystem(scene, terrain, roads);
 const endless = new EndlessDrive(scene, terrain, roads);
 const circuit = new CircuitWorld(scene, roads);
+const envRuntime = createEnvironmentRuntimeState();
 const race = new RaceSession(circuit, save);
 const showroom = new ShowroomPreview(engine);
 
@@ -903,6 +905,8 @@ function enterEndless(
 ): void {
   if (circuit.active) exitCircuit();
   setStaticWorldVisible(false);
+  // Solo Endless Highway runs the RC-03 seeded vertical feature deck.
+  endless.setVerticalFeatures(true);
   endless.setTrafficEnabled(trafficEnabled);
   const pose = endless.start(atS, lateral, anchor);
   // Hand the HUD an explicit highway profile (20 m, 3+3 lanes, median
@@ -912,7 +916,17 @@ function enterEndless(
     fillMapTraffic: (out) => endless.fillMapTraffic(out),
     fillMapRivals: (out) => mp.fillMapRivals(out),
     profile: profileFor('highway', 20),
+    getRegionTint: () => {
+      const snap = snapshotEnvironmentRuntime(envRuntime);
+      if (!snap.active) return null;
+      // City blend -> cool urban tint; temperate stays neutral.
+      const c = snap.cityBlend;
+      if (c <= 0.01) return null;
+      return { color: '#6f86a8', alpha: 0.04 + c * 0.14 };
+    },
   });
+  updateEndlessEnvironmentRuntime(envRuntime, atS);
+  sky.setEnvironmentBias(envRuntime.palette);
   car.reset(pose.position, pose.yaw);
   chase.snap();
 }
@@ -921,9 +935,13 @@ function enterEndless(
 function exitEndless(): void {
   if (!endless.active) return;
   endless.stop();
-  // Restore NPC traffic to the persisted/QA toggle (MP highway disables it).
+  // Restore the solo vertical-feature gate (leaving an MP highway sprint
+  // disables the deck while active) and NPC traffic to the persisted/QA toggle.
+  endless.setVerticalFeatures(true);
   endless.setTrafficEnabled(trafficEnabled);
   hud.setEndlessMap(null);
+  resetEnvironmentRuntime(envRuntime);
+  sky.setEnvironmentBias(null);
   setStaticWorldVisible(true);
 }
 
@@ -1044,6 +1062,9 @@ function enterMultiplayerWorld(): void {
     if (circuit.active) exitCircuit();
     setStaticWorldVisible(false);
     endless.setTrafficEnabled(false);
+    // Multiplayer highway sprint stays flat: gate the RC-03 vertical deck off
+    // (bridges/horizontal path unchanged; no protocol/worker/rules edits).
+    endless.setVerticalFeatures(false);
     // Stream the highway around the highway grid (behind the start line).
     endless.start(pose.s, ENDLESS_START_LATERAL, null);
     hud.setEndlessMap({
@@ -1753,6 +1774,8 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
       car.telemetry.forward,
       car.telemetry.velocity,
     );
+    updateEndlessEnvironmentRuntime(envRuntime, endless.getProgress().s);
+    sky.setEnvironmentBias(envRuntime.palette);
   } else {
     if (playing) sprint.update(dt, car.telemetry);
     if (trafficEnabled) {
@@ -1985,6 +2008,8 @@ declare global {
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
+      endlessVerticalFeatures(enabled?: boolean): { enabled: boolean };
+      endlessDeckAt(s: number): unknown;
       endlessStageNpcScenario(
         mode: 'lane' | 'contact' | 'recover' | 'recycle' | 'blind',
       ): EndlessNpcStageResult | null;
@@ -2031,6 +2056,7 @@ declare global {
       setInvuln(seconds: number): number;
       saveNow(): boolean;
       mapDebug(): unknown;
+      environments(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
@@ -2087,6 +2113,8 @@ declare global {
       heightAt(x: number, z: number): number;
       setAirtimeProfile(spec: AirtimeProfileSpec | null): boolean;
       airtimeDebug(): AirtimeDebugResult;
+      roadCharacterFeaturePose(featureId: string, arcOffset?: number): unknown;
+      roadCharacterDebug(): unknown;
       collidersNear(x: number, z: number, radius: number): ColliderSummary[];
       collidersSwept(
         x0: number,
@@ -2245,6 +2273,8 @@ interface AirtimeDebugResult extends AirtimeDebugBase {
   catalogCount: number;
   endlessDeck: (Omit<EndlessDeckWindow, 'features'> & { features: AirtimeFeatureSummary[] }) | null;
   endlessDeckHash: string | null;
+  /** Whether the live Endless world has the vertical deck enabled (MP off). */
+  verticalEnabled?: boolean;
   surface: AirtimeDebugSurface | null;
   synthetic: { baseY: number; z0: number; s: number; features: number } | null;
 }
@@ -2738,6 +2768,77 @@ window.__HD__ = {
     qaAirtimeProfile = { baseY, z0, features };
     return true;
   },
+  roadCharacterFeaturePose: (featureId: string, arcOffset = 0) => {
+    const f = ROAD_CATALOG.find((x) => x.id === featureId);
+    if (!f) return null;
+    const spline = roads.splines.find((s) => s.id === f.splineId);
+    if (!spline) return null;
+    const samples = spline.samples;
+    if (samples.length < 2) return null;
+    let arc = f.start + arcOffset;
+    if (spline.closed) arc = ((arc % spline.length) + spline.length) % spline.length;
+    else arc = Math.max(0, Math.min(spline.length, arc));
+    // Interpolate between the two samples bracketing the requested arc.
+    let hi = 1;
+    while (hi < samples.length - 1 && samples[hi].distance < arc) hi++;
+    let lo = hi - 1;
+    let aLo = samples[lo].distance;
+    let aHi = samples[hi].distance;
+    if (spline.closed && aHi < aLo) {
+      // Wrap segment across the loop seam.
+      if (arc >= aLo) aHi += spline.length;
+      else aLo -= spline.length;
+    }
+    const span = aHi - aLo;
+    const t = span > 1e-6 ? Math.max(0, Math.min(1, (arc - aLo) / span)) : 0;
+    const p0 = samples[lo].point;
+    const p1 = samples[hi].point;
+    const t0 = samples[lo].tangent;
+    const t1 = samples[hi].tangent;
+    const tx = t0.x + (t1.x - t0.x) * t;
+    const ty = t0.y + (t1.y - t0.y) * t;
+    const tz = t0.z + (t1.z - t0.z) * t;
+    const tl = Math.hypot(tx, ty, tz) || 1;
+    return {
+      featureId: f.id,
+      splineId: f.splineId,
+      arc,
+      x: p0.x + (p1.x - p0.x) * t,
+      y: p0.y + (p1.y - p0.y) * t,
+      z: p0.z + (p1.z - p0.z) * t,
+      yaw: Math.atan2(tx / tl, tz / tl),
+      length: spline.length,
+    };
+  },
+  roadCharacterDebug: () => {
+    const pos = car.telemetry.position;
+    const x = pos.x;
+    const z = pos.z;
+    const hits = roads.querySurfaces(x, z, 30, airtimeRoadScratch);
+    const hit = hits.length > 0 ? hits[0] : null;
+    const splineId = hit?.spline.id ?? null;
+    const arc = hit?.arc ?? 0;
+    const lift = hit ? roads.roadCharacterLiftAt(hit.spline, arc) : 0;
+    const grade = hit ? roads.roadCharacterGradeAt(hit.spline, arc) : 0;
+    const feature = hit ? roads.roadCharacterFeatureAt(hit.spline, arc) : null;
+    // Also provide catalog summary (static) for QA.
+    const bySpline: Record<string, number> = {};
+    for (const f of roads.roadFeatures) bySpline[f.splineId] = (bySpline[f.splineId] ?? 0) + 1;
+    return {
+      world: circuit.active ? 'circuit' : (endless.active ? 'endless' : 'free-roam'),
+      x: +x.toFixed(2),
+      z: +z.toFixed(2),
+      splineId,
+      arc: +arc.toFixed(2),
+      lift: +lift.toFixed(4),
+      grade: +grade.toFixed(5),
+      feature: feature ? { id: feature.id, kind: feature.kind, splineId: feature.splineId, start: feature.start, ramp: feature.ramp, top: feature.top, down: feature.down, height: feature.height, waves: feature.waves ?? null } : null,
+      catalogHash: roadCatalogHash(),
+      catalogCount: roads.roadFeatures.length,
+      catalogBySpline: bySpline,
+      surface: hit ? { splineId: hit.spline.id, arc: +hit.arc.toFixed(2), lateral: +hit.lateral.toFixed(2), distance: +hit.distance.toFixed(2), onPavement: hit.onPavement } : null,
+    };
+  },
   airtimeDebug: () => {
     const pos = car.telemetry.position;
     const x = pos.x;
@@ -2781,21 +2882,17 @@ window.__HD__ = {
       };
     }
     if (endless.active) {
-      const progress = endless.getProgress();
-      const s = progress.s;
+      const s = endless.playerArc();
       const deck = endlessDeckWindow(s);
-      const active =
-        deck.features.find((f) => {
-          const u = s - f.start;
-          return u > 0 && u < featureFootprint(f);
-        }) ?? null;
+      const enabled = endless.verticalFeaturesEnabled();
+      const active = enabled ? endlessActiveFeatureAt(s) : null;
       return {
         ...base,
         world: 'endless',
         arc: +s.toFixed(2),
         splineId: null,
-        lift: +endlessFeatureLift(s).toFixed(4),
-        grade: +endlessFeatureGrade(s).toFixed(5),
+        lift: +(enabled ? endlessFeatureLift(s) : 0).toFixed(4),
+        grade: +(enabled ? endlessFeatureGrade(s) : 0).toFixed(5),
         feature: active ? summarizeAirtimeFeature(active) : null,
         catalogHash: null,
         catalogCount: 0,
@@ -2804,6 +2901,7 @@ window.__HD__ = {
           features: deck.features.map(summarizeAirtimeFeature),
         },
         endlessDeckHash: endlessDeckHash(),
+        verticalEnabled: endless.verticalFeaturesEnabled(),
         surface: null,
         synthetic: null,
       };
@@ -2820,10 +2918,9 @@ window.__HD__ = {
         const hit = hits[0];
         splineId = hit.spline.id;
         arc = hit.arc;
-        const sample = evaluateRoadCharacter(ROAD_CATALOG, splineId, arc, qaAirtimeFeatureSample);
-        lift = sample.lift;
-        grade = sample.grade;
-        const active = activeFeatureAt(ROAD_CATALOG, splineId, arc);
+        lift = roads.roadCharacterLiftAt(hit.spline, arc);
+        grade = roads.roadCharacterGradeAt(hit.spline, arc);
+        const active = roads.roadCharacterFeatureAt(hit.spline, arc);
         feature = active ? summarizeAirtimeFeature(active) : null;
         surface = {
           splineId,
@@ -2864,11 +2961,18 @@ window.__HD__ = {
     }
     const anchor = endless.getProgress().anchor;
     const pose = endless.start(s, lateral, anchor);
+    updateEndlessEnvironmentRuntime(envRuntime, s);
+    sky.setEnvironmentBias(envRuntime.palette);
     car.reset(pose.position, pose.yaw);
     chase.snap();
     return endless.getState();
   },
   endlessProgress: () => endless.getProgress(),
+  endlessVerticalFeatures: (enabled?: boolean) => {
+    if (typeof enabled === 'boolean') endless.setVerticalFeatures(enabled);
+    return { enabled: endless.verticalFeaturesEnabled() };
+  },
+  endlessDeckAt: (s: number) => endless.deckDebugAt(Number.isFinite(s) ? s : 0),
   endlessStageNpcScenario: (mode) => endless.stageNpcScenario(mode),
   freeCam: (pos, lookAt) => {
     if (!pos || !lookAt) {
@@ -2915,6 +3019,10 @@ window.__HD__ = {
   physics: () => car.getPhysicsState(),
   collisionProbe: (spec) => car.debugContact(spec),
   mapDebug: () => hud.getMapDebug(),
+  environments: () => ({
+    ...snapshotEnvironmentRuntime(envRuntime),
+    endless: endless.active ? endless.getState() : null,
+  }),
   garageSelect: (vehicleId, paint) => {
     const id = clampVehicleId(vehicleId, garageVehicle);
     const spec = specOf(id);

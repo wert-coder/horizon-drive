@@ -11,6 +11,41 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
+- Road character RC-02 (Free Roam vertical features): authored `ROAD_CATALOG`
+  (17 deterministic features, hash `9a83af52caf3e44c`): highway 2 tabletops +
+  crest + dip + whoops + roller, connector-origin tabletop + dip + roller,
+  mountain 3 crests + whoops, valley 2 whoops + roller + dip; town calm.
+  `Roads` applies vertical-only lift after base grade limiting (junction,
+  bridge and connector-end guards keep mouths pinned), deepens shoulder skirts
+  on raised segments, and adds merged non-solid chevron/sign jump dressing.
+  Adds additive `__HD__.roadCharacterDebug()` /
+  `roadCharacterFeaturePose(featureId, arcOffset?)` hooks and extends
+  `qa:airtime` with RC-02 catalog invariants, real-geometry clearance checks and
+  4 real-road jump-grade probes.
+- SO-01 Surroundings Phase 1 (Endless `temperate -> city`): pure environment
+  contract/sampler (`src/shared/environments.ts`), runtime sky/fog and
+  terrain/shoulder palette blending, deterministic procedural city buildings
+  with geometry-matched colliders, minimap region tint, additive
+  `__HD__.environments()` debug hook, and `qa:surroundings` (pure sampler
+  invariants + opt-in browser probes).
+- Road character RC-03 (Endless Highway vertical feature deck): deterministic
+  seeded deck (`ENDLESS_DECK_VERSION = 2`, seed `0x5eed1a7e`, hash
+  `b8bd7faadfba3244`) over 1,600 m cycles — gentle intro roller at 420 m, a
+  jump-grade Slot A from 1,540 m + optional Slot B from 1,960 m with a
+  deterministic curvature fallback chain (tabletop → crest → whoops) and
+  bridge clearance (23 features / 10 jump-grade over 0–15 km). The canonical
+  smoothstep curvature moves to `endlessRoadCurvature()` (path unchanged).
+  Solo Endless applies deck lift beside viaduct lift across road, shoulder,
+  rails, terrain tiles, colliders and traffic, with embankment fill, merged
+  painted chevrons + instanced non-solid jump signs, and a shared vertical
+  span rule so an airborne player clears traffic roofs (MP highway sprint
+  gates the deck off; shared path defaults flat; no worker/protocol/race-rule
+  changes). Adds additive `__HD__.endlessVerticalFeatures()` /
+  `__HD__.endlessDeckAt(s)` hooks and `featureLift`/`featureGrade`/`deck*`/
+  `verticalFeatures` state; `qa:airtime` gains RC-03 pure + browser checks
+  (incl. traffic height and jump-window sweep), `qa:endless` gains crest/dip
+  save-reload determinism, `qa:race` asserts the MP gate and restore.
+
 Procedural engine rev, speed and crash audio rework, plus the headless
 `qa:audio` suite (merged to `main` and deployed 2026-12-31; next release).
 

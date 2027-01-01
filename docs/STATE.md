@@ -120,10 +120,14 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
 - `feat/perf-pf00` — M10 PF-00 performance baseline harness
   (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
   `__HD__.perfDebug()`). Gate run still pending on a quiet host.
-- `feat/road-character-rc01` — M8 RC-01 shared road-character contract +
-  car vertical state machine + `qa:airtime` (no authored features yet).
+- M8 RC-01 shared road-character contract + car vertical state machine,
+  RC-02 Free Roam catalog, RC-03 Endless deck, and M6 SO-01 environment
+  phase 1 — merged to `main` `3a71bea` and deployed 2027-01-01 (Worker
+  `d4476394-3ee4-4836-8a13-2b236fcbd8fe`, bundles
+  `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`, 19/19 live
+  suites green, `qa:race` 134/134).
 
-**Last updated:** 2026-12-31.
+**Last updated:** 2027-01-01.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
@@ -918,13 +922,19 @@ integration, QA and commits.
    `test:worker` 2/2, `build`, `qa:race` **133/133**, `qa:smoke` /
    `qa:sprint` / `qa:circuit` 35/35 green, 1.6 s and 3 s stall probes
    track with 0 snaps; see `docs/QA.md` and
-   `docs/handoffs/player-car-glitch.md`. PF-00 perf baseline harness
-   (`feat/perf-pf00`, gate needs a quiet-host run) and M8 RC-01
-   road-character contract + vertical state machine
-   (`feat/road-character-rc01`) are in progress on feature branches; next
-   in the recommended order are M8 RC-02/RC-03 (Free Roam and Endless
-   features), M6 Phase 1 (`SO-01`), PF-01 tiers, RV-00 baseline, PF-02,
-   RV-01…RV-06, with M7/M9 interleaved (M7 mockups still await sign-off).
+   `docs/handoffs/player-car-glitch.md`. **M8 RC-01/RC-02/RC-03 + M6
+   SO-01** are merged to `main` (`3a71bea`) and deployed 2027-01-01
+   (Worker `d4476394-3ee4-4836-8a13-2b236fcbd8fe`; bundle
+   `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`; 19/19 live
+   suites green, 0 console issues; local `qa:race` **134/134**, full
+   serial matrix green): Free Roam vertical catalog (hash
+   `9a83af52caf3e44c`), Endless seeded vertical deck (hash
+   `b8bd7faadfba3244`), Endless `temperate -> city` environment phase 1;
+   see `docs/QA.md` § Road character RC-01…RC-03 + SO-01 and handoffs.
+   Remaining/next: PF-00 perf baseline harness (`feat/perf-pf00`, gate
+   needs a quiet-host run), M8 RC-04/RC-05, M6 SO-02…SO-05, PF-01 tiers,
+   RV-00 baseline, PF-02, RV-01…RV-06, with M7/M9 interleaved (M7
+   mockups still await sign-off).
 0b. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
    `main` and tagged `v0.8.0`; 2026-12-29) — live multiplayer W20–W23 +
    Broadcast Relaunch: live values and pass counts in `docs/QA.md` §

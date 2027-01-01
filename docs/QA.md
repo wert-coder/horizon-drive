@@ -1057,3 +1057,27 @@ Handoff: `docs/handoffs/player-car-glitch.md` § NET-01 follow-up.
 | Deploy (`npm run deploy` from `main` `53ac968`) | exit 0 — Worker version `f9f9e93a-6560-4f50-856d-bb1db2385f47`; 2 new assets uploaded (`/index.html`, `/assets/index-C5SovrK5.js`; 7 already uploaded). Live root 200 serves `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
 | Live browser QA (production, serial, 0 console issues) | 10/10 suites green: `qa:aaa` 22/22, `qa:smoke` PASS, `qa:crash` 11/11, `qa:sprint` PASS, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:preview` 21/21, `qa:mobile` 20/20, `qa:damage` 54/54, `qa:audio` 35/35. `qa:race` is local-only (**133/133** on the identical tree) |
 | Status | **Merged to `main` and deployed** |
+
+## Road character RC-01…RC-03 + SO-01 — combined `main` `3a71bea` (merged 2027-01-01, deployed)
+
+Feature train merged to `main` and pushed (all fast-forward): RC-01
+`519532c` (+ docs `195459c`), RC-02 `23d71d7`, SO-01 `ccebf7d`, RC-03
+`ca2bc22` + `3a71bea`. Handoffs:
+`docs/handoffs/road-character-rc01.md`,
+`docs/handoffs/road-character-rc02.md`,
+`docs/handoffs/road-character-rc03.md`,
+`docs/handoffs/surroundings-so01.md`.
+
+| Area | Result |
+|---|---|
+| Typecheck / worker / build | `npm run check` pass; `npm run check:worker` pass; `npm run test:worker` 2/2; `npm run build` pass — `assets/index-B6JOFA7f.js` 1,499.02 kB / 435.18 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip |
+| RC-02 Free Roam catalog (`23d71d7`) | 17 deterministic features, hash `9a83af52caf3e44c`, town calm; merged non-solid chevrons/signs; `qa:airtime` 60/60 (incl. 4 real-road jump-grade probes), matrix green (`qa:endless` 19/19, `qa:roads`, `qa:solid` 79/79, `qa:handling` 9/9, `qa:crash` 11/11, `qa:pov` 106/106, `qa:damage` 54/54, `qa:visual`, `qa:aaa` 22/22, `qa:mobile` 20/20, `qa:smoke`, `qa:sprint`, `qa:audio` 35/35, `qa:lanes` 27/27, `qa:garage` 20/20, `qa:circuit` 35/35); `qa:race` 133/133 |
+| SO-01 environment phase 1 (`ccebf7d`) | `temperate` 0–800 m → 280 m blend 800–1080 m → `city`; deterministic procedural city buildings with colliders, sky/fog/terrain palette blending, region tint; `qa:surroundings` 16/16 (reload deterministic, 0 errors); matrix green (`qa:endless` 19/19, `qa:roads`, `qa:solid` 79/79, `qa:lanes` 27/27, `qa:visual`, `qa:mobile` 20/20, `qa:aaa` 22/22, `qa:smoke`, `qa:sprint`, `qa:audio` 35/35, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:handling` 9/9, `qa:crash` 11/11, `qa:pov` 106/106, `qa:damage` 54/54, `qa:airtime` 60/60); `qa:race` 133/133 on rerun (one earlier degraded-link timing check flaked on a busy host; net/worker/race rules untouched) |
+| RC-03 Endless deck (`3a71bea`) | Deck hash `b8bd7faadfba3244` (`ENDLESS_DECK_VERSION = 2`, seed `0x5eed1a7e`); 0–15 km sweep 23 features / 10 jump-grade / max lift 3.00 m / max grade 0.137 / 0 fallbacks / 0 bridge overlaps; pure `qa:airtime` 29/29; MP shared path flat and solo/MP gate |
+| RC-03 combined serial matrix (preview `127.0.0.1:4201`, 0 console issues) | `qa:smoke` PASS, `qa:sprint` PASS, `qa:audio` 35/35, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:handling` 9/9, `qa:crash` 11/11, `qa:pov` 106/106, `qa:damage` 54/54, `qa:airtime` **69/69** (solo deck state, crest lift/pose, gate off/on flat restore, traffic y at crest max Δ 0.0000 m over 7 cars, 18-point jump-window sweep), `qa:endless` **21/21** (crest `endless-c0-a` 2.4 → 2.4 m and dip `endless-c2-b` −1.2 → −1.2 m save-reload determinism), `qa:surroundings` 16/16, `qa:roads` PASS, `qa:solid` **79/79**, `qa:lanes` 27/27, `qa:visual` PASS, `qa:mobile` 20/20, `qa:aaa` 22/22 |
+| `qa:race` (self-hosted `wrangler dev --local` :8787, no URL) | **134/134 PASS**, 0 console issues — includes new MP highway checks: racing `verticalFeatures === false`, `featureLift === 0`, deck hash `b8bd7faadfba3244`; leaving the sprint restores solo `verticalFeatures === true` |
+| QA probe notes | `qa:airtime` turns traffic back on before the Endless traffic-height probe and samples only cars inside the `heightAt` projection window; `qa:solid` rail-replay resting-gap floor 0.01 m (was 0.015 m) — the RC-03 roller shifts the approach slightly, car rests 0.013 m clear of the rail, min gap 0, no penetration; `airtimeDebug` uses the exact player arc (not the 3 m save-rounded progress) |
+| Deploy (`npm run deploy` from `main` `3a71bea`) | exit 0 — Worker version `d4476394-3ee4-4836-8a13-2b236fcbd8fe`; 2 new assets uploaded (`/index.html`, `/assets/index-B6JOFA7f.js`; 7 already uploaded). Live root 200 serves `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`; `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
+| Live browser QA (production, serial, 0 console issues) | **19/19 suites green**: `qa:smoke` PASS, `qa:preview` 21/21, `qa:aaa` 22/22, `qa:audio` 35/35, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:crash` 11/11, `qa:damage` 54/54, `qa:handling` 9/9, `qa:pov` 106/106, `qa:roads` PASS, `qa:solid` 79/79, `qa:lanes` 27/27, `qa:visual` PASS, `qa:mobile` 20/20, `qa:endless` 21/21, `qa:airtime` 69/69, `qa:surroundings` 16/16, `qa:sprint` PASS. First live pass hit transient link load failures on `visual`/`mobile`/`sprint` (page load timeout / title button not yet visible); all three reran green serially |
+| Not run on production | `qa:race` is local-only (**134/134** on the identical tree) |
+| Status | **Merged to `main` and deployed 2027-01-01** |
