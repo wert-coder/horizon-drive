@@ -1363,3 +1363,30 @@ in `53ac968` (fast-forward) and deployed 2027-01-01. Handoff:
       `f9f9e93a-6560-4f50-856d-bb1db2385f47`; live root serves
       `assets/index-C5SovrK5.js` + `assets/index-BmC11Y7k.css`; 10/10 live
       suites green, 0 console issues
+
+## Road character RC-01…RC-03 + SO-01 — merged to `main` `3a71bea` and deployed 2027-01-01
+
+- [x] RC-01 shared road-character contract + car vertical state machine —
+      merged `main` `519532c` (+ docs `195459c`); handoff
+      `docs/handoffs/road-character-rc01.md`
+- [x] RC-02 Free Roam vertical features — catalog 17 features, hash
+      `9a83af52caf3e44c`, town calm; merged `main` `23d71d7`;
+      `qa:airtime` 60/60 (4 real-road jump-grade probes), `qa:race`
+      133/133, full matrix green; handoff
+      `docs/handoffs/road-character-rc02.md`
+- [x] RC-03 Endless Highway deterministic deck — deck hash
+      `b8bd7faadfba3244`, 0–15 km sweep 23 features / 10 jump-grade /
+      max lift 3.00 m / max grade 0.137 / 0 fallbacks; merged `main`
+      `3a71bea`; pure `qa:airtime` 29/29, browser `qa:airtime` 69/69,
+      `qa:endless` 21/21, `qa:solid` 79/79, `qa:race` 134/134, full
+      19-suite serial matrix green; handoff
+      `docs/handoffs/road-character-rc03.md`
+- [x] SO-01 environment phase 1 (`temperate` 0–800 m → 280 m blend →
+      `city`) — merged `main` `ccebf7d`; `qa:surroundings` 16/16, full
+      matrix green incl. `qa:race` 133/133 rerun; handoff
+      `docs/handoffs/surroundings-so01.md`
+- [x] DEPLOY — `npm run deploy` from `main` `3a71bea` exit 0; Worker
+      `d4476394-3ee4-4836-8a13-2b236fcbd8fe`; live root serves
+      `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`; 19/19 live
+      suites green, 0 console issues (visual/mobile/sprint transient live
+      link failures reran green); `qa:race` local-only 134/134
