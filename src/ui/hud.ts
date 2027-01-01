@@ -137,6 +137,12 @@ export interface MapDebug {
   reliefRes: number;
   /** Resolution of the ready shared relief raster (0 until the bake completes). */
   sharedReliefRes: number;
+  /** Additive PF-00: HUD.update() calls since load. */
+  hudUpdates: number;
+  /** Additive PF-00: gauge canvas redraws since load. */
+  gaugeDraws: number;
+  /** Additive PF-00: minimap canvas redraws since load. */
+  mapDraws: number;
 }
 
 /**
@@ -998,6 +1004,9 @@ export class HUD {
   private mapRevision = 0;
   private mapBuilds = 0;
   private mapCacheHits = 0;
+  private hudUpdates = 0;
+  private gaugeDraws = 0;
+  private mapDraws = 0;
   private mapRoadCount = 0;
   private mapJunctionCount = 0;
   private mapProfileKinds: string[] = [];
@@ -1339,6 +1348,9 @@ export class HUD {
       circuit: this.endlessMap?.closedLoop === true,
       reliefRes: this.radarReliefCanvas?.width ?? this.radarFallbackRelief?.width ?? 0,
       sharedReliefRes: peekSharedRelief()?.width ?? 0,
+      hudUpdates: this.hudUpdates,
+      gaugeDraws: this.gaugeDraws,
+      mapDraws: this.mapDraws,
     };
   }
 
@@ -1386,6 +1398,7 @@ export class HUD {
 
   update(data: HudData): void {
     if (!this.visible || !data || !data.telemetry) return;
+    this.hudUpdates += 1;
     const now = performance.now();
     const dt = this.lastUpdate === 0 ? 1 / 60 : Math.min(0.1, (now - this.lastUpdate) / 1000);
     this.lastUpdate = now;
@@ -1467,11 +1480,13 @@ export class HUD {
 
     if (now - this.lastGaugeDraw >= GAUGE_INTERVAL_MS) {
       this.lastGaugeDraw = now;
+      this.gaugeDraws += 1;
       this.drawGauge(speedKph, telemetry.gear, boost, boosting);
     }
 
     if (now - this.lastMapDraw >= MAP_INTERVAL_MS) {
       this.lastMapDraw = now;
+      this.mapDraws += 1;
       this.lastSpeedKph = speedKph;
       const b = telemetry.biome ?? 'valley';
       this.lastBiomeLabel =

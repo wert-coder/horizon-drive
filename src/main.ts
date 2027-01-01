@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Engine } from './core/engine';
 import { Input, isEditableTarget } from './core/input';
+import { PerfDebug, type PerfDebugSnapshot } from './core/perf-debug';
 import type {
   CameraMode,
   CarControls,
@@ -86,6 +87,10 @@ import {
   specOf,
   type VehicleId,
 } from './shared/vehicle-specs';
+
+/* PF-00 performance instrumentation (measurement only; read by qa:perf). */
+const perf = new PerfDebug();
+perf.markScriptStart();
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -1785,6 +1790,9 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
 }
 
 engine.onFrame((dt) => {
+  perf.onFrame(dt);
+  if (perf.frameCount === 1) perf.markFirstFrame();
+  else if (perf.frameCount === 2) perf.markTitleInteractive();
   if (simPaused) return;
   fps = fps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
   input.update(dt);
@@ -1961,12 +1969,14 @@ engine.onFrame((dt) => {
   );
 });
 
+perf.markWorldReady();
 engine.start();
 
 declare global {
   interface Window {
     __HD__?: {
       snapshot(): unknown;
+      perfDebug(): PerfDebugSnapshot;
       setTime(hours: number): void;
       teleport(x: number, z: number, yaw?: number): void;
       roadPoints(stride?: number): Array<{ id: string; width: number; points: number[][] }>;
@@ -2511,6 +2521,7 @@ window.__HD__ = {
       gameOver: mode === 'gameover',
       raceActive: circuit.active && (mpInWorld ? mp.isWorldPhase() : race.isActive()),
     };
+    const renderInfo = engine.getRenderInfo();
     return {
     mode,
     playMode: activeRunMode(),
@@ -2600,8 +2611,14 @@ window.__HD__ = {
     wind: wind.getState(),
     fov: +camera.fov.toFixed(1),
     renderScale: +engine.getRenderScale().toFixed(2),
-    drawCalls: engine.getRenderInfo().calls,
-    triangles: engine.getRenderInfo().triangles,
+    drawCalls: renderInfo.calls,
+    triangles: renderInfo.triangles,
+    renderInfo: {
+      programs: renderInfo.programs,
+      textures: renderInfo.textures,
+      geometries: renderInfo.geometries,
+    },
+    frameCount: perf.frameCount,
     wildlife: wildlife.getStats(car.telemetry.position),
     traffic: traffic.getStats(),
     controls: {
@@ -2617,6 +2634,47 @@ window.__HD__ = {
         .project(camera).y *
         0.5).toFixed(3),
     };
+  },
+  perfDebug: () => {
+    const renderInfo = engine.getRenderInfo();
+    const mapDebug = hud.getMapDebug();
+    const endlessState = endless.active ? endless.getState() : null;
+    return perf.snapshot({
+      render: {
+        calls: renderInfo.calls,
+        triangles: renderInfo.triangles,
+        programs: renderInfo.programs,
+        textures: renderInfo.textures,
+        geometries: renderInfo.geometries,
+        renderScale: +engine.getRenderScale().toFixed(3),
+      },
+      hud: {
+        updates: mapDebug.hudUpdates,
+        gaugeDraws: mapDebug.gaugeDraws,
+        mapDraws: mapDebug.mapDraws,
+        mapBuilds: mapDebug.builds,
+        mapCacheHits: mapDebug.cacheHits,
+      },
+      endless: endlessState
+        ? {
+            active: endlessState.active,
+            s: endlessState.s,
+            chunks: endlessState.chunks,
+            chunkBuilds: endlessState.chunkBuilds,
+            chunkQueue: endlessState.chunkQueue,
+            tileQueue: endlessState.tileQueue,
+            queuedTiles: endlessState.queuedTiles,
+            chunkSliceMs: endlessState.chunkSliceMs,
+            chunkBuildMs: endlessState.chunkBuildMs,
+            budgetMs: endlessState.budgetMs,
+            tileRebuildMaxMs: endlessState.tileRebuildMaxMs,
+            staleTiles: endlessState.staleTiles,
+            cars: endlessState.cars,
+            visibleCars: endlessState.visibleCars,
+          }
+        : null,
+      quality: settings.quality,
+    });
   },
   setHp: (hp) => {
     car.setHp(hp);

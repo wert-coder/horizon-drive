@@ -25,6 +25,7 @@
     "qa:airtime": "node scripts/qa-airtime.mjs",
     "og": "node scripts/og-image.mjs",
     "qa:preview": "node scripts/qa-preview.mjs",
+    "qa:perf": "node scripts/qa-perf.mjs",
     "qa:garage": "node scripts/qa-garage.mjs",
     "qa:circuit": "node scripts/qa-circuit.mjs",
     "qa:race": "node scripts/qa-race.mjs",
