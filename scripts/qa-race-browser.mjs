@@ -1139,6 +1139,9 @@ async function runHighwayBrowser(browser, { baseUrl, check, fmt, sleep }) {
           world: snap.world,
           endlessActive: snap.endless?.active === true,
           visibleCars: snap.endless?.visibleCars ?? null,
+          verticalFeatures: snap.endless?.verticalFeatures ?? null,
+          featureLift: snap.endless?.featureLift ?? null,
+          deckHash: snap.endless?.deckHash ?? null,
           traffic: window.__HD__.trafficCars(true).filter((t) => t.visible).length,
           raceActive: document.querySelector('.hd-race')?.classList.contains('hd-active') ?? false,
           sprintClass: document.querySelector('.hd-race')?.classList.contains('hd-race-sprint') ?? false,
@@ -1164,6 +1167,9 @@ async function runHighwayBrowser(browser, { baseUrl, check, fmt, sleep }) {
       r.endlessActive === true &&
       r.visibleCars === 0 &&
       r.traffic === 0 &&
+      r.verticalFeatures === false &&
+      r.featureLift === 0 &&
+      r.deckHash === 'b8bd7faadfba3244' &&
       r.raceActive === true &&
       r.sprintClass === true &&
       r.subHidden === true &&
@@ -1269,6 +1275,30 @@ async function runHighwayBrowser(browser, { baseUrl, check, fmt, sleep }) {
         left.inWorld === false &&
         left.raceHud === false,
       fmt(left),
+    );
+    // RC-03: the MP highway sprint gates the vertical deck off; after the
+    // sprint tears down, a solo Endless start gets the full RC-03 deck back.
+    const soloAfterMp = await A.page.evaluate(() => {
+      const HD = window.__HD__;
+      HD.endlessStart(0, 5);
+      const sn = HD.snapshot();
+      const d = HD.airtimeDebug();
+      return {
+        world: sn.world,
+        active: sn.endless?.active === true,
+        verticalFeatures: sn.endless?.verticalFeatures ?? null,
+        deckHash: sn.endless?.deckHash ?? null,
+        debugVertical: d.verticalEnabled ?? null,
+      };
+    });
+    check(
+      'highway browser: leaving the MP sprint restores the solo RC-03 vertical deck',
+      soloAfterMp.world === 'endless' &&
+        soloAfterMp.active === true &&
+        soloAfterMp.verticalFeatures === true &&
+        soloAfterMp.debugVertical === true &&
+        soloAfterMp.deckHash === 'b8bd7faadfba3244',
+      fmt(soloAfterMp),
     );
     const issues = [...A.issues.map((i) => `A: ${i}`), ...B.issues.map((i) => `B: ${i}`)];
     check(

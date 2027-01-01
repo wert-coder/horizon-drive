@@ -2824,8 +2824,7 @@ window.__HD__ = {
       };
     }
     if (endless.active) {
-      const progress = endless.getProgress();
-      const s = progress.s;
+      const s = endless.playerArc();
       const deck = endlessDeckWindow(s);
       const enabled = endless.verticalFeaturesEnabled();
       const active = enabled ? endlessActiveFeatureAt(s) : null;

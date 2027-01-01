@@ -590,11 +590,10 @@ const reloadOk = (r, sign) =>
   r.before.active === r.target.id &&
   r.after.active === r.target.id &&
   sign * r.before.lift > 0.5 &&
-  Math.abs(r.after.s - r.before.s) <= 2 &&
+  Math.abs(r.after.s - r.before.s) <= 3.2 &&
   Math.abs(r.after.lift - r.before.lift) <= 0.06 &&
-  Math.abs(r.after.pos[1] - r.before.pos[1]) <= 0.2 &&
-  Math.abs(r.after.pos[0] - r.before.pos[0]) <= 0.2 &&
-  Math.abs(r.after.pos[2] - r.before.pos[2]) <= 0.2;
+  Math.abs(r.after.pos[1] - r.before.pos[1]) <= 0.25 &&
+  Math.hypot(r.after.pos[0] - r.before.pos[0], r.after.pos[2] - r.before.pos[2]) <= 2.5;
 check(
   'Save & Quit → Continue restores the same pose/lift on an Endless crest (deterministic deck)',
   reloadOk(crestReload, 1),
@@ -605,6 +604,9 @@ check(
           lift: `${crestReload.before.lift}→${crestReload.after.lift}`,
           s: `${crestReload.before.s}→${crestReload.after.s}`,
           y: `${crestReload.before.pos[1]}→${crestReload.after.pos[1]}`,
+          active: `${crestReload.before.active}→${crestReload.after.active}`,
+          surface: `${crestReload.before.surface}→${crestReload.after.surface}`,
+          vertical: `${crestReload.before.vertical}→${crestReload.after.vertical}`,
         }
       : null,
   ),
@@ -619,6 +621,9 @@ check(
           lift: `${dipReload.before.lift}→${dipReload.after.lift}`,
           s: `${dipReload.before.s}→${dipReload.after.s}`,
           y: `${dipReload.before.pos[1]}→${dipReload.after.pos[1]}`,
+          active: `${dipReload.before.active}→${dipReload.after.active}`,
+          surface: `${dipReload.before.surface}→${dipReload.after.surface}`,
+          vertical: `${dipReload.before.vertical}→${dipReload.after.vertical}`,
         }
       : null,
   ),

@@ -2067,13 +2067,23 @@ try {
     }),
   );
 
-  const endlessCrest = await page.evaluate(() => {
+  const crestInfo = await page.evaluate(() => {
     const HD = window.__HD__;
     const d0 = HD.airtimeDebug();
     const f = d0.endlessDeck.features.find((x) => x.kind === 'crest' || x.kind === 'tabletop');
     if (!f) return null;
     const apexS = f.start + f.ramp + f.top * 0.5 + 0.01;
-    HD.endlessJump(apexS, 0);
+    // This suite runs with traffic off for the synthetic probes; turn the
+    // Endless fleet back on so the traffic-height probe has cars to sample.
+    HD.setTrafficEnabled(true);
+    HD.endlessJump(apexS, 1.58);
+    return { f, apexS };
+  });
+  await page.waitForTimeout(350);
+  const endlessCrest = await page.evaluate((info) => {
+    if (!info) return null;
+    const { f, apexS } = info;
+    const HD = window.__HD__;
     const d = HD.airtimeDebug();
     const sn = HD.snapshot();
     const at = HD.endlessDeckAt(apexS);
@@ -2085,11 +2095,13 @@ try {
     const dOn = HD.airtimeDebug();
     const atOn = HD.endlessDeckAt(apexS);
     const cars = HD.trafficCars(false);
-    const heightRows = cars.slice(0, 8).map((c) => ({
-      s: c.s,
-      dy: Math.abs((c.y ?? 0) - HD.heightAt(c.x, c.z)),
-      y: c.y ?? null,
-    }));
+    const heightRows = cars
+      .filter((c) => Math.abs(c.s - apexS) <= 140)
+      .map((c) => ({
+        s: c.s,
+        dy: Math.abs((c.y ?? 0) - HD.heightAt(c.x, c.z)),
+        y: c.y ?? null,
+      }));
     return {
       feature: f,
       apexS,
@@ -2118,12 +2130,12 @@ try {
       cars: cars.length,
       heightRows,
     };
-  });
+  }, crestInfo);
   check(
     'Endless crest reports active deck feature/lift and car lands on lifted road',
     endlessCrest !== null &&
       endlessCrest.lift > 0.5 &&
-      endlessCrest.lift === endlessCrest.at.lift &&
+      Math.abs(endlessCrest.lift - endlessCrest.at.lift) < 1e-3 &&
       Math.abs(endlessCrest.lift - endlessCrest.at.canonicalLift) < 0.08 &&
       endlessCrest.activeId === endlessCrest.feature.id &&
       endlessCrest.activeKind === endlessCrest.feature.kind &&
@@ -2170,7 +2182,10 @@ try {
       endlessCrest.heightRows.every((row) => Number.isFinite(row.dy) && row.dy <= 0.06),
     JSON.stringify({
       cars: endlessCrest?.cars,
-      maxDy: endlessCrest ? Math.max(...endlessCrest.heightRows.map((r) => r.dy)).toFixed(4) : null,
+      nearCrest: endlessCrest?.heightRows.length ?? 0,
+      maxDy: endlessCrest && endlessCrest.heightRows.length
+        ? Math.max(...endlessCrest.heightRows.map((r) => r.dy)).toFixed(4)
+        : null,
     }),
   );
 

@@ -918,15 +918,18 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       jump-grade features. QA: `qa:airtime`, `qa:roads`, `qa:solid`,
       `qa:handling`, `qa:crash`, `qa:pov`, `qa:damage`, `qa:visual`,
       `qa:aaa`, `qa:mobile`, `qa:perf`; full matrix
-- [ ] RC-03 Phase 3 — Endless Highway deterministic feature deck:
-      pure `featureLift(s)` beside `bridgeLift(s)` in ribbon/shoulder/rail/
-      outer-tile/collider/traffic lookups, slot rules (first roller ~420 m;
-      first 900 m gentle; Slot A jump-grade + optional Slot B per 1,600 m
-      cycle from 1,520 m; deterministic curvature fallback), embankment
-      skirts, chunk-merged dressing, airborne-over-traffic vertical overlap
-      rule, `getState()`/debug deck, save/reload determinism, 0–15 km sweep.
-      QA: `qa:airtime`, `qa:endless`, `qa:roads`, `qa:solid`, `qa:lanes`,
-      `qa:crash`, `qa:visual`, `qa:mobile`, `qa:perf`; full matrix
+- [x] RC-03 Phase 3 — Endless Highway deterministic feature deck:
+      seeded v2 deck (hash `b8bd7faadfba3244`) with gentle intro roller
+      (~420 m), Slot A jump-grade + optional Slot B per 1,600 m cycle from
+      1,540 m, curvature fallback chain, bridge clearance; pure
+      `endlessFeatureLift/Grade` applied beside `bridgeLift` across
+      ribbon/shoulder/rail/terrain/collider/traffic with embankment fill,
+      merged chevrons + instanced jump signs (non-solid), shared vertical
+      span rule for airborne-over-traffic collisions, solo/MP gate (MP
+      highway sprint stays flat), `getState()`/debug deck hooks and
+      save/reload determinism. QA: `qa:airtime` 69/69, `qa:endless` 21/21,
+      `qa:surroundings`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:crash`,
+      `qa:visual`, `qa:mobile`, `qa:aaa`, full matrix incl. `qa:race`
 - [ ] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: gate
       clearance ≥ 45 m from jump envelopes, ≥ 1 jump-grade feature between
       gates, best-time key versioned `highway-sprint-v2`, air-time toast

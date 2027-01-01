@@ -942,6 +942,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
    * 3 m integration grid and the anchor is sampled at exactly that arc length,
    * so resuming rebuilds the identical road from the anchor onward.
    */
+  /** Exact (unrounded) player arc for live debug/readback sampling. */
+  playerArc(): number {
+    return this.playerS;
+  }
+
   getProgress(): EndlessProgress {
     const s = Math.round(clamp(this.playerS, -MAX_SAVE_S, MAX_SAVE_S) / STEP) * STEP;
     const smp = this.sampleAt(s, this.sampleOut);
