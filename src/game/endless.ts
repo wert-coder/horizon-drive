@@ -16,14 +16,23 @@ import {
 import type { LanePhase, LaneState, LaneStepParams } from '../shared/lanes';
 import {
   RAIL_CONTACT_SKIN,
+  colliderVerticalSpan,
   satObbContactNumbers,
   satObbOverlapNumbers,
+  verticalSpansOverlap,
 } from '../shared/collision';
 import {
   colliderBounds,
   colliderPointDistance,
   segmentColliderDistance,
 } from '../shared/collision';
+import {
+  ENDLESS_DECK_PERIOD_M,
+  endlessDeck,
+  endlessDeckHash,
+  endlessFeatureGrade,
+  endlessFeatureLift,
+} from '../shared/road-character';
 import type { Bounds2D, ObbContactResult } from '../shared/collision';
 import { computeCruiseOffset, createLaneStepParams, LaneBlockerList } from '../vehicle/lane-ai';
 import { CAR_PAINTS, loadTrafficKit } from '../vehicle/car-model';
@@ -99,6 +108,13 @@ const SHOULDER_SKIRT_DEPTH = 0.4;
 const FLAT_VERGE = 20;
 const FLAT_DIST = SHOULDER_OUTER + FLAT_VERGE;
 const BLEND = 34;
+/**
+ * Lateral distance at which a feature's earth-fill embankment reaches the
+ * natural verge (shoulder outer edge + 26 m). The cubic falloff keeps the
+ * fill slope below ~12° at the tallest 3.4 m deck feature (plan §4.2 asks
+ * for ≤ ~32°), so the merged chunk terrain itself is the embankment skirt.
+ */
+const FEATURE_FILL_OUTER = SHOULDER_OUTER + 26;
 const STRIP_HALF = 330;
 
 const CHUNK_LEN = 240;
@@ -285,6 +301,22 @@ const LAMP_SPACING = 64;
 const LAMP_CAPACITY = 12;
 const SIGN_SPACING = 280;
 const SIGN_CAPACITY = 3;
+/**
+ * Painted approach-chevron decals merged into each chunk (RC-03). A chunk
+ * can contain two approach bands (80 m + 30 m before a jump feature); each
+ * band is 6 lanes × 2 sides × 2 arms × 6 vertices = 144 vertices, so 512
+ * vertices leaves headroom for both bands plus a boundary overlap.
+ */
+const DECAL_CAP_VERTS = 512;
+/** Roadside jump-warning sign instances per chunk (both shoulders). */
+const JUMP_SIGN_CAPACITY = 4;
+/** Warning sign arc offset before a jump ramp (m). */
+const JUMP_SIGN_OFFSET_M = 45;
+const CHEVRON_BANDS = [80, 30] as const;
+const CHEVRON_HALF_WIDTH = 0.17;
+const CHEVRON_APEX_U = 0.75;
+const CHEVRON_TAIL_U = -0.7;
+const CHEVRON_TAIL_V = 0.62;
 
 /* Shared lane-discipline controller drives overtaking; clearance gaps and
  * the alongside blind spot live in `src/shared/lanes.ts`. */
@@ -377,12 +409,14 @@ interface StripSlot {
   road: THREE.Mesh;
   shoulder: THREE.Mesh;
   rail: THREE.Mesh;
+  decals: THREE.Mesh;
   posts: THREE.InstancedMesh;
   bridge: THREE.Mesh;
   piers: THREE.InstancedMesh;
   lampPosts: THREE.InstancedMesh;
   lampHeads: THREE.InstancedMesh;
   signs: THREE.InstancedMesh;
+  jumpSigns: THREE.InstancedMesh;
   trees: THREE.InstancedMesh;
   bushes: THREE.InstancedMesh;
   cityBuildings: THREE.InstancedMesh;
@@ -528,6 +562,18 @@ export interface EndlessState {
   railColliders: number;
   /** Signed bridge lift at the player (m above grounded centreline). */
   bridgeLift: number;
+  /** RC-03 seeded feature deck lift at the player (m; 0 when gated off). */
+  featureLift: number;
+  /** RC-03 seeded feature deck grade at the player (d lift / ds). */
+  featureGrade: number;
+  /** Current 1,600 m deck cycle index at the player. */
+  deckCycle: number;
+  /** Number of authored deck features in the current cycle. */
+  deckFeatures: number;
+  /** Stable hash of the generated deck (constants + first 10 cycles). */
+  deckHash: string;
+  /** True when the vertical feature deck is active (false = MP-flat). */
+  verticalFeatures: boolean;
   /** Visible bridge infrastructure counts (QA / perf readback). */
   piers: number;
   lamps: number;
@@ -569,6 +615,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private readonly lampPostGeo: THREE.BufferGeometry;
   private readonly lampHeadGeo: THREE.BoxGeometry;
   private readonly signGeo: THREE.BufferGeometry;
+  private readonly jumpSignGeo: THREE.BufferGeometry;
+  /** Shared painted-chevron material (polygon-offset, no new shader program). */
+  private readonly decalMat: THREE.MeshStandardMaterial;
 
   private samples: CenterSample[] = [];
   private firstIndex = 0;
@@ -629,6 +678,12 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private tileRebuildMaxMs = 0;
   private staleTileFrames = 0;
   private trafficDisabled = false;
+  /**
+   * RC-03 seeded vertical feature deck gate. Solo Endless Highway runs the
+   * deck; the multiplayer highway sprint (shared canonical path) disables it
+   * so the sprint stays flat without protocol/worker/race-rules changes.
+   */
+  private verticalFeatures = true;
 
   /** Double-buffered horizon skirt: two rings of SKIRT_SECTORS meshes. */
   private readonly skirtGroups: THREE.Group[] = [];
@@ -763,6 +818,17 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.lampHeadGeo = new THREE.BoxGeometry(0.62, 0.16, 0.34);
     this.lampHeadGeo.translate(1.46, 8.98, 0);
     this.signGeo = buildSignGeometry();
+    this.jumpSignGeo = buildJumpSignGeometry();
+    this.decalMat = new THREE.MeshStandardMaterial({
+      color: 0xf2e8c6,
+      roughness: 0.62,
+      metalness: 0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.decalMat.name = 'endless-chevron-paint';
 
     this.trafficStaticMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -826,7 +892,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const startX = smp.x;
     const startY = smp.y;
     const startZ = smp.z;
-    const startLift = bridgeLift(startS);
+    const startLift = bridgeLift(startS) + this.deckLift(startS);
     const startTx = smp.tx;
     const startTz = smp.tz;
     const startRx = smp.rx;
@@ -864,7 +930,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return {
       position: new THREE.Vector3(
         smp.x + smp.rx * lat,
-        smp.y + bridgeLift(this.playerS) + ROAD_LIFT,
+        smp.y + bridgeLift(this.playerS) + this.deckLift(this.playerS) + ROAD_LIFT,
         smp.z + smp.rz * lat,
       ),
       yaw: Math.atan2(smp.tx, smp.tz),
@@ -916,7 +982,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     return {
       position: new THREE.Vector3(
         x + rx * this.playerLat,
-        y + bridgeLift(this.playerS) + ROAD_LIFT,
+        y + bridgeLift(this.playerS) + this.deckLift(this.playerS) + ROAD_LIFT,
         z + rz * this.playerLat,
       ),
       yaw: Math.atan2(tx, tz),
@@ -992,29 +1058,34 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   heightAt(x: number, z: number): number {
     this.nearestRoad(x, z, ROAD_QUERY_METERS);
     const d = this.nrDist;
-    /* Deck lift only applies over the bridge carriageway itself; terrain
-       beneath the viaduct drops away so the span reads as truly elevated. */
-    const lift = d <= SHOULDER_OUTER ? bridgeLift(this.nrS) : 0;
-    if (d <= ROAD_HALF) return this.nrY + lift + ROAD_LIFT;
+    const s = this.nrS;
+    /* Viaduct lift only applies over the bridge carriageway itself; terrain
+       beneath the span drops away so the bridge reads as truly elevated.
+       RC-03 feature lift instead follows the embankment fill profile across
+       the pavement, shoulder and graded verge. */
+    const bridge = d <= SHOULDER_OUTER ? bridgeLift(s) : 0;
+    const fill = this.featureFill(this.deckLift(s), d);
+    if (d <= ROAD_HALF) return this.nrY + bridge + fill + ROAD_LIFT;
     if (d <= ROAD_HALF + 0.6) {
       return (
         this.nrY +
-        lift +
+        bridge +
+        fill +
         lerp(ROAD_LIFT, SHOULDER_LIFT, smoothstep(ROAD_HALF, ROAD_HALF + 0.6, d))
       );
     }
-    if (d <= SHOULDER_OUTER) return this.nrY + lift + SHOULDER_LIFT;
+    if (d <= SHOULDER_OUTER) return this.nrY + bridge + fill + SHOULDER_LIFT;
     if (d <= FLAT_DIST) {
       const t = smoothstep(SHOULDER_OUTER, SHOULDER_OUTER + 1.2, d);
       if (d <= SHOULDER_OUTER + 1.2) {
-        return this.nrY + SHOULDER_LIFT * (1 - t);
+        return this.nrY + fill + SHOULDER_LIFT * (1 - t);
       }
-      return this.nrY;
+      return this.nrY + fill;
     }
-    if (d >= FLAT_DIST + BLEND) return landHeight(x, z);
+    if (d >= FLAT_DIST + BLEND) return landHeight(x, z) + fill;
     const base = landHeight(x, z);
     const w = 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
-    return base + (this.nrY - base) * w;
+    return base + (this.nrY - base) * w + fill;
   }
 
   surfaceAt(x: number, z: number): SurfaceType {
@@ -1422,6 +1493,38 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       signs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       group.add(signs);
 
+      const jumpSigns = new THREE.InstancedMesh(
+        this.jumpSignGeo,
+        this.fixtureMat,
+        JUMP_SIGN_CAPACITY,
+      );
+      jumpSigns.name = 'endless-jump-signs';
+      jumpSigns.castShadow = true;
+      jumpSigns.receiveShadow = false;
+      jumpSigns.frustumCulled = false;
+      jumpSigns.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      jumpSigns.count = 0;
+      group.add(jumpSigns);
+
+      /* RC-03 painted approach chevrons: merged non-indexed quads, rebuilt
+         per chunk; invisible until a chunk contains a warning band. */
+      const decalGeo = new THREE.BufferGeometry();
+      const decalPos = new Float32Array(DECAL_CAP_VERTS * 3);
+      const decalNrm = new Float32Array(DECAL_CAP_VERTS * 3);
+      for (let vi = 0; vi < DECAL_CAP_VERTS; vi++) decalNrm[vi * 3 + 1] = 1;
+      decalGeo.setAttribute('position', new THREE.BufferAttribute(decalPos, 3));
+      decalGeo.setAttribute('normal', new THREE.BufferAttribute(decalNrm, 3));
+      decalGeo.setDrawRange(0, 0);
+      const decals = new THREE.Mesh(decalGeo, this.decalMat);
+      decals.name = 'endless-chevron-decals';
+      decals.receiveShadow = true;
+      decals.castShadow = false;
+      decals.frustumCulled = false;
+      decals.visible = false;
+      decals.matrixAutoUpdate = false;
+      decals.updateMatrix();
+      group.add(decals);
+
       const trees = new THREE.InstancedMesh(this.treeGeo, this.treeMat, treesCap);
       trees.name = 'endless-trees';
       trees.castShadow = true;
@@ -1456,12 +1559,14 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         road,
         shoulder,
         rail: rail,
+        decals,
         posts,
         bridge,
         piers,
         lampPosts,
         lampHeads,
         signs,
+        jumpSigns,
         trees,
         bushes,
         cityBuildings,
@@ -1957,7 +2062,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
-      const y = smp.y + bridgeLift(s) + ROAD_LIFT;
+      const y = smp.y + bridgeLift(s) + this.deckLift(s) + ROAD_LIFT;
       rPos.setXYZ(i * 2, smp.x - smp.rx * ROAD_HALF, y, smp.z - smp.rz * ROAD_HALF);
       rPos.setXYZ(i * 2 + 1, smp.x + smp.rx * ROAD_HALF, y, smp.z + smp.rz * ROAD_HALF);
       const v = s / 12;
@@ -1969,8 +2074,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
          evaluate the exact same normal on both sides. */
       this.sampleAt(s - STEP, nb);
       this.sampleAt(s + STEP, na);
-      const y0 = nb.y + bridgeLift(s - STEP) + ROAD_LIFT;
-      const y1 = na.y + bridgeLift(s + STEP) + ROAD_LIFT;
+      const y0 = nb.y + bridgeLift(s - STEP) + this.deckLift(s - STEP) + ROAD_LIFT;
+      const y1 = na.y + bridgeLift(s + STEP) + this.deckLift(s + STEP) + ROAD_LIFT;
       const tx = na.x - nb.x;
       const ty = y1 - y0;
       const tz = na.z - nb.z;
@@ -1999,7 +2104,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
-      const y = smp.y + bridgeLift(s) + SHOULDER_LIFT;
+      const y = smp.y + bridgeLift(s) + this.deckLift(s) + SHOULDER_LIFT;
       for (let k = 0; k < 4; k++) {
         const lat = offs[k];
         const idx = i * 6 + k;
@@ -2020,8 +2125,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       this.sampleAt(s + STEP, na);
       for (let k = 0; k < 4; k++) {
         const lat = offs[k];
-        const p0y = nb.y + bridgeLift(s - STEP) + SHOULDER_LIFT;
-        const p1y = na.y + bridgeLift(s + STEP) + SHOULDER_LIFT;
+        const p0y = nb.y + bridgeLift(s - STEP) + this.deckLift(s - STEP) + SHOULDER_LIFT;
+        const p1y = na.y + bridgeLift(s + STEP) + this.deckLift(s + STEP) + SHOULDER_LIFT;
         const tx = na.x + na.rx * lat - (nb.x + nb.rx * lat);
         const ty = p1y - p0y;
         const tz = na.z + na.rz * lat - (nb.z + nb.rz * lat);
@@ -2113,6 +2218,93 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     bNrm.needsUpdate = true;
     bUv.needsUpdate = true;
     bridgeGeo.computeBoundingSphere();
+
+    // RC-03 painted approach-chevron bands (merged decal mesh, same phase).
+    this.buildChunkDecals(slot, chunk);
+  }
+
+  /**
+   * RC-03 warning dressing: merge painted approach-chevron bands (80 m and
+   * 30 m before every jump-grade feature) into this chunk's decal mesh.
+   * Non-solid quads sitting just above the asphalt with polygon offset.
+   * Placement is a pure function of the seeded deck; chunks without a band
+   * hide the mesh. Allocation-free apart from the fixed reusable buffers.
+   */
+  private buildChunkDecals(slot: StripSlot, chunk: number): void {
+    const geo = slot.decals.geometry;
+    const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const startS = chunk * CHUNK_LEN;
+    const endS = startS + CHUNK_LEN;
+    let verts = 0;
+
+    const writeVertex = (sArc: number, lat: number): void => {
+      if (verts >= DECAL_CAP_VERTS) return;
+      this.sampleAt(sArc, this.sampleOut2);
+      const p = this.sampleOut2;
+      const y = p.y + bridgeLift(sArc) + this.deckLift(sArc) + ROAD_LIFT + 0.035;
+      const i3 = verts * 3;
+      arr[i3] = p.x + p.rx * lat;
+      arr[i3 + 1] = y;
+      arr[i3 + 2] = p.z + p.rz * lat;
+      verts++;
+    };
+
+    const addQuad = (
+      s0: number, l0: number,
+      s1: number, l1: number,
+      s2: number, l2: number,
+      s3: number, l3: number,
+    ): void => {
+      if (verts + 6 > DECAL_CAP_VERTS) return;
+      writeVertex(s0, l0);
+      writeVertex(s1, l1);
+      writeVertex(s2, l2);
+      writeVertex(s0, l0);
+      writeVertex(s2, l2);
+      writeVertex(s3, l3);
+    };
+
+    const addChevron = (bandS: number, laneLat: number, dirSign: 1 | -1): void => {
+      const apexU = CHEVRON_APEX_U * dirSign;
+      const tailU = CHEVRON_TAIL_U * dirSign;
+      for (const tailV of [-CHEVRON_TAIL_V, CHEVRON_TAIL_V]) {
+        const du = tailU - apexU;
+        const dv = tailV;
+        const len = Math.hypot(du, dv) || 1;
+        const pu = (-dv / len) * CHEVRON_HALF_WIDTH;
+        const pv = (du / len) * CHEVRON_HALF_WIDTH;
+        addQuad(
+          bandS + apexU + pu, laneLat + pv,
+          bandS + tailU + pu, laneLat + tailV + pv,
+          bandS + tailU - pu, laneLat + tailV - pv,
+          bandS + apexU - pu, laneLat - pv,
+        );
+      }
+    };
+
+    const cycleLo = Math.floor((startS - 90) / ENDLESS_DECK_PERIOD_M);
+    const cycleHi = Math.floor((endS + 1) / ENDLESS_DECK_PERIOD_M);
+    for (let c = cycleLo; c <= cycleHi; c++) {
+      const features = endlessDeck.cycleFeatures(c);
+      for (let fi = 0; fi < features.length; fi++) {
+        const f = features[fi];
+        if (f.kind !== 'crest' && f.kind !== 'tabletop') continue;
+        for (let bi = 0; bi < CHEVRON_BANDS.length; bi++) {
+          const bandS = f.start - CHEVRON_BANDS[bi];
+          if (bandS < startS || bandS >= endS) continue;
+          for (let li = 0; li < LANES.length; li++) {
+            const lat = LANES[li];
+            addChevron(bandS, lat, 1);
+            addChevron(bandS, -lat, -1);
+          }
+        }
+      }
+    }
+
+    posAttr.needsUpdate = true;
+    geo.setDrawRange(0, verts);
+    slot.decals.visible = verts > 0;
   }
 
   /** Chunk phase 2: bridge piers, lamp masts and highway signs. */
@@ -2272,6 +2464,50 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
     slot.signs.count = signCount;
     slot.signs.instanceMatrix.needsUpdate = true;
+
+    this.buildChunkJumpSigns(slot, chunk);
+  }
+
+  /**
+   * RC-03 roadside jump-warning signs: one yellow chevron board on each
+   * shoulder ~45 m before every jump-grade feature, outside the guardrail
+   * (non-solid). Deterministic from the deck; instances are merged into the
+   * chunk's instanced mesh.
+   */
+  private buildChunkJumpSigns(slot: StripSlot, chunk: number): void {
+    const startS = chunk * CHUNK_LEN;
+    const endS = startS + CHUNK_LEN;
+    const smp = this.sampleOut;
+    let count = 0;
+    const cycleLo = Math.floor((startS - 90) / ENDLESS_DECK_PERIOD_M);
+    const cycleHi = Math.floor((endS + 1) / ENDLESS_DECK_PERIOD_M);
+    for (let c = cycleLo; c <= cycleHi && count < JUMP_SIGN_CAPACITY - 1; c++) {
+      const features = endlessDeck.cycleFeatures(c);
+      for (let fi = 0; fi < features.length; fi++) {
+        const f = features[fi];
+        if (f.kind !== 'crest' && f.kind !== 'tabletop') continue;
+        const sSign = f.start - JUMP_SIGN_OFFSET_M;
+        if (sSign < startS || sSign >= endS) continue;
+        for (const side of [-1, 1]) {
+          if (count >= JUMP_SIGN_CAPACITY) break;
+          this.sampleAt(sSign, smp);
+          const lat = side * (SHOULDER_OUTER + 2.6);
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          const groundY = this.stripHeight(smp, lat, x, z);
+          const yaw = smp.heading + (side > 0 ? Math.PI : 0);
+          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+          this.matrixScratch.compose(
+            this.posScratch.set(x, groundY, z),
+            this.quatScratch,
+            this.scaleScratch.set(1, 1, 1),
+          );
+          slot.jumpSigns.setMatrixAt(count++, this.matrixScratch);
+        }
+      }
+    }
+    slot.jumpSigns.count = count;
+    slot.jumpSigns.instanceMatrix.needsUpdate = true;
   }
 
   /** Chunk phase 3: guardrail ribbons, posts and thin rail capsule colliders. */
@@ -2291,7 +2527,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     for (let i = 0; i < roadRows; i++) {
       const s = startS + i * STEP;
       this.sampleAt(s, smp);
-      const lift = bridgeLift(s);
+      const lift = bridgeLift(s) + this.deckLift(s);
       for (let k = 0; k < 4; k++) {
         const side = k < 2 ? -1 : 1;
         const top = k % 2 === 1;
@@ -2334,7 +2570,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         const z = smp.z + smp.rz * lat;
         this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), smp.heading);
         this.matrixScratch.compose(
-          this.posScratch.set(x, smp.y + bridgeLift(s) + 0.37, z),
+          this.posScratch.set(x, smp.y + bridgeLift(s) + this.deckLift(s) + 0.37, z),
           this.quatScratch,
           this.scaleScratch.set(1, 1, 1),
         );
@@ -2486,6 +2722,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
     let h = base + (smp.y - base) * w;
     h -= bridgeDip(smp.s, d);
+    /* RC-03 embankment fill: the merged terrain strip rises with the deck
+       feature under the road/shoulder and slopes back to the natural verge. */
+    h += this.featureFill(this.deckLift(smp.s), d);
     if (d <= ROAD_HALF + 0.9) {
       h -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
     }
@@ -2936,6 +3175,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
     let stripGround = base + (this.nrY - base) * w;
     stripGround -= bridgeDip(this.nrS, d);
+    stripGround += this.featureFill(this.deckLift(this.nrS), d);
     if (d <= ROAD_HALF + 0.9) {
       stripGround -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
     }
@@ -2961,6 +3201,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const w = d <= FLAT_DIST ? 1 : 1 - smoothstep(FLAT_DIST, FLAT_DIST + BLEND, d);
     let h = base + (this.nrY - base) * w;
     h -= bridgeDip(this.nrS, d);
+    h += this.featureFill(this.deckLift(this.nrS), d);
     if (d <= ROAD_HALF + 0.9) {
       h -= 0.11 * (1 - smoothstep(ROAD_HALF, ROAD_HALF + 0.9, d));
     }
@@ -3411,6 +3652,65 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   /**
+   * Enable/disable the RC-03 seeded vertical feature deck. Solo Endless
+   * Highway keeps it enabled; the multiplayer highway sprint disables it so
+   * the shared sprint stays flat. Toggling affects live height/lift lookups
+   * immediately; streamed meshes converge as chunks/tiles rebuild.
+   */
+  setVerticalFeatures(enabled: boolean): void {
+    this.verticalFeatures = !!enabled;
+  }
+
+  verticalFeaturesEnabled(): boolean {
+    return this.verticalFeatures;
+  }
+
+  /** Seeded deck lift (m) at arc `s`, gated off for the flat MP sprint. */
+  private deckLift(s: number): number {
+    return this.verticalFeatures ? endlessFeatureLift(s) : 0;
+  }
+
+  /** Seeded deck grade d(lift)/ds at arc `s`, gated with the lift. */
+  private deckGrade(s: number): number {
+    return this.verticalFeatures ? endlessFeatureGrade(s) : 0;
+  }
+
+  /**
+   * Lateral earth-fill contribution of a feature at centreline distance `d`:
+   * the full lift across carriageway/shoulder, then a smooth embankment
+   * falloff to zero at `FEATURE_FILL_OUTER`. For dips the same profile is a
+   * shallow cut. The merged chunk terrain uses this as its skirt/fill.
+   */
+  private featureFill(lift: number, d: number): number {
+    if (lift === 0 || d >= FEATURE_FILL_OUTER) return 0;
+    if (d <= SHOULDER_OUTER) return lift;
+    const t = smoothstep(SHOULDER_OUTER, FEATURE_FILL_OUTER, d);
+    return lift * (1 - t);
+  }
+
+  /**
+   * QA/debug: deck lift/grade at an arc through the active gate plus the
+   * canonical (ungated) deck values and the pinned deck hash.
+   */
+  deckDebugAt(s: number): {
+    enabled: boolean;
+    lift: number;
+    grade: number;
+    canonicalLift: number;
+    canonicalGrade: number;
+    hash: string;
+  } {
+    return {
+      enabled: this.verticalFeatures,
+      lift: this.deckLift(s),
+      grade: this.deckGrade(s),
+      canonicalLift: endlessFeatureLift(s),
+      canonicalGrade: endlessFeatureGrade(s),
+      hash: endlessDeckHash(),
+    };
+  }
+
+  /**
    * QA-only: remove the fleet from the endless highway (hidden + no colliders)
    * so handling/streaming probes can drive a clear road. Re-enabling restores
    * the same 40 cars on their next update.
@@ -3565,7 +3865,20 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       const dz = car.group.position.z - pz;
       const d2 = dx * dx + dz * dz;
       if (d2 < 100) {
-        const pen = this.detectPlayerContact(car, px, pz, pfx, pfz);
+        /* RC-03 airborne-over-traffic rule (shared span predicate with the
+           player solver): NPC-side shove/stun only applies when the player's
+           body span overlaps this car's roof span. A player well above the
+           roof on a jump is ignored; landing into the car overlaps and takes
+           the normal collision path. */
+        const trafficSpan = colliderVerticalSpan(car.collider);
+        const verticalContact = verticalSpansOverlap(
+          playerPos.y,
+          trafficSpan.min,
+          trafficSpan.max,
+        );
+        const pen = verticalContact
+          ? this.detectPlayerContact(car, px, pz, pfx, pfz)
+          : 0;
         if (pen > 0) {
           const cfx = car.fx;
           const cfz = car.fz;
@@ -3616,7 +3929,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
             car.bump = Math.max(car.bump, 0.25);
           }
           this.placeCar(car);
-        } else if (d2 < TRAFFIC_BUMP_RADIUS * TRAFFIC_BUMP_RADIUS && car.speed > 6) {
+        } else if (
+          verticalContact &&
+          d2 < TRAFFIC_BUMP_RADIUS * TRAFFIC_BUMP_RADIUS &&
+          car.speed > 6
+        ) {
           car.bump = TRAFFIC_BUMP_TIME;
         }
       }
@@ -3935,7 +4252,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     if (!Number.isFinite(st.lateralVel)) st.lateralVel = 0;
 
     const smp = this.sampleAt(car.s, this.sampleOut);
-    const lift = bridgeLift(car.s);
+    const lift = bridgeLift(car.s) + this.deckLift(car.s);
     const x = smp.x + smp.rx * st.lateral;
     const z = smp.z + smp.rz * st.lateral;
     const y = smp.y + lift + ROAD_LIFT;
@@ -3959,8 +4276,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const behindS = car.s - car.dir * 1.5;
     const ahead = this.sampleAt(aheadS, this.neighborAhead);
     const behind = this.sampleAt(behindS, this.neighborBehind);
-    const aheadY = ahead.y + bridgeLift(aheadS);
-    const behindY = behind.y + bridgeLift(behindS);
+    const aheadY = ahead.y + bridgeLift(aheadS) + this.deckLift(aheadS);
+    const behindY = behind.y + bridgeLift(behindS) + this.deckLift(behindS);
     const pitch = clamp(Math.atan2(behindY - aheadY, 3) * 0.65, -0.2, 0.2);
     car.group.rotation.set(pitch, yaw, 0, 'YXZ');
 
@@ -4533,6 +4850,12 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       tileRebuilds: this.tilesRebuilt,
       railColliders,
       bridgeLift: Math.round(bridgeLift(this.playerS) * 100) / 100,
+      featureLift: Math.round(this.deckLift(this.playerS) * 1000) / 1000,
+      featureGrade: Math.round(this.deckGrade(this.playerS) * 100000) / 100000,
+      deckCycle: Math.floor(this.playerS / 1600),
+      deckFeatures: endlessDeck.cycleFeatures(Math.floor(this.playerS / 1600)).length,
+      deckHash: endlessDeckHash(),
+      verticalFeatures: this.verticalFeatures,
       piers,
       lamps,
       signs,
@@ -4661,6 +4984,30 @@ function buildSignGeometry(): THREE.BufferGeometry {
   const lineB = colorGeo(new THREE.BoxGeometry(1.05, 0.13, 0.11), 0xe9e7dd);
   lineB.translate(-0.55, 2.92, -0.02);
   parts.push(lineB);
+  return mergeGeometries(parts);
+}
+
+/**
+ * RC-03 roadside jump-warning sign: a yellow diamond board with a black
+ * upward chevron on a single post. Vertex-coloured so it reuses the shared
+ * fixture material (no new shader program). Faces the approaching traffic.
+ */
+function buildJumpSignGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const post = colorGeo(new THREE.BoxGeometry(0.12, 2.7, 0.12), 0x5b626a);
+  post.translate(0, 1.35, 0);
+  parts.push(post);
+  const board = colorGeo(new THREE.BoxGeometry(1.42, 1.42, 0.08), 0xf4c21d);
+  board.rotateZ(Math.PI / 4);
+  board.translate(0, 2.95, 0);
+  parts.push(board);
+  // Black chevron (∧) on the traffic-facing side of the diamond.
+  for (const tilt of [-0.62, 0.62]) {
+    const arm = colorGeo(new THREE.BoxGeometry(0.13, 0.82, 0.1), 0x1c1c1c);
+    arm.rotateZ(tilt);
+    arm.translate(tilt < 0 ? -0.2 : 0.2, 2.98, 0.07);
+    parts.push(arm);
+  }
   return mergeGeometries(parts);
 }
 

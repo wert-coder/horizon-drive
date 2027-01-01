@@ -23,6 +23,7 @@ import {
   ROAD_CATALOG,
   ROAD_FEATURE_KINDS,
   activeFeatureAt,
+  endlessActiveFeatureAt,
   endlessDeckHash,
   endlessDeckWindow,
   endlessFeatureGrade,
@@ -899,6 +900,8 @@ function enterEndless(
 ): void {
   if (circuit.active) exitCircuit();
   setStaticWorldVisible(false);
+  // Solo Endless Highway runs the RC-03 seeded vertical feature deck.
+  endless.setVerticalFeatures(true);
   endless.setTrafficEnabled(trafficEnabled);
   const pose = endless.start(atS, lateral, anchor);
   // Hand the HUD an explicit highway profile (20 m, 3+3 lanes, median
@@ -927,7 +930,9 @@ function enterEndless(
 function exitEndless(): void {
   if (!endless.active) return;
   endless.stop();
-  // Restore NPC traffic to the persisted/QA toggle (MP highway disables it).
+  // Restore the solo vertical-feature gate (leaving an MP highway sprint
+  // disables the deck while active) and NPC traffic to the persisted/QA toggle.
+  endless.setVerticalFeatures(true);
   endless.setTrafficEnabled(trafficEnabled);
   hud.setEndlessMap(null);
   resetEnvironmentRuntime(envRuntime);
@@ -1052,6 +1057,9 @@ function enterMultiplayerWorld(): void {
     if (circuit.active) exitCircuit();
     setStaticWorldVisible(false);
     endless.setTrafficEnabled(false);
+    // Multiplayer highway sprint stays flat: gate the RC-03 vertical deck off
+    // (bridges/horizontal path unchanged; no protocol/worker/rules edits).
+    endless.setVerticalFeatures(false);
     // Stream the highway around the highway grid (behind the start line).
     endless.start(pose.s, ENDLESS_START_LATERAL, null);
     hud.setEndlessMap({
@@ -1990,6 +1998,8 @@ declare global {
       endlessStart(s?: number, lateral?: number): unknown;
       endlessJump(s: number, lateral?: number): unknown;
       endlessProgress(): unknown;
+      endlessVerticalFeatures(enabled?: boolean): { enabled: boolean };
+      endlessDeckAt(s: number): unknown;
       endlessStageNpcScenario(
         mode: 'lane' | 'contact' | 'recover' | 'recycle' | 'blind',
       ): EndlessNpcStageResult | null;
@@ -2253,6 +2263,8 @@ interface AirtimeDebugResult extends AirtimeDebugBase {
   catalogCount: number;
   endlessDeck: (Omit<EndlessDeckWindow, 'features'> & { features: AirtimeFeatureSummary[] }) | null;
   endlessDeckHash: string | null;
+  /** Whether the live Endless world has the vertical deck enabled (MP off). */
+  verticalEnabled?: boolean;
   surface: AirtimeDebugSurface | null;
   synthetic: { baseY: number; z0: number; s: number; features: number } | null;
 }
@@ -2815,18 +2827,15 @@ window.__HD__ = {
       const progress = endless.getProgress();
       const s = progress.s;
       const deck = endlessDeckWindow(s);
-      const active =
-        deck.features.find((f) => {
-          const u = s - f.start;
-          return u > 0 && u < featureFootprint(f);
-        }) ?? null;
+      const enabled = endless.verticalFeaturesEnabled();
+      const active = enabled ? endlessActiveFeatureAt(s) : null;
       return {
         ...base,
         world: 'endless',
         arc: +s.toFixed(2),
         splineId: null,
-        lift: +endlessFeatureLift(s).toFixed(4),
-        grade: +endlessFeatureGrade(s).toFixed(5),
+        lift: +(enabled ? endlessFeatureLift(s) : 0).toFixed(4),
+        grade: +(enabled ? endlessFeatureGrade(s) : 0).toFixed(5),
         feature: active ? summarizeAirtimeFeature(active) : null,
         catalogHash: null,
         catalogCount: 0,
@@ -2835,6 +2844,7 @@ window.__HD__ = {
           features: deck.features.map(summarizeAirtimeFeature),
         },
         endlessDeckHash: endlessDeckHash(),
+        verticalEnabled: endless.verticalFeaturesEnabled(),
         surface: null,
         synthetic: null,
       };
@@ -2901,6 +2911,11 @@ window.__HD__ = {
     return endless.getState();
   },
   endlessProgress: () => endless.getProgress(),
+  endlessVerticalFeatures: (enabled?: boolean) => {
+    if (typeof enabled === 'boolean') endless.setVerticalFeatures(enabled);
+    return { enabled: endless.verticalFeaturesEnabled() };
+  },
+  endlessDeckAt: (s: number) => endless.deckDebugAt(Number.isFinite(s) ? s : 0),
   endlessStageNpcScenario: (mode) => endless.stageNpcScenario(mode),
   freeCam: (pos, lookAt) => {
     if (!pos || !lookAt) {

@@ -15,26 +15,33 @@
 import { chromium } from 'playwright-core';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const QA_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 import {
   AIR_PHYSICS,
   AIR_STATES,
   BALLISTIC_GRAVITY,
   BRIDGE_CLEARANCE_M,
+  ENDLESS_CREST_LANDING_M,
   ENDLESS_DECK,
   ENDLESS_DECK_BRIDGE_PHASE_M,
   ENDLESS_DECK_BRIDGE_SPAN_M,
+  ENDLESS_DECK_CACHE_CYCLES,
   ENDLESS_DECK_EDGE_MARGIN_M,
   ENDLESS_DECK_FIRST_FEATURE_S,
   ENDLESS_DECK_FREE_WINDOW_END_M,
   ENDLESS_DECK_FREE_WINDOW_START_M,
   ENDLESS_DECK_GENTLE_UNTIL_M,
+  ENDLESS_DECK_HASH_CYCLES,
   ENDLESS_DECK_PERIOD_M,
   ENDLESS_DECK_SEED,
   ENDLESS_DECK_SLOT_A_OFFSET_M,
   ENDLESS_DECK_SLOT_B_OFFSET_M,
   ENDLESS_DECK_SLOT_JITTER_M,
   ENDLESS_DECK_VERSION,
+  ENDLESS_TABLETOP_LANDING_M,
   JUMP_MIN_AIR_TIME,
   JUNCTION_CLEARANCE_M,
   LANDING_CHIP_FLOOR_HP_FRAC,
@@ -69,13 +76,20 @@ import {
   WHOOPS_WAVELENGTH_MAX_M,
   WHOOPS_WAVELENGTH_MIN_M,
   activeFeatureAt,
+  buildEndlessCycleFeatures,
   canonicalFeatureString,
+  endlessDeck,
   endlessDeckHash,
   endlessDeckNoise,
   endlessDeckWindow,
   endlessFeatureGrade,
+  endlessFeatureLandingM,
   endlessFeatureLift,
+  endlessRoadCurvature,
+  endlessSlotAFeature,
+  endlessSlotBFeature,
   endlessSlotJitter,
+  endlessStraightness,
   evaluateFeature,
   evaluateFeatureGrade,
   evaluateFeatureLift,
@@ -98,6 +112,10 @@ import {
   smootherstepSecondDerivative,
   validateFeature,
 } from '../src/shared/road-character.ts';
+import {
+  colliderVerticalSpan,
+  verticalSpansOverlap,
+} from '../src/shared/collision.ts';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:4173/';
 
@@ -606,7 +624,7 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
 
 {
   const constsOk =
-    ENDLESS_DECK_VERSION === 1 &&
+    ENDLESS_DECK_VERSION === 2 &&
     ENDLESS_DECK_SEED === 0x5eed1a7e &&
     ENDLESS_DECK_PERIOD_M === 1600 &&
     ENDLESS_DECK_BRIDGE_PHASE_M === 760 &&
@@ -619,11 +637,19 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
     ENDLESS_DECK_SLOT_A_OFFSET_M === 1540 &&
     ENDLESS_DECK_SLOT_B_OFFSET_M === 1960 &&
     ENDLESS_DECK_SLOT_JITTER_M === 60 &&
+    ENDLESS_CREST_LANDING_M === 110 &&
+    ENDLESS_TABLETOP_LANDING_M === 150 &&
+    ENDLESS_DECK_HASH_CYCLES === 10 &&
+    ENDLESS_DECK_CACHE_CYCLES >= 12 &&
     Object.isFrozen(ENDLESS_DECK) &&
     ENDLESS_DECK.periodM === ENDLESS_DECK_PERIOD_M &&
     ENDLESS_DECK.seed === ENDLESS_DECK_SEED &&
-    endlessDeckHash() === 'e59fe6ea8e75e5fa';
-  check('Endless deck skeleton constants + pinned hash', constsOk, `seed 0x${ENDLESS_DECK_SEED.toString(16)} · hash ${endlessDeckHash()}`);
+    endlessDeckHash() === 'b8bd7faadfba3244';
+  check(
+    'Endless deck constants + RC-03 pinned deck hash',
+    constsOk,
+    `v${ENDLESS_DECK_VERSION} seed 0x${ENDLESS_DECK_SEED.toString(16)} · hash ${endlessDeckHash()}`,
+  );
 }
 
 {
@@ -652,9 +678,7 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
       w.slotAArc < cycleStart + ENDLESS_DECK_SLOT_A_OFFSET_M + ENDLESS_DECK_SLOT_JITTER_M &&
       w.slotBArc >= cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M &&
       w.slotBArc < cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M + ENDLESS_DECK_SLOT_JITTER_M &&
-      w.features.length === 0 &&
-      endlessFeatureLift(s) === 0 &&
-      endlessFeatureGrade(s) === 0;
+      Array.isArray(w.features);
     if (!cond) {
       ok = false;
       notes.push(`s=${s}`);
@@ -670,7 +694,7 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
   const window0 = endlessDeckWindow(0);
   const window1 = endlessDeckWindow(1600);
   check(
-    'Endless deck window deterministic, gentle < 900 m, zero lift until RC-03',
+    'Endless deck window/slot arcs deterministic (RC-03 populated)',
     ok &&
       noiseOk &&
       near(window0.slotAArc, 1560.8661803789437, 1e-9) &&
@@ -679,9 +703,275 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
       near(endlessSlotJitter(0, 0), 20.8662, 1e-3) &&
       near(endlessSlotJitter(0, 1), 24.7977, 1e-3) &&
       near(endlessSlotJitter(5, 0), 11.3525, 1e-3) &&
-      near(endlessSlotJitter(5, 1), 44.0692, 1e-3),
-    notes.length ? notes.join(',') : `${samples.length} arcs · gentle@420=${endlessDeckWindow(420).gentle} @900=${endlessDeckWindow(900).gentle}`,
+      near(endlessSlotJitter(5, 1), 44.0692, 1e-3) &&
+      window0.features.length >= 2,
+    notes.length ? notes.join(',') : `cycle0 features ${window0.features.length}`,
   );
+}
+
+/* ---- RC-03: pure 0–15 km Endless deck sweep --------------------------- */
+{
+  const SWEEP_M = 15000;
+  const CYCLES = Math.ceil(SWEEP_M / ENDLESS_DECK_PERIOD_M) + 1; // 0..9 + margin
+  const errors = [];
+  const all = [];
+  const jumpStarts = [];
+  const kindCounts = {};
+  let fallbackCount = 0;
+
+  for (let c = 0; c < CYCLES; c++) {
+    const fs = buildEndlessCycleFeatures(c);
+    const a = endlessSlotAFeature(c);
+    if (a && a.fallback !== 'none') fallbackCount++;
+    for (const f of fs) {
+      const verr = validateFeature(f);
+      if (verr.length) errors.push(`${f.id}: ${verr.join(';')}`);
+      all.push(f);
+      kindCounts[f.kind] = (kindCounts[f.kind] ?? 0) + 1;
+      const end = featureEnd(f);
+      const c0 = c * ENDLESS_DECK_PERIOD_M;
+      const winLo = c0 + ENDLESS_DECK_FREE_WINDOW_START_M + ENDLESS_DECK_EDGE_MARGIN_M; // 1520
+      const winHi = c0 + ENDLESS_DECK_FREE_WINDOW_END_M - ENDLESS_DECK_EDGE_MARGIN_M; // 2280
+      if (f.id.endsWith('-r0')) {
+        if (Math.abs(f.start - ENDLESS_DECK_FIRST_FEATURE_S) > 1e-9) {
+          errors.push('intro roller not at 420');
+        }
+        if (end > c0 + ENDLESS_DECK_BRIDGE_PHASE_M - BRIDGE_CLEARANCE_M) {
+          errors.push('intro roller violates first bridge clearance');
+        }
+      } else {
+        if (f.start < winLo - 1e-6) errors.push(`${f.id} starts before margined window ${f.start.toFixed(1)} < ${winLo}`);
+        if (end > winHi + 1e-6) errors.push(`${f.id} ends after margined window ${end.toFixed(1)} > ${winHi}`);
+      }
+      // Bridge span + 80 m clearance (absolute bridge interval this cycle).
+      const bridgeLo = c0 + ENDLESS_DECK_BRIDGE_PHASE_M - BRIDGE_CLEARANCE_M; // 680
+      const bridgeHi =
+        c0 + ENDLESS_DECK_BRIDGE_PHASE_M + ENDLESS_DECK_BRIDGE_SPAN_M + BRIDGE_CLEARANCE_M; // 1520
+      if (f.start < bridgeHi && end > bridgeLo) {
+        errors.push(`${f.id} overlaps bridge clearance [${bridgeLo},${bridgeHi}]`);
+      }
+      if ((f.kind === 'crest' || f.kind === 'tabletop') && f.start < SWEEP_M) {
+        jumpStarts.push({ c, start: f.start, kind: f.kind });
+      }
+    }
+  }
+
+  // Global footprint overlap across cycle boundaries (tails cross 1600).
+  const sorted = [...all].sort((p, q) => p.start - q.start);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    if (cur.start < featureEnd(prev) - 1e-6) {
+      errors.push(`overlap ${prev.id} [${prev.start.toFixed(1)},${featureEnd(prev).toFixed(1)}] vs ${cur.id} [${cur.start.toFixed(1)},${featureEnd(cur).toFixed(1)}]`);
+    }
+  }
+
+  // Exactly one guaranteed Slot A jump-grade per cycle whose slot is < 15 km.
+  let guaranteed = 0;
+  for (let c = 0; c < CYCLES; c++) {
+    const a = endlessSlotAFeature(c);
+    if (!a) {
+      errors.push(`cycle ${c}: Slot A missing`);
+      continue;
+    }
+    if (a.feature.kind !== 'crest' && a.feature.kind !== 'tabletop') {
+      errors.push(`cycle ${c}: Slot A is ${a.feature.kind}, not jump-grade`);
+    }
+    if (a.feature.start < SWEEP_M) guaranteed++;
+  }
+  // Cycles 0..8 Slot A starts are < 15000 (cycle 9 starts ~15990).
+  if (guaranteed !== 9) errors.push(`expected 9 guaranteed jumps <15 km, got ${guaranteed}`);
+
+  // First 900 m: only the gentle 420 m roller; lift stays roller-sized.
+  const early = all.filter((f) => f.start < ENDLESS_DECK_GENTLE_UNTIL_M);
+  if (early.length !== 1 || early[0].kind !== 'roller') {
+    errors.push(`first 900 m must contain only the 420 roller, got ${early.map((f) => f.id).join(',')}`);
+  }
+  let earlyMaxLift = 0;
+  for (let s = 0; s < ENDLESS_DECK_GENTLE_UNTIL_M; s += 1) {
+    const l = endlessFeatureLift(s);
+    if (!Number.isFinite(l)) errors.push(`non-finite lift at ${s}`);
+    if (l < -1e-9) errors.push(`negative lift before 900 at ${s}`);
+    earlyMaxLift = Math.max(earlyMaxLift, l);
+  }
+  if (earlyMaxLift > 1.0 + 1e-6) errors.push(`early lift ${earlyMaxLift} exceeds gentle roller cap`);
+
+  // Full 0–15 km lift/grade sweep: finite, bounded, zero inside bridge zones.
+  let maxLift = 0;
+  let maxGrade = 0;
+  for (let s = 0; s <= SWEEP_M; s += 1) {
+    const l = endlessFeatureLift(s);
+    const g = endlessFeatureGrade(s);
+    if (!Number.isFinite(l) || !Number.isFinite(g)) {
+      errors.push(`non-finite deck value at ${s}`);
+      break;
+    }
+    maxLift = Math.max(maxLift, Math.abs(l));
+    maxGrade = Math.max(maxGrade, Math.abs(g));
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    const rel = s - c * ENDLESS_DECK_PERIOD_M;
+    if (rel >= 680 && rel <= 1520 && Math.abs(l) > 1e-9) {
+      errors.push(`deck lift ${l} inside bridge clearance at s=${s} rel=${rel}`);
+    }
+  }
+  if (maxLift > 5.0 + 1e-6) errors.push(`deck lift ${maxLift} exceeds 5 m vocabulary cap`);
+  if (maxGrade > 0.14 + 1e-3) errors.push(`deck grade ${maxGrade} exceeds 14%`);
+
+  check(
+    'Endless 0–15 km sweep: valid features, no overlaps, bridge windows, gentle intro',
+    errors.length === 0,
+    errors.slice(0, 4).join(' | ') ||
+      `${all.length} features · jumps ${jumpStarts.length} · kinds ${JSON.stringify(kindCounts)} · maxLift ${maxLift.toFixed(2)} · maxGrade ${maxGrade.toFixed(3)} · fallbacks ${fallbackCount}`,
+  );
+}
+
+/* ---- RC-03: lift/grade match feature profiles + determinism ---------- */
+{
+  let ok = true;
+  const notes = [];
+  // Sample across several cycles including feature interiors and boundaries.
+  for (let s = 0; s <= 12000; s += 0.5) {
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    let expectedLift = 0;
+    let expectedGrade = 0;
+    for (const cc of c > 0 ? [c - 1, c] : [c]) {
+      for (const f of endlessDeck.cycleFeatures(cc)) {
+        const u = s - f.start;
+        const L = featureFootprint(f);
+        if (u > 0 && u < L) {
+          expectedLift += evaluateFeatureLift(f, s);
+          expectedGrade += evaluateFeatureGrade(f, s);
+        }
+      }
+    }
+    if (Math.abs(endlessFeatureLift(s) - expectedLift) > 1e-9) {
+      ok = false;
+      notes.push(`lift mismatch @${s}`);
+      break;
+    }
+    if (Math.abs(endlessFeatureGrade(s) - expectedGrade) > 1e-9) {
+      ok = false;
+      notes.push(`grade mismatch @${s}`);
+      break;
+    }
+  }
+  const h1 = endlessDeckHash();
+  const h2 = endlessDeckHash();
+  const lA = endlessFeatureLift(4321.25);
+  const lB = endlessFeatureLift(4321.25);
+  const gA = endlessFeatureGrade(9876.5);
+  const gB = endlessFeatureGrade(9876.5);
+  check(
+    'Endless lift/grade equal summed profiles; hash+values deterministic',
+    ok && h1 === h2 && lA === lB && gA === gB && /^[0-9a-f]{16}$/.test(h1),
+    notes[0] || `hash ${h1} · lift@4321 ${r(lA, 4)} · grade@9876 ${r(gA, 5)}`,
+  );
+}
+
+/* ---- RC-03: deterministic curvature fallback chain -------------------- */
+{
+  // Harsh curvature fails every jump straightness rule -> whoops last resort.
+  const harsh = endlessSlotAFeature(2, () => 0.01);
+  const harshOk =
+    harsh !== null &&
+    harsh.feature.kind === 'whoops' &&
+    harsh.fallback === 'crest-to-whoops' &&
+    harsh.feature.start > 0;
+  // 0.0016/m fails the tabletop 0.0015 cap and the 8°/110 m crest heading
+  // check under constant curvature, so the chain still resolves to whoops.
+  const mid = endlessSlotAFeature(4, () => 0.0016);
+  const midOk = mid !== null && (mid.feature.kind === 'crest' || mid.feature.kind === 'whoops');
+  // Same input -> same output (deterministic fallback).
+  const again = endlessSlotAFeature(2, () => 0.01);
+  const stable =
+    harsh && again && harsh.feature.id === again.feature.id && harsh.feature.start === again.feature.start;
+  // Canonical road curvature stays below the crest landing cap globally.
+  let maxK = 0;
+  for (let s = 0; s <= 15000; s += 2) maxK = Math.max(maxK, Math.abs(endlessRoadCurvature(s)));
+  const curvatureOk = maxK < LANDING_ZONE_MAX_CURVATURE;
+  // Straightness helper sanity: a long straight passes; a tight arc fails.
+  const straight = endlessStraightness(0, 110, { curvatureAt: () => 0 });
+  const curved = endlessStraightness(0, 110, { curvatureAt: () => 0.01 });
+  check(
+    'Endless curvature fallback deterministic (tabletop→crest→whoops)',
+    harshOk && midOk && stable && curvatureOk && straight.straight && !curved.straight,
+    `harsh=${harsh?.feature.kind}/${harsh?.fallback} mid=${mid?.feature.kind}/${mid?.fallback} maxK=${maxK.toFixed(5)}`,
+  );
+}
+
+/* ---- RC-03: shared vertical-overlap rule (airborne over traffic) ------ */
+{
+  // Traffic car collider: y = road surface, height 1.45 -> roof y+1.45.
+  const traffic = { y: 10, height: 1.45 };
+  const span = colliderVerticalSpan(traffic);
+  const grounded = verticalSpansOverlap(10.5, span.min, span.max); // chassis near road
+  const airborneClear = verticalSpansOverlap(13.2, span.min, span.max); // body bottom 12.25 > roof 11.45
+  const landingHit = verticalSpansOverlap(11.2, span.min, span.max); // descending into roof
+  const explicit = colliderVerticalSpan({ yMin: 9, yMax: 12 });
+  const explicitOk = explicit.min === 9 && explicit.max === 12;
+  check(
+    'Vertical span rule: grounded/landing collide, airborne clears roof',
+    span.min === 10 && near(span.max, 11.45) && grounded && !airborneClear && landingHit && explicitOk,
+    `grounded=${grounded} clear=${airborneClear} landing=${landingHit}`,
+  );
+}
+
+/* ---- RC-03: multiplayer-flat shared path (esbuild-bundled) ---------- */
+{
+  const { build } = await import('esbuild');
+  const entry = [
+    "export { endlessRoadPoseAtInto, endlessProgressAtInto, endlessPathLift, bridgeLift, makeEndlessRoadPose, makeEndlessRoadProgress } from './src/shared/endless-path.ts';",
+    "export { trackPoseAtInto, HIGHWAY_GRID_SLOTS } from './src/shared/track.ts';",
+    "export { endlessFeatureLift } from './src/shared/road-character.ts';",
+  ].join('\n');
+  const out = await build({
+    stdin: { contents: entry, resolveDir: QA_ROOT, loader: 'ts' },
+    bundle: true,
+    format: 'esm',
+    write: false,
+    logLevel: 'error',
+  });
+  const shared = await import(
+    `data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`
+  );
+  let poseDelta = 0;
+  let optDelta = 0;
+  let trackDelta = 0;
+  const pose = shared.makeEndlessRoadPose();
+  for (let s = -60; s <= 5000; s += 3) {
+    shared.endlessRoadPoseAtInto(s, 2.083, pose);
+    const flat = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 2.083, flat, { verticalFeatures: false });
+    poseDelta = Math.max(poseDelta, Math.abs(pose.roadY - flat.roadY));
+    const vert = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 2.083, vert, { verticalFeatures: true });
+    optDelta = Math.max(optDelta, Math.abs(vert.roadY - pose.roadY));
+  }
+  const tp = { s: 0, x: 0, y: 0, z: 0, yaw: 0, tx: 0, tz: 1, rx: 1, rz: 0 };
+  for (let s = -60; s <= 5000; s += 7) {
+    shared.trackPoseAtInto('highway', 3000, s, tp);
+    const fp = shared.makeEndlessRoadPose();
+    shared.endlessRoadPoseAtInto(s, 0, fp);
+    trackDelta = Math.max(trackDelta, Math.abs(tp.y - fp.roadY));
+  }
+  const gridFlat = shared.HIGHWAY_GRID_SLOTS.every((g) => Number.isFinite(g.y));
+  check(
+    'MP highway shared path stays flat (deck opt-in only; track adapter unchanged)',
+    poseDelta === 0 && trackDelta < 1e-6 && optDelta > 1.5 && gridFlat,
+    `default-vs-flat Δ${poseDelta.toExponential(1)} · track Δ${trackDelta.toExponential(1)} · opt-in Δ${optDelta.toFixed(2)} m`,
+  );
+}
+
+/* Pure-only gate: `QA_AIRTIME_PURE=1 node scripts/qa-airtime.mjs` runs the
+   Node contract/sweep checks without launching Chromium. */
+if (process.env.QA_AIRTIME_PURE === '1') {
+  const pureFailed = checks.filter((c) => !c.ok);
+  if (pureFailed.length) {
+    console.log('--- failed pure checks ---');
+    for (const c of pureFailed) console.log(`FAIL ${c.name} — ${c.detail}`);
+  }
+  console.log(`AIRTIME PURE QA — ${checks.length} checks, ${pureFailed.length} failed`);
+  process.exit(pureFailed.length ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1735,27 +2025,209 @@ try {
     `hp=${cliffInvuln.hpAtLanding}/${cliffInvuln.hp0} scrub=${cliffInvuln.scrub} spikes=${cliffInvuln.impactSpikes}`,
   );
 
-  /* ---- Endless mode exposes the deck skeleton through airtimeDebug ---- */
+  /* ---- RC-03: Endless seeded deck through airtimeDebug + debug hooks ---- */
   const endlessDbg = await page.evaluate(() => {
     const HD = window.__HD__;
     HD.setAirtimeProfile(null);
     HD.endlessStart(0, 5);
     const d0 = HD.airtimeDebug();
     const s = HD.snapshot();
-    return { d0, world: d0.world, deck: d0.endlessDeck, deckHash: d0.endlessDeckHash, endless: s.endless.active };
+    return {
+      d0,
+      world: d0.world,
+      deck: d0.endlessDeck,
+      deckHash: d0.endlessDeckHash,
+      endless: s.endless.active,
+      state: s.endless,
+    };
   });
   check(
-    'airtimeDebug in Endless reports deck window/hash with zero lift (skeleton)',
+    'airtimeDebug in solo Endless reports the RC-03 deck window/hash and zero lift at s=0',
     endlessDbg.world === 'endless' &&
       endlessDbg.deck !== null &&
       endlessDbg.deck.cycle === 0 &&
       endlessDbg.deck.gentle === true &&
-      endlessDbg.deck.features.length === 0 &&
-      endlessDbg.deckHash === 'e59fe6ea8e75e5fa' &&
+      endlessDbg.deck.features.length === 3 &&
+      endlessDbg.deckHash === 'b8bd7faadfba3244' &&
       endlessDbg.d0.lift === 0 &&
       endlessDbg.d0.grade === 0 &&
-      endlessDbg.d0.catalogHash === null,
-    JSON.stringify({ deckHash: endlessDbg.deckHash, gentle: endlessDbg.deck?.gentle, features: endlessDbg.deck?.features?.length }),
+      endlessDbg.d0.catalogHash === null &&
+      endlessDbg.d0.verticalEnabled === true &&
+      endlessDbg.state.verticalFeatures === true &&
+      endlessDbg.state.deckHash === 'b8bd7faadfba3244' &&
+      endlessDbg.state.deckFeatures === 3,
+    JSON.stringify({
+      deckHash: endlessDbg.deckHash,
+      features: endlessDbg.deck?.features?.length,
+      state: {
+        deckHash: endlessDbg.state.deckHash,
+        deckFeatures: endlessDbg.state.deckFeatures,
+        vf: endlessDbg.state.verticalFeatures,
+      },
+    }),
+  );
+
+  const endlessCrest = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const d0 = HD.airtimeDebug();
+    const f = d0.endlessDeck.features.find((x) => x.kind === 'crest' || x.kind === 'tabletop');
+    if (!f) return null;
+    const apexS = f.start + f.ramp + f.top * 0.5 + 0.01;
+    HD.endlessJump(apexS, 0);
+    const d = HD.airtimeDebug();
+    const sn = HD.snapshot();
+    const at = HD.endlessDeckAt(apexS);
+    const off = HD.endlessVerticalFeatures(false);
+    const dOff = HD.airtimeDebug();
+    const atOff = HD.endlessDeckAt(apexS);
+    const snOff = HD.snapshot();
+    const on = HD.endlessVerticalFeatures(true);
+    const dOn = HD.airtimeDebug();
+    const atOn = HD.endlessDeckAt(apexS);
+    const cars = HD.trafficCars(false);
+    const heightRows = cars.slice(0, 8).map((c) => ({
+      s: c.s,
+      dy: Math.abs((c.y ?? 0) - HD.heightAt(c.x, c.z)),
+      y: c.y ?? null,
+    }));
+    return {
+      feature: f,
+      apexS,
+      lift: d.lift,
+      grade: d.grade,
+      activeId: d.feature?.id ?? null,
+      activeKind: d.feature?.kind ?? null,
+      verticalEnabled: d.verticalEnabled,
+      stateLift: sn.endless.featureLift,
+      stateVertical: sn.endless.verticalFeatures,
+      pos: sn.pos,
+      heightAtCar: d.heightAtCar,
+      at,
+      off,
+      dOffLift: dOff.lift,
+      dOffGrade: dOff.grade,
+      dOffActive: dOff.feature,
+      dOffVertical: dOff.verticalEnabled,
+      atOffLift: atOff.lift,
+      atOffCanonical: atOff.canonicalLift,
+      offStateLift: snOff.endless.featureLift,
+      offStateVertical: snOff.endless.verticalFeatures,
+      on,
+      dOnLift: dOn.lift,
+      atOnLift: atOn.lift,
+      cars: cars.length,
+      heightRows,
+    };
+  });
+  check(
+    'Endless crest reports active deck feature/lift and car lands on lifted road',
+    endlessCrest !== null &&
+      endlessCrest.lift > 0.5 &&
+      endlessCrest.lift === endlessCrest.at.lift &&
+      Math.abs(endlessCrest.lift - endlessCrest.at.canonicalLift) < 0.08 &&
+      endlessCrest.activeId === endlessCrest.feature.id &&
+      endlessCrest.activeKind === endlessCrest.feature.kind &&
+      endlessCrest.verticalEnabled === true &&
+      endlessCrest.stateVertical === true &&
+      Math.abs(endlessCrest.stateLift - endlessCrest.lift) < 0.01 &&
+      Number.isFinite(endlessCrest.pos[1]) &&
+      Number.isFinite(endlessCrest.heightAtCar) &&
+      endlessCrest.pos.slice(0, 3).every((v) => Number.isFinite(v)),
+    JSON.stringify({
+      s: +(endlessCrest?.apexS ?? 0).toFixed(1),
+      lift: endlessCrest?.lift,
+      active: endlessCrest?.activeId,
+      pos: endlessCrest?.pos,
+      carY: endlessCrest?.heightAtCar,
+    }),
+  );
+  check(
+    'Endless vertical deck gate off (MP-flat path) zeroes lift/active and restores cleanly',
+    endlessCrest !== null &&
+      endlessCrest.off.enabled === false &&
+      endlessCrest.dOffLift === 0 &&
+      endlessCrest.dOffGrade === 0 &&
+      endlessCrest.dOffActive === null &&
+      endlessCrest.dOffVertical === false &&
+      endlessCrest.atOffLift === 0 &&
+      Math.abs(endlessCrest.atOffCanonical - endlessCrest.at.canonicalLift) < 1e-9 &&
+      endlessCrest.offStateLift === 0 &&
+      endlessCrest.offStateVertical === false &&
+      endlessCrest.on.enabled === true &&
+      Math.abs(endlessCrest.dOnLift - endlessCrest.lift) < 0.01 &&
+      Math.abs(endlessCrest.atOnLift - endlessCrest.lift) < 0.01,
+    JSON.stringify({
+      off: endlessCrest?.dOffLift,
+      canonical: endlessCrest?.atOffCanonical,
+      on: endlessCrest?.dOnLift,
+    }),
+  );
+  check(
+    'Endless traffic y follows the lifted road height at a crest',
+    endlessCrest !== null &&
+      endlessCrest.cars > 0 &&
+      endlessCrest.heightRows.length > 0 &&
+      endlessCrest.heightRows.every((row) => Number.isFinite(row.dy) && row.dy <= 0.06),
+    JSON.stringify({
+      cars: endlessCrest?.cars,
+      maxDy: endlessCrest ? Math.max(...endlessCrest.heightRows.map((r) => r.dy)).toFixed(4) : null,
+    }),
+  );
+
+  const endlessSweep = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const rows = [];
+    for (let s = 1500; s <= 2350; s += 50) {
+      HD.endlessJump(s, 0);
+      const d = HD.airtimeDebug();
+      const sn = HD.snapshot();
+      const at = HD.endlessDeckAt(s);
+      rows.push({
+        s,
+        lift: d.lift,
+        grade: d.grade,
+        posY: sn.pos[1],
+        x: sn.pos[0],
+        z: sn.pos[2],
+        finite:
+          Number.isFinite(d.lift) &&
+          Number.isFinite(d.grade) &&
+          Number.isFinite(sn.pos[1]) &&
+          Number.isFinite(sn.pos[0]) &&
+          Number.isFinite(sn.pos[2]) &&
+          Number.isFinite(d.heightAtCar),
+        active: d.feature?.id ?? null,
+        canonical: at.canonicalLift,
+        enabled: at.enabled,
+        stateLift: sn.endless.featureLift,
+        stateCycle: sn.endless.deckCycle,
+        stateFeatures: sn.endless.deckFeatures,
+      });
+    }
+    return rows;
+  });
+  const sweepOk =
+    endlessSweep.length === 18 &&
+    endlessSweep.every(
+      (r) =>
+        r.finite &&
+        r.enabled === true &&
+        Math.abs(r.lift - r.canonical) < 1e-3 &&
+        Math.abs(r.lift - r.stateLift) < 0.01 &&
+        r.stateFeatures >= 1,
+    ) &&
+    endlessSweep.some((r) => r.active !== null) &&
+    endlessSweep.some((r) => r.lift > 1.5) &&
+    endlessSweep.some((r) => r.lift < 0) === false;
+  check(
+    'Endless jump-window teleport sweep: finite pose/lift, features reported, no NaN',
+    sweepOk,
+    JSON.stringify({
+      samples: endlessSweep.length,
+      maxLift: +Math.max(...endlessSweep.map((r) => r.lift)).toFixed(2),
+      active: endlessSweep.filter((r) => r.active).length,
+      cycles: [...new Set(endlessSweep.map((r) => r.stateCycle))],
+    }),
   );
 } catch (err) {
   check('browser probe run completed', false, String(err?.message ?? err).split('\n')[0]);

@@ -8,8 +8,10 @@
  * Feature lift is a vertical-only delta added to the base road height at arc
  * `s`, using a quintic smootherstep envelope that starts and ends at
  * Δ = 0 and Δ′ = 0 (no horizontal geometry change). The Free Roam catalog is
- * intentionally EMPTY until RC-02; the Endless deck is a deterministic
- * skeleton (no authored features yet) until RC-03.
+ * intentionally EMPTY until RC-02; the Endless deck (RC-03) is a fully
+ * deterministic seeded feature deck: every feature is a pure function of
+ * cycle/slot hashes and the canonical `endlessRoadCurvature` field, so the
+ * road at arc `s` is identical across saves, reloads, workers and QA.
  */
 
 /* ------------------------------------------------------------------ */
@@ -630,7 +632,11 @@ export const ROAD_CATALOG: readonly RoadFeature[] = Object.freeze([
 /* Endless feature deck skeleton (RC-03 authors the seeded features)   */
 /* ------------------------------------------------------------------ */
 
-export const ENDLESS_DECK_VERSION = 1;
+/**
+ * Deck content version. Bumped from 1 (RC-01 empty skeleton) to 2 for the
+ * RC-03 authored seeded deck; the hash below pins the generated catalog.
+ */
+export const ENDLESS_DECK_VERSION = 2;
 export const ENDLESS_DECK_SEED = 0x5eed1a7e;
 export const ENDLESS_DECK_PERIOD_M = 1600;
 export const ENDLESS_DECK_BRIDGE_PHASE_M = 760;
@@ -646,6 +652,30 @@ export const ENDLESS_DECK_GENTLE_UNTIL_M = 900;
 export const ENDLESS_DECK_SLOT_A_OFFSET_M = 1540;
 export const ENDLESS_DECK_SLOT_B_OFFSET_M = 1960;
 export const ENDLESS_DECK_SLOT_JITTER_M = 60;
+/**
+ * Landing-zone lengths enforced by the deck (plan §2/§4.2). Crests need
+ * 70–110 m of straight landing; tabletops 150–180 m. The deck uses the
+ * conservative top of the crest band and the low end of the tabletop band
+ * so every zone still fits the 760 m free window with Slot B clear.
+ */
+export const ENDLESS_CREST_LANDING_M = 110;
+export const ENDLESS_TABLETOP_LANDING_M = 150;
+/** Short settle/clearance tail required after non-jump Slot B features. */
+export const ENDLESS_SETTLE_ZONE_M = 30;
+/** Minimum longitudinal gap between the Slot A footprint end and Slot B. */
+export const ENDLESS_SLOT_GAP_M = 60;
+/** First gentle roller shape (fixed, slot 0 only). */
+export const ENDLESS_FIRST_ROLLER = Object.freeze({
+  start: ENDLESS_DECK_FIRST_FEATURE_S,
+  height: 0.7,
+  ramp: 40,
+  top: 0,
+  down: 40,
+});
+/** Number of cycles covered by the pinned deck hash (0..16 km). */
+export const ENDLESS_DECK_HASH_CYCLES = 10;
+/** Bounded per-deck cycle-feature cache (hot lookups touch ≤ 2 cycles). */
+export const ENDLESS_DECK_CACHE_CYCLES = 48;
 
 export const ENDLESS_DECK = Object.freeze({
   version: ENDLESS_DECK_VERSION,
@@ -661,9 +691,12 @@ export const ENDLESS_DECK = Object.freeze({
   slotAOffsetM: ENDLESS_DECK_SLOT_A_OFFSET_M,
   slotBOffsetM: ENDLESS_DECK_SLOT_B_OFFSET_M,
   slotJitterM: ENDLESS_DECK_SLOT_JITTER_M,
+  crestLandingM: ENDLESS_CREST_LANDING_M,
+  tabletopLandingM: ENDLESS_TABLETOP_LANDING_M,
+  settleZoneM: ENDLESS_SETTLE_ZONE_M,
+  slotGapM: ENDLESS_SLOT_GAP_M,
+  hashCycles: ENDLESS_DECK_HASH_CYCLES,
 });
-
-const EMPTY_FEATURES: readonly RoadFeature[] = Object.freeze([]);
 
 export interface EndlessDeckWindow {
   s: number;
@@ -677,7 +710,7 @@ export interface EndlessDeckWindow {
   /** Deterministic nominal slot start arcs for this cycle. */
   slotAArc: number;
   slotBArc: number;
-  /** Authored deck features in this cycle (EMPTY until RC-03). */
+  /** Authored deck features generated for this cycle (roller + A + B). */
   features: readonly RoadFeature[];
 }
 
@@ -703,39 +736,549 @@ export function endlessSlotJitter(cycle: number, slot: 0 | 1): number {
   return endlessDeckNoise(cycle, slot) * ENDLESS_DECK_SLOT_JITTER_M;
 }
 
+/* ------------------------------------------------------------------ */
+/* Canonical curvature + straightness (deck fallback rules)           */
+/* ------------------------------------------------------------------ */
+
+function deckCubicSmooth(a: number, b: number, x: number): number {
+  const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a);
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Pure Endless feature-deck window for arc `s`. RC-01 skeleton: computes the
- * deterministic cycle/free-window/slot positions, with no authored features
- * (and therefore zero lift/grade) until RC-03 fills the deck.
+ * Canonical Endless curvature field (1/m). The exact field the centreline is
+ * integrated from in `src/shared/endless-path.ts`; it lives here in RC-03 so
+ * the seeded deck can validate straightness with zero setup and no import
+ * cycle. `endless-path.ts` re-exports it as `roadCurvature`.
+ *
+ * The field is bounded by the sum of its amplitudes:
+ * |κ| ≤ 0.00085 + 0.0005 + 0.00028 = 0.00163 (measured max over 0–15 km is
+ * ≈ 0.00114), which is below the crest landing limit (0.0022); integrated
+ * heading over any 110 m crest landing zone is therefore ≤ ~7.2° < 8°.
  */
-export function endlessDeckWindow(s: number): EndlessDeckWindow {
-  const safeS = Number.isFinite(s) ? s : 0;
-  const cycle = Math.floor(safeS / ENDLESS_DECK_PERIOD_M);
-  const cycleStart = cycle * ENDLESS_DECK_PERIOD_M;
+export function endlessRoadCurvature(s: number): number {
+  const straight =
+    0.28 + 0.72 * deckCubicSmooth(-0.25, 0.35, Math.sin(s * 0.00083 + 1.7));
+  return (
+    (0.00085 * Math.sin(s * 0.00052 + 0.4) +
+      0.0005 * Math.sin(s * 0.00145 + 2.1) +
+      0.00028 * Math.sin(s * 0.0046 + 4.3)) *
+    straight
+  );
+}
+
+/** 8° heading-change limit for landing zones (plan §2). */
+export const LANDING_HEADING_LIMIT_RAD = (8 * Math.PI) / 180;
+
+export interface EndlessStraightness {
+  start: number;
+  end: number;
+  maxAbsCurvature: number;
+  /** Absolute net heading change ∫κ ds across [start, end] (rad). */
+  headingChange: number;
+  curvatureLimit: number;
+  headingLimitRad: number;
+  curvatureOk: boolean;
+  headingOk: boolean;
+  straight: boolean;
+}
+
+/**
+ * Numerically integrate the canonical curvature over [start, end] (midpoint
+ * rule, 2 m steps) and report the max |κ| and net heading change. Pure and
+ * deterministic; `curvatureAt` may be injected for fallback tests.
+ */
+export function endlessStraightness(
+  start: number,
+  end: number,
+  options?: {
+    curvatureLimit?: number;
+    headingLimitRad?: number;
+    stepM?: number;
+    curvatureAt?: (s: number) => number;
+  },
+): EndlessStraightness {
+  const curvatureAt = options?.curvatureAt ?? endlessRoadCurvature;
+  const curvatureLimit = options?.curvatureLimit ?? LANDING_ZONE_MAX_CURVATURE;
+  const headingLimitRad = options?.headingLimitRad ?? LANDING_HEADING_LIMIT_RAD;
+  const stepM = options?.stepM && options.stepM > 0 ? options.stepM : 2;
+  const a = Number.isFinite(start) ? start : 0;
+  const b = Number.isFinite(end) && end > a ? end : a;
+  let maxK = 0;
+  let heading = 0;
+  for (let s = a; s < b; ) {
+    const s2 = Math.min(s + stepM, b);
+    const mid = (s + s2) * 0.5;
+    const k = curvatureAt(mid);
+    if (Number.isFinite(k)) {
+      const ak = Math.abs(k);
+      if (ak > maxK) maxK = ak;
+      heading += k * (s2 - s);
+    }
+    s = s2;
+  }
+  const headingChange = Math.abs(heading);
+  const curvatureOk = maxK <= curvatureLimit + 1e-9;
+  const headingOk = headingChange <= headingLimitRad + 1e-9;
   return {
-    s: safeS,
-    cycle,
-    cycleStart,
-    cycleEnd: cycleStart + ENDLESS_DECK_PERIOD_M,
-    freeWindowStart: cycleStart + ENDLESS_DECK_FREE_WINDOW_START_M,
-    freeWindowEnd: cycleStart + ENDLESS_DECK_FREE_WINDOW_END_M,
-    gentle: safeS < ENDLESS_DECK_GENTLE_UNTIL_M,
-    slotAArc: cycleStart + ENDLESS_DECK_SLOT_A_OFFSET_M + endlessSlotJitter(cycle, 0),
-    slotBArc: cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M + endlessSlotJitter(cycle, 1),
-    features: EMPTY_FEATURES,
+    start: a,
+    end: b,
+    maxAbsCurvature: maxK,
+    headingChange,
+    curvatureLimit,
+    headingLimitRad,
+    curvatureOk,
+    headingOk,
+    straight: curvatureOk && headingOk,
   };
 }
 
-/** Skeleton Endless lift (0 until RC-03 authors the seeded deck). */
-export function endlessFeatureLift(s: number): number {
-  void s;
-  return 0;
+/* ------------------------------------------------------------------ */
+/* Deck shape tables (every shape passes validateFeature)              */
+/* ------------------------------------------------------------------ */
+
+interface DeckShape {
+  kind: RoadFeatureKind;
+  height: number;
+  ramp: number;
+  top: number;
+  down: number;
+  waves?: number;
+  /** Clear landing/settle length required after the footprint (m). */
+  landing: number;
+  /** True for crest/tabletop jump-grade Slot A shapes. */
+  jump: boolean;
 }
 
-/** Skeleton Endless grade (0 until RC-03 authors the seeded deck). */
+/** Slot A crest variants (footprint 60–84 m, peak grades under caps). */
+const CREST_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'crest', height: 2.0, ramp: 28, top: 0, down: 32, landing: ENDLESS_CREST_LANDING_M, jump: true },
+  { kind: 'crest', height: 2.2, ramp: 30, top: 0, down: 38, landing: ENDLESS_CREST_LANDING_M, jump: true },
+  { kind: 'crest', height: 2.4, ramp: 34, top: 0, down: 42, landing: ENDLESS_CREST_LANDING_M, jump: true },
+  { kind: 'crest', height: 2.6, ramp: 38, top: 0, down: 46, landing: ENDLESS_CREST_LANDING_M, jump: true },
+]);
+
+/** Slot A tabletop variants (only used when the landing zone is straight). */
+const TABLETOP_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'tabletop', height: 2.8, ramp: 40, top: 6, down: 55, landing: ENDLESS_TABLETOP_LANDING_M, jump: true },
+  { kind: 'tabletop', height: 3.0, ramp: 42, top: 8, down: 58, landing: ENDLESS_TABLETOP_LANDING_M, jump: true },
+  { kind: 'tabletop', height: 3.2, ramp: 44, top: 8, down: 62, landing: ENDLESS_TABLETOP_LANDING_M, jump: true },
+]);
+
+/** Slot B whoops variants (3–4 waves, 14–22 m wavelength). */
+const WHOOPS_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'whoops', height: 0.8, ramp: 40, top: 0, down: 40, waves: 4, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'whoops', height: 0.7, ramp: 32, top: 0, down: 32, waves: 4, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'whoops', height: 0.7, ramp: 24, top: 0, down: 24, waves: 3, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'whoops', height: 0.9, ramp: 44, top: 0, down: 44, waves: 4, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+]);
+
+/** Slot B dip variants. */
+const DIP_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'dip', height: -0.9, ramp: 24, top: 0, down: 24, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'dip', height: -1.2, ramp: 30, top: 0, down: 30, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'dip', height: -1.3, ramp: 32, top: 0, down: 32, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+]);
+
+/** Slot B roller variants. */
+const ROLLER_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'roller', height: 0.7, ramp: 40, top: 0, down: 40, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'roller', height: 0.8, ramp: 42, top: 0, down: 42, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+  { kind: 'roller', height: 0.9, ramp: 46, top: 0, down: 46, landing: ENDLESS_SETTLE_ZONE_M, jump: false },
+]);
+
+/** Slot B crest variant (the 15% jump-flavoured character slot). */
+const SLOT_B_CREST_SHAPES: readonly DeckShape[] = Object.freeze([
+  { kind: 'crest', height: 1.8, ramp: 28, top: 0, down: 34, landing: 90, jump: true },
+  { kind: 'crest', height: 1.9, ramp: 30, top: 0, down: 36, landing: 90, jump: true },
+]);
+
+/** Hash salts (0/1 are reserved for the pinned slot jitters). */
+const SALT_A_KIND = 10;
+const SALT_A_SHAPE = 11;
+const SALT_B_KIND = 12;
+const SALT_B_SHAPE = 13;
+
+/** Slot A kind roll thresholds (plan §4.2: crest 55 / tabletop 25 / rest). */
+const SLOT_A_TABLETOP_LO = 0.55;
+const SLOT_A_TABLETOP_HI = 0.8;
+/** Slot B kind roll thresholds (whoops 35 / dip 25 / roller 25 / crest 15). */
+const SLOT_B_WHOOPS = 0.35;
+const SLOT_B_DIP = 0.6;
+const SLOT_B_ROLLER = 0.85;
+
+function pickShape(table: readonly DeckShape[], cycle: number, salt: number): DeckShape {
+  const r = endlessDeckNoise(cycle, salt);
+  return table[Math.min(table.length - 1, Math.floor(r * table.length))];
+}
+
+function makeDeckFeature(id: string, start: number, shape: DeckShape): RoadFeature {
+  const f: RoadFeature = {
+    id,
+    kind: shape.kind,
+    splineId: '',
+    start,
+    ramp: shape.ramp,
+    top: shape.top,
+    down: shape.down,
+    height: shape.height,
+    source: 'endless',
+  };
+  if (shape.waves !== undefined) f.waves = shape.waves;
+  return f;
+}
+
+/** Landing/settle length the deck requires after `f` (from its shape). */
+export function endlessFeatureLandingM(feature: RoadFeature): number {
+  if (feature.kind === 'tabletop') return ENDLESS_TABLETOP_LANDING_M;
+  if (feature.kind === 'crest') return feature.height >= 2.0 ? ENDLESS_CREST_LANDING_M : 90;
+  return ENDLESS_SETTLE_ZONE_M;
+}
+
+export type EndlessSlotAFallback = 'none' | 'tabletop-to-crest' | 'crest-to-whoops';
+
+export interface EndlessSlotAResult {
+  feature: RoadFeature;
+  fallback: EndlessSlotAFallback;
+  /** Straightness measured over the chosen feature + landing zone. */
+  straightness: EndlessStraightness;
+}
+
+/**
+ * Deterministic Slot A builder: always resolves to a jump-grade feature on
+ * the canonical road. A hashed tabletop candidate is only kept when its
+ * full landing zone is straight; otherwise the same slot deterministically
+ * falls back to a validated crest. A last-resort whoops (no long landing
+ * requirement) exists for a hypothetical curvature field where no crest
+ * fits; the canonical field never reaches it (see curvature bound).
+ */
+export function endlessSlotAFeature(
+  cycle: number,
+  curvatureAt: (s: number) => number = endlessRoadCurvature,
+): EndlessSlotAResult | null {
+  const c = Math.trunc(Number.isFinite(cycle) ? cycle : 0);
+  const cycleStart = c * ENDLESS_DECK_PERIOD_M;
+  const start = cycleStart + ENDLESS_DECK_SLOT_A_OFFSET_M + endlessSlotJitter(c, 0);
+  const roll = endlessDeckNoise(c, SALT_A_KIND);
+  const wantsTabletop = roll >= SLOT_A_TABLETOP_LO && roll < SLOT_A_TABLETOP_HI;
+
+  const tryJump = (shape: DeckShape): EndlessSlotAResult | null => {
+    const feature = makeDeckFeature(`endless-c${c}-a`, start, shape);
+    if (validateFeature(feature).length > 0) return null;
+    const end = featureEnd(feature);
+    const landing = shape.landing;
+    const whole = endlessStraightness(start, end + landing, {
+      curvatureLimit:
+        shape.kind === 'tabletop' ? TABLETOP_MAX_CURVATURE : LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    const land = endlessStraightness(end, end + landing, {
+      curvatureLimit:
+        shape.kind === 'tabletop' ? TABLETOP_MAX_CURVATURE : LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    if (!whole.curvatureOk || !land.headingOk) return null;
+    return { feature, fallback: 'none', straightness: whole };
+  };
+
+  if (wantsTabletop) {
+    const preferred = pickShape(TABLETOP_SHAPES, c, SALT_A_SHAPE);
+    const ordered = [preferred, ...TABLETOP_SHAPES.filter((s) => s !== preferred)];
+    for (const shape of ordered) {
+      const got = tryJump(shape);
+      if (got) return { ...got, fallback: 'none' };
+    }
+    // Tabletop failed straightness/validation: deterministic crest fallback.
+    const crest = endlessSlotACrest(c, start, curvatureAt);
+    if (crest) return { ...crest, fallback: 'tabletop-to-crest' };
+  } else {
+    const crest = endlessSlotACrest(c, start, curvatureAt);
+    if (crest) return crest;
+  }
+
+  // Last resort: whoops needs no long straight landing zone.
+  const whoopsShape = WHOOPS_SHAPES[0];
+  const wf = makeDeckFeature(`endless-c${c}-a`, start, whoopsShape);
+  if (validateFeature(wf).length === 0) {
+    const st = endlessStraightness(start, featureEnd(wf) + ENDLESS_SETTLE_ZONE_M, {
+      curvatureLimit: LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    return { feature: wf, fallback: 'crest-to-whoops', straightness: st };
+  }
+  return null;
+}
+
+function endlessSlotACrest(
+  cycle: number,
+  start: number,
+  curvatureAt: (s: number) => number,
+): EndlessSlotAResult | null {
+  const preferred = pickShape(CREST_SHAPES, cycle, SALT_A_SHAPE);
+  const ordered = [preferred, ...CREST_SHAPES.filter((s) => s !== preferred)];
+  for (const shape of ordered) {
+    const feature = makeDeckFeature(`endless-c${cycle}-a`, start, shape);
+    if (validateFeature(feature).length > 0) continue;
+    const end = featureEnd(feature);
+    const whole = endlessStraightness(start, end + shape.landing, {
+      curvatureLimit: LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    const land = endlessStraightness(end, end + shape.landing, {
+      curvatureLimit: LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    if (!whole.curvatureOk || !land.headingOk) continue;
+    return { feature, fallback: 'none', straightness: whole };
+  }
+  return null;
+}
+
+export interface EndlessSlotBResult {
+  feature: RoadFeature;
+  /** False when the remaining free window cannot fit the slot. */
+  fits: boolean;
+  reason: string;
+}
+
+/**
+ * Deterministic Slot B builder (whoops/dip/roller/crest mix). The feature is
+ * only emitted when its footprint, its settle/landing tail and the Slot A
+ * landing zone all fit inside the margined free window with the plan's 60 m
+ * gap; otherwise the slot is omitted for that cycle.
+ */
+export function endlessSlotBFeature(
+  cycle: number,
+  slotA: RoadFeature | null,
+  curvatureAt: (s: number) => number = endlessRoadCurvature,
+): EndlessSlotBResult | null {
+  const c = Math.trunc(Number.isFinite(cycle) ? cycle : 0);
+  const cycleStart = c * ENDLESS_DECK_PERIOD_M;
+  const start = cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M + endlessSlotJitter(c, 1);
+  const upper = cycleStart + ENDLESS_DECK_FREE_WINDOW_END_M - ENDLESS_DECK_EDGE_MARGIN_M;
+  const roll = endlessDeckNoise(c, SALT_B_KIND);
+  let table: readonly DeckShape[];
+  if (roll < SLOT_B_WHOOPS) table = WHOOPS_SHAPES;
+  else if (roll < SLOT_B_DIP) table = DIP_SHAPES;
+  else if (roll < SLOT_B_ROLLER) table = ROLLER_SHAPES;
+  else table = SLOT_B_CREST_SHAPES;
+  const shape = pickShape(table, c, SALT_B_SHAPE);
+  const feature = makeDeckFeature(`endless-c${c}-b`, start, shape);
+  if (validateFeature(feature).length > 0) {
+    return { feature, fits: false, reason: 'validation' };
+  }
+  const end = featureEnd(feature);
+  const tail = shape.landing;
+  if (end + tail > upper + 1e-6) {
+    return { feature, fits: false, reason: 'window-end' };
+  }
+  if (slotA) {
+    const aEnd = featureEnd(slotA);
+    if (start - aEnd < ENDLESS_SLOT_GAP_M - 1e-6) {
+      return { feature, fits: false, reason: 'slot-gap' };
+    }
+    const aLandingEnd = aEnd + endlessFeatureLandingM(slotA);
+    if (start < aLandingEnd - 1e-6) {
+      return { feature, fits: false, reason: 'a-landing-zone' };
+    }
+  }
+  // Slot B crests also need a straight landing zone.
+  if (shape.jump) {
+    const land = endlessStraightness(end, end + tail, {
+      curvatureLimit: LANDING_ZONE_MAX_CURVATURE,
+      curvatureAt,
+    });
+    if (!land.straight) return { feature, fits: false, reason: 'b-landing-straightness' };
+  }
+  return { feature, fits: true, reason: 'ok' };
+}
+
+/**
+ * Build every deck feature authored for one cycle: the cycle-0 gentle roller,
+ * guaranteed Slot A and the optional Slot B. Returned array is freshly built
+ * (the deck cache owns it afterwards); order is ascending start arc.
+ */
+export function buildEndlessCycleFeatures(
+  cycle: number,
+  curvatureAt: (s: number) => number = endlessRoadCurvature,
+): RoadFeature[] {
+  const c = Math.trunc(Number.isFinite(cycle) ? cycle : 0);
+  const out: RoadFeature[] = [];
+  /*
+   * The authored deck starts at s = 0: negative cycles are intentionally
+   * empty. The intro roller at 420 m is the one-time "slot 0" feature; a
+   * previous cycle's Slot B tail would otherwise occupy the same pre-first-
+   * bridge region. The multiplayer sprint grid starts slightly negative but
+   * runs with vertical features gated off (see endless-path flat mode).
+   */
+  if (c < 0) return out;
+  if (c === 0) {
+    const roller = makeDeckFeature('endless-c0-r0', ENDLESS_FIRST_ROLLER.start, {
+      kind: 'roller',
+      height: ENDLESS_FIRST_ROLLER.height,
+      ramp: ENDLESS_FIRST_ROLLER.ramp,
+      top: ENDLESS_FIRST_ROLLER.top,
+      down: ENDLESS_FIRST_ROLLER.down,
+      landing: ENDLESS_SETTLE_ZONE_M,
+      jump: false,
+    });
+    if (validateFeature(roller).length === 0) out.push(roller);
+  }
+  const a = endlessSlotAFeature(c, curvatureAt);
+  if (a) out.push(a.feature);
+  const b = endlessSlotBFeature(c, a ? a.feature : null, curvatureAt);
+  if (b && b.fits) out.push(b.feature);
+  out.sort((p, q) => p.start - q.start);
+  return out;
+}
+
+function sumCycleLift(features: readonly RoadFeature[], s: number): number {
+  let sum = 0;
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
+    const u = s - f.start;
+    const L = featureFootprint(f);
+    if (u <= 0 || u >= L) continue;
+    sum += profileLift(f.height, f.ramp, f.top, f.down, u, f.waves ?? 0);
+  }
+  return sum;
+}
+
+function sumCycleGrade(features: readonly RoadFeature[], s: number): number {
+  let sum = 0;
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
+    const u = s - f.start;
+    const L = featureFootprint(f);
+    if (u <= 0 || u >= L) continue;
+    sum += profileGrade(f.height, f.ramp, f.top, f.down, u, f.waves ?? 0);
+  }
+  return sum;
+}
+
+/**
+ * Cached, allocation-light Endless deck. Hot `liftAt`/`gradeAt` calls touch at
+ * most two cached cycle arrays (the current cycle and the previous one, whose
+ * Slot A tail can extend into the next cycle's pre-bridge region); cache
+ * misses build one cycle's ~3 features.
+ */
+export class EndlessFeatureDeck {
+  readonly curvatureAt: (s: number) => number;
+  private readonly cache = new Map<number, RoadFeature[]>();
+
+  constructor(curvatureAt: (s: number) => number = endlessRoadCurvature) {
+    this.curvatureAt = curvatureAt;
+  }
+
+  cycleFeatures(cycle: number): readonly RoadFeature[] {
+    const c = Math.trunc(Number.isFinite(cycle) ? cycle : 0);
+    let list = this.cache.get(c);
+    if (!list) {
+      list = buildEndlessCycleFeatures(c, this.curvatureAt);
+      this.cache.set(c, list);
+      if (this.cache.size > ENDLESS_DECK_CACHE_CYCLES) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest !== undefined) this.cache.delete(oldest);
+      }
+    }
+    return list;
+  }
+
+  /** Invalidate cached cycles (QA only; the canonical deck never changes). */
+  clearCache(): void {
+    this.cache.clear();
+  }
+
+  /**
+   * Active feature at arc `s` (or null). Inspects the current cycle plus the
+   * previous cycle, whose Slot A/B footprints can cross the 1,600 m boundary.
+   */
+  activeAt(s: number): RoadFeature | null {
+    if (!Number.isFinite(s)) return null;
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    const cur = this.cycleFeatures(c);
+    for (let i = 0; i < cur.length; i++) {
+      const f = cur[i];
+      const u = s - f.start;
+      if (u > 0 && u < featureFootprint(f)) return f;
+    }
+    if (c > 0) {
+      const prev = this.cycleFeatures(c - 1);
+      for (let i = 0; i < prev.length; i++) {
+        const f = prev[i];
+        const u = s - f.start;
+        if (u > 0 && u < featureFootprint(f)) return f;
+      }
+    }
+    return null;
+  }
+
+  liftAt(s: number): number {
+    if (!Number.isFinite(s)) return 0;
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    let sum = sumCycleLift(this.cycleFeatures(c), s);
+    // Previous cycle's Slot A/B tails can extend into this cycle before the
+    // bridge phase (rel 760); skip the lookup once past that point. Cycle 0
+    // has no authored predecessor (intro roller owns the pre-bridge region).
+    if (c > 0 && s - c * ENDLESS_DECK_PERIOD_M < ENDLESS_DECK_BRIDGE_PHASE_M) {
+      sum += sumCycleLift(this.cycleFeatures(c - 1), s);
+    }
+    return sum;
+  }
+
+  gradeAt(s: number): number {
+    if (!Number.isFinite(s)) return 0;
+    const c = Math.floor(s / ENDLESS_DECK_PERIOD_M);
+    let sum = sumCycleGrade(this.cycleFeatures(c), s);
+    if (c > 0 && s - c * ENDLESS_DECK_PERIOD_M < ENDLESS_DECK_BRIDGE_PHASE_M) {
+      sum += sumCycleGrade(this.cycleFeatures(c - 1), s);
+    }
+    return sum;
+  }
+
+  windowAt(s: number): EndlessDeckWindow {
+    const safeS = Number.isFinite(s) ? s : 0;
+    const cycle = Math.floor(safeS / ENDLESS_DECK_PERIOD_M);
+    const cycleStart = cycle * ENDLESS_DECK_PERIOD_M;
+    return {
+      s: safeS,
+      cycle,
+      cycleStart,
+      cycleEnd: cycleStart + ENDLESS_DECK_PERIOD_M,
+      freeWindowStart: cycleStart + ENDLESS_DECK_FREE_WINDOW_START_M,
+      freeWindowEnd: cycleStart + ENDLESS_DECK_FREE_WINDOW_END_M,
+      gentle: safeS < ENDLESS_DECK_GENTLE_UNTIL_M,
+      slotAArc: cycleStart + ENDLESS_DECK_SLOT_A_OFFSET_M + endlessSlotJitter(cycle, 0),
+      slotBArc: cycleStart + ENDLESS_DECK_SLOT_B_OFFSET_M + endlessSlotJitter(cycle, 1),
+      features: this.cycleFeatures(cycle),
+    };
+  }
+}
+
+/** Canonical process-wide deck (real curvature; deterministic). */
+export const endlessDeck = new EndlessFeatureDeck();
+
+/**
+ * Pure Endless feature-deck window for arc `s`: deterministic cycle/free-
+ * window/slot positions plus the authored features of the cycle.
+ */
+export function endlessDeckWindow(s: number): EndlessDeckWindow {
+  return endlessDeck.windowAt(s);
+}
+
+/** Endless deck lift (m) at arc `s`; pure function of `s`. */
+export function endlessFeatureLift(s: number): number {
+  return endlessDeck.liftAt(s);
+}
+
+/** Endless deck grade d(lift)/ds at arc `s`; pure function of `s`. */
 export function endlessFeatureGrade(s: number): number {
-  void s;
-  return 0;
+  return endlessDeck.gradeAt(s);
+}
+
+/** Active Endless deck feature at arc `s` (current or previous cycle), or null. */
+export function endlessActiveFeatureAt(s: number): RoadFeature | null {
+  return endlessDeck.activeAt(s);
 }
 
 /* ------------------------------------------------------------------ */
@@ -789,9 +1332,8 @@ export function roadCatalogHash(catalog: readonly RoadFeature[] = ROAD_CATALOG):
   return hashString(text);
 }
 
-/** Stable hash of the Endless deck constants/version. */
-export function endlessDeckHash(): string {
-  const text = [
+function endlessDeckConstantsText(): string {
+  return [
     `v${ENDLESS_DECK_VERSION}`,
     `seed=${ENDLESS_DECK_SEED}`,
     `period=${ENDLESS_DECK_PERIOD_M}`,
@@ -804,6 +1346,36 @@ export function endlessDeckHash(): string {
     `slotA=${ENDLESS_DECK_SLOT_A_OFFSET_M}`,
     `slotB=${ENDLESS_DECK_SLOT_B_OFFSET_M}`,
     `jitter=${ENDLESS_DECK_SLOT_JITTER_M}`,
+    `crestLand=${ENDLESS_CREST_LANDING_M}`,
+    `ttLand=${ENDLESS_TABLETOP_LANDING_M}`,
+    `settle=${ENDLESS_SETTLE_ZONE_M}`,
+    `gap=${ENDLESS_SLOT_GAP_M}`,
   ].join('|');
-  return hashString(text);
+}
+
+let endlessDeckHashCache: string | null = null;
+
+/**
+ * Stable hash of the Endless deck: version/constants plus every generated
+ * feature across the first `cycleCount` cycles (default 10 = 0–16 km, covering
+ * the QA 0–15 km sweep). The default digest is memoized (QA/debug call it
+ * often); pass an explicit cycle count for sweep-scoped hashes.
+ */
+export function endlessDeckHash(cycleCount: number = ENDLESS_DECK_HASH_CYCLES): string {
+  const count =
+    Number.isFinite(cycleCount) && cycleCount > 0 ? Math.trunc(cycleCount) : ENDLESS_DECK_HASH_CYCLES;
+  if (count === ENDLESS_DECK_HASH_CYCLES && endlessDeckHashCache !== null) {
+    return endlessDeckHashCache;
+  }
+  let text = `${endlessDeckConstantsText()}|hashCycles=${count}|`;
+  for (let c = 0; c < count; c++) {
+    const features = endlessDeck.cycleFeatures(c);
+    for (let i = 0; i < features.length; i++) {
+      text += canonicalFeatureString(features[i]);
+      text += ';';
+    }
+  }
+  const digest = hashString(text);
+  if (count === ENDLESS_DECK_HASH_CYCLES) endlessDeckHashCache = digest;
+  return digest;
 }

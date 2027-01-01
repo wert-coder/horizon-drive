@@ -58,6 +58,52 @@ export function clampNum(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* ------------------------------------------------------------------ */
+/* Vertical span overlap (RC-03 airborne-over-traffic rule)            */
+/* ------------------------------------------------------------------ */
+
+/** Player body extents relative to the chassis origin (m). */
+export const PLAYER_BODY_BOTTOM_EXTENT = 0.95;
+export const PLAYER_BODY_TOP_EXTENT = 0.85;
+export const VERTICAL_CONTACT_SKIN = 0.02;
+
+/** Resolve a collider's vertical span `[yMin, yMax]` from schema fields. */
+export function colliderVerticalSpan(c: {
+  y?: number;
+  height?: number;
+  yMin?: number;
+  yMax?: number;
+}): { min: number; max: number } {
+  const fallbackY = typeof c.y === 'number' && Number.isFinite(c.y) ? c.y : 0;
+  const min =
+    typeof c.yMin === 'number' && Number.isFinite(c.yMin) ? c.yMin : fallbackY;
+  const max =
+    typeof c.yMax === 'number' && Number.isFinite(c.yMax)
+      ? c.yMax
+      : min + (typeof c.height === 'number' && Number.isFinite(c.height) ? c.height : 0);
+  return { min, max };
+}
+
+/**
+ * True when the player body span `[bodyY - bottom, bodyY + top]` overlaps a
+ * collider span `[cMin, cMax]` (with the standard contact skin). An airborne
+ * player whose body bottom clears a traffic car roof returns false; a car
+ * landing into traffic overlaps and collides through the normal solver.
+ */
+export function verticalSpansOverlap(
+  bodyY: number,
+  cMin: number,
+  cMax: number,
+  bottomExtent: number = PLAYER_BODY_BOTTOM_EXTENT,
+  topExtent: number = PLAYER_BODY_TOP_EXTENT,
+  skin: number = VERTICAL_CONTACT_SKIN,
+): boolean {
+  return (
+    bodyY - bottomExtent < cMax - skin &&
+    bodyY + topExtent > cMin + skin
+  );
+}
+
 /** Closest point on segment AB to P, written to `out`. */
 export function closestPointOnSegment(
   px: number,

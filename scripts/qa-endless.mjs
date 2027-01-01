@@ -522,6 +522,108 @@ check(
   JSON.stringify({ s: fresh.endless.s }),
 );
 
+/* ---- RC-03: save/reload determinism at a lifted crest and in a dip ---- */
+async function saveReloadAtFeature(kindWanted) {
+  const target = await page.evaluate((kind) => {
+    const HD = window.__HD__;
+    for (let c = 0; c <= 5; c++) {
+      HD.endlessJump(c * 1600 + 10, 1.58);
+      const d = HD.airtimeDebug();
+      const f = (d.endlessDeck?.features ?? []).find((x) => x.kind === kind);
+      if (f) {
+        const mid =
+          kind === 'crest' || kind === 'tabletop'
+            ? f.start + f.ramp + f.top * 0.5 + 0.01
+            : f.start + (f.end - f.start) * 0.5;
+        return { ...f, mid };
+      }
+    }
+    return null;
+  }, kindWanted);
+  if (!target) return null;
+  const before = await page.evaluate((s) => {
+    const HD = window.__HD__;
+    HD.endlessJump(s, 1.58);
+    const sn = HD.snapshot();
+    const d = HD.airtimeDebug();
+    return {
+      s: sn.endless.s,
+      pos: sn.pos,
+      lift: sn.endless.featureLift,
+      active: d.feature?.id ?? null,
+      surface: sn.surface,
+      vertical: sn.endless.verticalFeatures,
+    };
+  }, target.mid);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'paused', null, { timeout: 3000 });
+  await sleep(350);
+  await click('quit');
+  await page.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 5000 });
+  await sleep(450);
+  await click('continue');
+  await page.waitForFunction(() => window.__HD__?.snapshot().world === 'endless', null, { timeout: 8000 });
+  await sleep(700);
+  const after = await page.evaluate(() => {
+    const HD = window.__HD__;
+    const sn = HD.snapshot();
+    const d = HD.airtimeDebug();
+    return {
+      s: sn.endless.s,
+      pos: sn.pos,
+      lift: sn.endless.featureLift,
+      active: d.feature?.id ?? null,
+      surface: sn.surface,
+      vertical: sn.endless.verticalFeatures,
+    };
+  });
+  return { target, before, after };
+}
+const crestReload = await saveReloadAtFeature('crest');
+const dipReload = await saveReloadAtFeature('dip');
+const reloadOk = (r, sign) =>
+  r !== null &&
+  r.before.vertical === true &&
+  r.after.vertical === true &&
+  r.before.surface === 'asphalt' &&
+  r.after.surface === 'asphalt' &&
+  r.before.active === r.target.id &&
+  r.after.active === r.target.id &&
+  sign * r.before.lift > 0.5 &&
+  Math.abs(r.after.s - r.before.s) <= 2 &&
+  Math.abs(r.after.lift - r.before.lift) <= 0.06 &&
+  Math.abs(r.after.pos[1] - r.before.pos[1]) <= 0.2 &&
+  Math.abs(r.after.pos[0] - r.before.pos[0]) <= 0.2 &&
+  Math.abs(r.after.pos[2] - r.before.pos[2]) <= 0.2;
+check(
+  'Save & Quit → Continue restores the same pose/lift on an Endless crest (deterministic deck)',
+  reloadOk(crestReload, 1),
+  JSON.stringify(
+    crestReload
+      ? {
+          id: crestReload.target.id,
+          lift: `${crestReload.before.lift}→${crestReload.after.lift}`,
+          s: `${crestReload.before.s}→${crestReload.after.s}`,
+          y: `${crestReload.before.pos[1]}→${crestReload.after.pos[1]}`,
+        }
+      : null,
+  ),
+);
+check(
+  'Save & Quit → Continue restores the same pose/lift in an Endless dip (deterministic deck)',
+  reloadOk(dipReload, -1),
+  JSON.stringify(
+    dipReload
+      ? {
+          id: dipReload.target.id,
+          lift: `${dipReload.before.lift}→${dipReload.after.lift}`,
+          s: `${dipReload.before.s}→${dipReload.after.s}`,
+          y: `${dipReload.before.pos[1]}→${dipReload.after.pos[1]}`,
+        }
+      : null,
+  ),
+);
+
 await browser.close();
 
 const failed = checks.filter((c) => !c.ok);
