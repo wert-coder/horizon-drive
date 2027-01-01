@@ -28,7 +28,6 @@ import {
   endlessFeatureGrade,
   endlessFeatureLift,
   evaluateFeature,
-  evaluateRoadCharacter,
   featureEnd,
   featureFootprint,
   roadCatalogHash,
@@ -2077,6 +2076,8 @@ declare global {
       heightAt(x: number, z: number): number;
       setAirtimeProfile(spec: AirtimeProfileSpec | null): boolean;
       airtimeDebug(): AirtimeDebugResult;
+      roadCharacterFeaturePose(featureId: string, arcOffset?: number): unknown;
+      roadCharacterDebug(): unknown;
       collidersNear(x: number, z: number, radius: number): ColliderSummary[];
       collidersSwept(
         x0: number,
@@ -2680,6 +2681,77 @@ window.__HD__ = {
     qaAirtimeProfile = { baseY, z0, features };
     return true;
   },
+  roadCharacterFeaturePose: (featureId: string, arcOffset = 0) => {
+    const f = ROAD_CATALOG.find((x) => x.id === featureId);
+    if (!f) return null;
+    const spline = roads.splines.find((s) => s.id === f.splineId);
+    if (!spline) return null;
+    const samples = spline.samples;
+    if (samples.length < 2) return null;
+    let arc = f.start + arcOffset;
+    if (spline.closed) arc = ((arc % spline.length) + spline.length) % spline.length;
+    else arc = Math.max(0, Math.min(spline.length, arc));
+    // Interpolate between the two samples bracketing the requested arc.
+    let hi = 1;
+    while (hi < samples.length - 1 && samples[hi].distance < arc) hi++;
+    let lo = hi - 1;
+    let aLo = samples[lo].distance;
+    let aHi = samples[hi].distance;
+    if (spline.closed && aHi < aLo) {
+      // Wrap segment across the loop seam.
+      if (arc >= aLo) aHi += spline.length;
+      else aLo -= spline.length;
+    }
+    const span = aHi - aLo;
+    const t = span > 1e-6 ? Math.max(0, Math.min(1, (arc - aLo) / span)) : 0;
+    const p0 = samples[lo].point;
+    const p1 = samples[hi].point;
+    const t0 = samples[lo].tangent;
+    const t1 = samples[hi].tangent;
+    const tx = t0.x + (t1.x - t0.x) * t;
+    const ty = t0.y + (t1.y - t0.y) * t;
+    const tz = t0.z + (t1.z - t0.z) * t;
+    const tl = Math.hypot(tx, ty, tz) || 1;
+    return {
+      featureId: f.id,
+      splineId: f.splineId,
+      arc,
+      x: p0.x + (p1.x - p0.x) * t,
+      y: p0.y + (p1.y - p0.y) * t,
+      z: p0.z + (p1.z - p0.z) * t,
+      yaw: Math.atan2(tx / tl, tz / tl),
+      length: spline.length,
+    };
+  },
+  roadCharacterDebug: () => {
+    const pos = car.telemetry.position;
+    const x = pos.x;
+    const z = pos.z;
+    const hits = roads.querySurfaces(x, z, 30, airtimeRoadScratch);
+    const hit = hits.length > 0 ? hits[0] : null;
+    const splineId = hit?.spline.id ?? null;
+    const arc = hit?.arc ?? 0;
+    const lift = hit ? roads.roadCharacterLiftAt(hit.spline, arc) : 0;
+    const grade = hit ? roads.roadCharacterGradeAt(hit.spline, arc) : 0;
+    const feature = hit ? roads.roadCharacterFeatureAt(hit.spline, arc) : null;
+    // Also provide catalog summary (static) for QA.
+    const bySpline: Record<string, number> = {};
+    for (const f of roads.roadFeatures) bySpline[f.splineId] = (bySpline[f.splineId] ?? 0) + 1;
+    return {
+      world: circuit.active ? 'circuit' : (endless.active ? 'endless' : 'free-roam'),
+      x: +x.toFixed(2),
+      z: +z.toFixed(2),
+      splineId,
+      arc: +arc.toFixed(2),
+      lift: +lift.toFixed(4),
+      grade: +grade.toFixed(5),
+      feature: feature ? { id: feature.id, kind: feature.kind, splineId: feature.splineId, start: feature.start, ramp: feature.ramp, top: feature.top, down: feature.down, height: feature.height, waves: feature.waves ?? null } : null,
+      catalogHash: roadCatalogHash(),
+      catalogCount: roads.roadFeatures.length,
+      catalogBySpline: bySpline,
+      surface: hit ? { splineId: hit.spline.id, arc: +hit.arc.toFixed(2), lateral: +hit.lateral.toFixed(2), distance: +hit.distance.toFixed(2), onPavement: hit.onPavement } : null,
+    };
+  },
   airtimeDebug: () => {
     const pos = car.telemetry.position;
     const x = pos.x;
@@ -2762,10 +2834,9 @@ window.__HD__ = {
         const hit = hits[0];
         splineId = hit.spline.id;
         arc = hit.arc;
-        const sample = evaluateRoadCharacter(ROAD_CATALOG, splineId, arc, qaAirtimeFeatureSample);
-        lift = sample.lift;
-        grade = sample.grade;
-        const active = activeFeatureAt(ROAD_CATALOG, splineId, arc);
+        lift = roads.roadCharacterLiftAt(hit.spline, arc);
+        grade = roads.roadCharacterGradeAt(hit.spline, arc);
+        const active = roads.roadCharacterFeatureAt(hit.spline, arc);
         feature = active ? summarizeAirtimeFeature(active) : null;
         surface = {
           splineId,

@@ -906,7 +906,7 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       authored features in the world yet**. QA: `qa:airtime`, `qa:handling`,
       `qa:crash`, `qa:pov`, `qa:damage`, `qa:perf` (when available), full
       matrix
-- [ ] RC-02 Phase 2 — Free Roam vertical features: authored catalog
+- [x] RC-02 Phase 2 — Free Roam vertical features: authored catalog
       (highway ×2 tabletop + crest + dip + whoops + roller; connector-origin
       tabletop + dip/roller; mountain crest/tabletop + crests + whoops;
       valley whoops/roller/dip; town calm), feature lift applied after grade

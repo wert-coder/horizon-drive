@@ -11,6 +11,18 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
+- Road character RC-02 (Free Roam vertical features): authored `ROAD_CATALOG`
+  (17 deterministic features, hash `9a83af52caf3e44c`): highway 2 tabletops +
+  crest + dip + whoops + roller, connector-origin tabletop + dip + roller,
+  mountain 3 crests + whoops, valley 2 whoops + roller + dip; town calm.
+  `Roads` applies vertical-only lift after base grade limiting (junction,
+  bridge and connector-end guards keep mouths pinned), deepens shoulder skirts
+  on raised segments, and adds merged non-solid chevron/sign jump dressing.
+  Adds additive `__HD__.roadCharacterDebug()` /
+  `roadCharacterFeaturePose(featureId, arcOffset?)` hooks and extends
+  `qa:airtime` with RC-02 catalog invariants, real-geometry clearance checks and
+  4 real-road jump-grade probes.
+
 Procedural engine rev, speed and crash audio rework, plus the headless
 `qa:audio` suite (merged to `main` and deployed 2026-12-31; next release).
 

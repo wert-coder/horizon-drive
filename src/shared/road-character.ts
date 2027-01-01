@@ -585,11 +585,46 @@ export function validateFeature(feature: RoadFeature): string[] {
 export const ROAD_CATALOG_VERSION = 1;
 
 /**
- * Free Roam authored catalog. Intentionally EMPTY in RC-01: no vertical road
- * features are visible in the world yet. RC-02 fills this with authored
- * constants; the hash below is what QA pins across reloads.
+ * Free Roam authored catalog (RC-02). Authored constants only; deterministic.
+ * Arcs are chosen on long straights/sweepers clear of junction mouths (>=120 m)
+ * and the highway bridge span (>=80 m). Runtime evaluation also suppresses lift
+ * inside junction mouths / bridge clearance as a safety net.
  */
-export const ROAD_CATALOG: readonly RoadFeature[] = Object.freeze([]);
+export const ROAD_CATALOG: readonly RoadFeature[] = Object.freeze([
+  // Highway (closed oval loop, 12682 m, junction mouths at ~123/473/6058/8424/9593/10559):
+  // 2 tabletop jumps + crest + dip + whoops + roller. All arcs >= 120 m from every
+  // junction mouth and >= 80 m from the bridge span (bridge arc ~2300..4270).
+  { id: 'hw-tabletop-a', kind: 'tabletop', splineId: 'highway', start: 700, ramp: 42, top: 8, down: 58, height: 3.0 },
+  { id: 'hw-crest-a', kind: 'crest', splineId: 'highway', start: 1450, ramp: 28, top: 0, down: 32, height: 2.0 },
+  { id: 'hw-dip-a', kind: 'dip', splineId: 'highway', start: 1760, ramp: 30, top: 0, down: 30, height: -1.1 },
+  { id: 'hw-whoops-a', kind: 'whoops', splineId: 'highway', start: 1950, ramp: 40, top: 0, down: 40, height: 0.8, waves: 4 },
+  { id: 'hw-tabletop-b', kind: 'tabletop', splineId: 'highway', start: 4520, ramp: 43, top: 8, down: 55, height: 3.2 },
+  { id: 'hw-roller-a', kind: 'roller', splineId: 'highway', start: 5280, ramp: 45, top: 0, down: 45, height: 0.8 },
+
+  // connector-origin (straight north leg, 2003 m): tabletop jump mid-straight +
+  // dip + roller pair, >= 150 m clear of both junction mouths (trim ends).
+  { id: 'cx-tabletop-a', kind: 'tabletop', splineId: 'connector-origin', start: 880, ramp: 42, top: 8, down: 58, height: 3.0 },
+  { id: 'cx-dip-a', kind: 'dip', splineId: 'connector-origin', start: 1380, ramp: 30, top: 0, down: 30, height: -1.1 },
+  { id: 'cx-roller-a', kind: 'roller', splineId: 'connector-origin', start: 1560, ramp: 45, top: 0, down: 45, height: 0.8 },
+
+  // Mountain (closed switchback loop, 5658 m, junction mouths at ~880/2724/4296):
+  // crest jump on the straightest high segment + 2 crests + whoops; arcs chosen
+  // from the curvature profile (kappa < 0.0022 over footprint + landing run-out)
+  // and >= 120 m clear of junction mouths.
+  { id: 'mt-crest-a', kind: 'crest', splineId: 'mountain', start: 2222, ramp: 28, top: 0, down: 32, height: 2.0 },
+  { id: 'mt-whoops-a', kind: 'whoops', splineId: 'mountain', start: 1640, ramp: 40, top: 0, down: 40, height: 0.8, waves: 4 },
+  { id: 'mt-crest-b', kind: 'crest', splineId: 'mountain', start: 3505, ramp: 28, top: 0, down: 32, height: 1.8 },
+  { id: 'mt-crest-c', kind: 'crest', splineId: 'mountain', start: 5320, ramp: 26, top: 0, down: 34, height: 1.6 },
+
+  // Valley (closed loop, 3797 m, junction mouths at ~1300/2742/3644): 2 whoops +
+  // roller + dip; no big jump (narrow/twisty), all >= 120 m clear of junctions.
+  { id: 'vy-whoops-a', kind: 'whoops', splineId: 'valley', start: 350, ramp: 40, top: 0, down: 40, height: 0.8, waves: 4 },
+  { id: 'vy-roller-a', kind: 'roller', splineId: 'valley', start: 610, ramp: 40, top: 0, down: 40, height: 0.8 },
+  { id: 'vy-whoops-b', kind: 'whoops', splineId: 'valley', start: 1500, ramp: 40, top: 0, down: 40, height: 0.7, waves: 4 },
+  { id: 'vy-dip-a', kind: 'dip', splineId: 'valley', start: 2320, ramp: 30, top: 0, down: 30, height: -1.0 },
+
+  // Town and the remaining connectors stay calm (no features).
+]);
 
 /* ------------------------------------------------------------------ */
 /* Endless feature deck skeleton (RC-03 authors the seeded features)   */

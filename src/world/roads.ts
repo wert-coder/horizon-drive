@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import type { RoadHit, RoadQuery, RoadSample, RoadSpline } from '../core/types';
+import {
+  ROAD_CATALOG,
+  BRIDGE_CLEARANCE_M,
+  JUNCTION_CLEARANCE_M,
+  activeFeatureAt,
+  featureGrade as catalogFeatureGrade,
+  featureLift as catalogFeatureLift,
+  validateFeature,
+  type RoadFeature,
+} from '../shared/road-character';
 import type { Terrain } from './terrain';
 import {
   arcInOpening,
@@ -1370,6 +1380,76 @@ export class Roads implements RoadBlendQuery {
   /** Ribbon columns per spline, kept so height queries can match the mesh. */
   private readonly ribbons: Array<RibbonPoint[] | null> = [];
 
+  /**
+   * Apply RC-02 vertical road-character lift to sampled centerline points.
+   * Junction-pinned ends (open connectors) are left untouched so connectors
+   * still meet host loops exactly. Lift is added after base grade limiting.
+   */
+  private applyRoadCharacterToSamples(
+    spline: RoadSpline,
+    lock: { start: number; end: number } | null,
+  ): void {
+    if (this.roadFeatures.length === 0) return;
+    const samples = spline.samples;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      if (lock) {
+        const dStart = s.distance;
+        const dEnd = spline.length - s.distance;
+        if (dStart <= lock.start + 1e-3 || dEnd <= lock.end + 1e-3) continue;
+      }
+      const lift = this.roadCharacterLiftAt(spline, s.distance);
+      if (lift !== 0) s.point.y += lift;
+    }
+  }
+
+  /** Authored road-character catalog (RC-02). */
+  readonly roadFeatures: readonly RoadFeature[] = ROAD_CATALOG;
+
+  /**
+   * Lift (meters) from the RC-02 road-character catalog at spline arc `s`.
+   * Vertical-only: applied after grade limiting with junction ends pinned.
+   * Safety: returns 0 inside junction mouth clearance and on the highway
+   * bridge span (and its clearance margin), even if a feature were authored
+   * there.
+   */
+  roadCharacterLiftAt(spline: RoadSpline, arc: number): number {
+    if (this.roadFeatures.length === 0) return 0;
+    const s = spline.closed ? wrapArc(arc, spline.length) : arc;
+    if (this.roadCharacterBlocked(spline, s)) return 0;
+    return catalogFeatureLift(this.roadFeatures, spline.id, s);
+  }
+
+  private roadCharacterBlocked(spline: RoadSpline, arc: number): boolean {
+    const s = spline.closed ? wrapArc(arc, spline.length) : arc;
+    if (this.isInOpening(spline, s, JUNCTION_CLEARANCE_M)) return true;
+    if (!spline.closed) {
+      if (s < JUNCTION_CLEARANCE_M || s > spline.length - JUNCTION_CLEARANCE_M) return true;
+    }
+    if (spline.id === 'highway') {
+      const p = poseAtArc(spline, s, this.arcPose);
+      if (isBridgeCoord(p.x, p.z)) return true;
+      const ahead = poseAtArc(spline, wrapArc(s + BRIDGE_CLEARANCE_M, spline.length), this.arcPose);
+      const behind = poseAtArc(spline, wrapArc(s - BRIDGE_CLEARANCE_M + spline.length, spline.length), this.arcPose);
+      if (isBridgeCoord(ahead.x, ahead.z) || isBridgeCoord(behind.x, behind.z)) return true;
+    }
+    return false;
+  }
+
+  roadCharacterGradeAt(spline: RoadSpline, arc: number): number {
+    if (this.roadFeatures.length === 0) return 0;
+    const s = spline.closed ? wrapArc(arc, spline.length) : arc;
+    if (this.roadCharacterBlocked(spline, s)) return 0;
+    return catalogFeatureGrade(this.roadFeatures, spline.id, s);
+  }
+
+  roadCharacterFeatureAt(spline: RoadSpline, arc: number): RoadFeature | null {
+    if (this.roadFeatures.length === 0) return null;
+    const s = spline.closed ? wrapArc(arc, spline.length) : arc;
+    if (this.roadCharacterBlocked(spline, s)) return null;
+    return activeFeatureAt(this.roadFeatures, spline.id, s);
+  }
+
   // Query scratch (single-threaded; avoids allocations in hot paths).
   private qSpline = 0;
   private qSegment = 0;
@@ -1972,6 +2052,7 @@ export class Roads implements RoadBlendQuery {
       loopSplines.push(spline);
     }
 
+    const connectorSpecs: Array<{ spline: RoadSpline; spec: ConnectorSpec; trim: Trim; startLoop: RoadSpline; endLoop: RoadSpline }> = [];
     for (const spec of CONNECTOR_SPECS) {
       const { spline, trim } = this.buildConnector(
         spec,
@@ -1983,9 +2064,54 @@ export class Roads implements RoadBlendQuery {
       this.profiles.push(profile);
       this.profileBySpline.set(spline, profile);
       this.trims.push(trim);
+      connectorSpecs.push({ spline, spec, trim, startLoop: loopSplines[spec.start], endLoop: loopSplines[spec.end] });
     }
 
     this.buildTopology();
+
+    // RC-02: apply vertical road character after base grade limiting and after
+    // topology is known (so junction openings are respected). Junction mouths /
+    // bridge spans are protected by roadCharacterLiftAt() guards and connector
+    // endpoints remain pinned to host loops.
+    for (const spline of loopSplines) {
+      this.applyRoadCharacterToSamples(spline, null);
+      refreshTangents(true, spline.samples);
+    }
+    for (const c of connectorSpecs) {
+      const lockStart = c.startLoop.width * 0.5 + FLAT_VERGE;
+      const lockEnd = c.endLoop.width * 0.5 + FLAT_VERGE;
+      this.applyRoadCharacterToSamples(c.spline, { start: lockStart, end: lockEnd });
+      const samples = c.spline.samples;
+      // Re-pin to host loop surfaces after lift (defensive).
+      for (const sample of samples) {
+        const dStart = sample.distance;
+        const dEnd = c.spline.length - sample.distance;
+        if (dStart < JUNCTION_MATCH_OUT) {
+          const q = nearestOnSpline(c.startLoop, sample.point.x, sample.point.z);
+          const w = 1 - smoothstep(c.startLoop.width * 0.5 + FLAT_VERGE, JUNCTION_MATCH_OUT, dStart);
+          if (w > 0) sample.point.y += (q.y - sample.point.y) * w;
+        }
+        if (dEnd < JUNCTION_MATCH_OUT) {
+          const q = nearestOnSpline(c.endLoop, sample.point.x, sample.point.z);
+          const w = 1 - smoothstep(c.endLoop.width * 0.5 + FLAT_VERGE, JUNCTION_MATCH_OUT, dEnd);
+          if (w > 0) sample.point.y += (q.y - sample.point.y) * w;
+        }
+      }
+      for (const sample of samples) {
+        const p = sample.point;
+        const qA = nearestOnSpline(c.startLoop, p.x, p.z);
+        if (Math.sqrt(qA.d2) <= c.startLoop.width * 0.5 + 0.75) {
+          const maxY = qA.y + ASPHALT_LIFT - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE;
+          if (p.y > maxY) p.y = maxY;
+        }
+        const qB = nearestOnSpline(c.endLoop, p.x, p.z);
+        if (Math.sqrt(qB.d2) <= c.endLoop.width * 0.5 + 0.75) {
+          const maxY = qB.y + ASPHALT_LIFT - CONNECTOR_ASPHALT_LIFT - JUNCTION_CLEARANCE;
+          if (p.y > maxY) p.y = maxY;
+        }
+      }
+      refreshTangents(false, c.spline.samples);
+    }
 
     let maxBlend = 0;
     for (const spline of this.splines) {
@@ -2809,6 +2935,7 @@ export class Roads implements RoadBlendQuery {
       this.buildEndCaps(spline, points);
       if (!isRally && profile.curb) this.buildCurbMesh(spline, points, profile);
     }
+    this.buildRoadCharacterDressing();
   }
 
   /**
@@ -3189,6 +3316,9 @@ export class Roads implements RoadBlendQuery {
         const oo = dir * outerOff;
         const edgeY = (dir < 0 ? p.yL : p.yR) + innerLift - 0.02;
         const vergeY = (dir < 0 ? p.yOL : p.yOR) + outerLift;
+        // RC-02: deepen the skirt on raised features so embankments don't float.
+        const liftHere = Math.abs(this.roadCharacterLiftAt(spline, p.dist));
+        const skirtDepth = SHOULDER_SKIRT_DEPTH + Math.min(6, liftHere * 1.8);
         positions.push(
           p.x + p.rx * oi,
           edgeY,
@@ -3197,7 +3327,7 @@ export class Roads implements RoadBlendQuery {
           vergeY,
           p.z + p.rz * oo,
           p.x + p.rx * oo,
-          vergeY - SHOULDER_SKIRT_DEPTH,
+          vergeY - skirtDepth,
           p.z + p.rz * oo,
         );
         uvs.push(0, v, uOuter, v, uSkirt, v);
@@ -3357,6 +3487,176 @@ export class Roads implements RoadBlendQuery {
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     this.group.add(mesh);
+  }
+
+  // ----------------------------------------------------- road character (RC-02)
+
+  /**
+   * Merged, non-solid jump warning dressing for RC-02 authored features:
+   * painted chevron bands on the asphalt approach (two bands: ~80m and ~30m
+   * before ramp start) and small roadside chevron signs outside the shoulder.
+   * All meshes are merged per type, use polygonOffset/no depthWrite where
+   * appropriate, and never affect road profile/colliders.
+   */
+  private buildRoadCharacterDressing(): void {
+    if (this.roadFeatures.length === 0) return;
+    const chevronPos: number[] = [];
+    const chevronIdx: number[] = [];
+    const signPos: number[] = [];
+    const signIdx: number[] = [];
+
+    const addQuad = (pos: number[], idx: number[],
+      ax:number,ay:number,az:number,bx:number,by:number,bz:number,cx:number,cy:number,cz:number,dx:number,dy:number,dz:number,
+      faceUp = false) => {
+      // faceUp: horizontal quads wound so the normal points +Y (single-sided
+      // material, matching the existing median-barrier program).
+      if (faceUp) {
+        const n = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+        if (n < 0) {
+          const t = [bx, by, bz];
+          bx = dx; by = dy; bz = dz;
+          dx = t[0]; dy = t[1]; dz = t[2];
+        }
+      }
+      const base = pos.length/3;
+      pos.push(ax,ay,az,bx,by,bz,cx,cy,cz,dx,dy,dz);
+      idx.push(base,base+1,base+2, base,base+2,base+3);
+    };
+    const addBox = (pos:number[], idx:number[],
+      cx:number, cy:number, cz:number, rx:number, rz:number, hw:number, hl:number, h:number) => {
+      // simple vertical box (4 side faces + top) aligned to road right/tangent
+      // corners around center in local (right, forward)
+      const corners = [
+        [-hw,-hl],[hw,-hl],[hw,hl],[-hw,hl],
+      ];
+      const topY = cy + h;
+      const botY = cy;
+      for (let i=0;i<4;i++){
+        const [r0,f0]=corners[i];
+        const [r1,f1]=corners[(i+1)%4];
+        const ax=cx+rx*r0+(-rz)*f0, az=cz+rz*r0+(rx)*f0;
+        const bx=cx+rx*r1+(-rz)*f1, bz=cz+rz*r1+(rx)*f1;
+        addQuad(pos,idx, ax,botY,az, bx,botY,bz, bx,topY,bz, ax,topY,az);
+      }
+      // top
+      const t0=corners[0]!,t1=corners[1]!,t2=corners[2]!,t3=corners[3]!;
+      const p = (c:number[]) => [cx+rx*c[0]!+(-rz)*c[1]!, cz+rz*c[0]!+(rx)*c[1]!] as const;
+      const pa=p(t0),pb=p(t1),pc=p(t2),pd=p(t3);
+      addQuad(pos,idx, pa[0],topY,pa[1], pb[0],topY,pb[1], pc[0],topY,pc[1], pd[0],topY,pd[1], true);
+    };
+
+    for (let si=0; si<this.splines.length; si++) {
+      const spline = this.splines[si];
+      const pts = this.ribbons[si];
+      if (!pts || pts.length < 2) continue;
+      const profile = this.profiles[si];
+      const hw = spline.width * 0.5;
+      // iterate features for this spline
+      for (const f of this.roadFeatures) {
+        if (f.splineId !== spline.id) continue;
+        if (f.kind === 'dip') continue; // no jump chevrons for dips
+        // direction: place chevrons before start (approach). For loops this wraps.
+        const bands = [80, 30];
+        for (const before of bands) {
+          const arc = spline.closed ? wrapArc(f.start - before, spline.length) : (f.start - before);
+          if (!spline.closed && (arc < 0 || arc > spline.length)) continue;
+          if (this.roadCharacterBlocked(spline, f.start)) continue;
+          const pose = poseAtArc(spline, arc, this.arcPose);
+          // confirm not in opening
+          if (this.isInOpening(spline, arc, 10)) continue;
+          const rx = pose.tz, rz = -pose.tx; // right
+          const tx = pose.tx, tzv = pose.tz;
+          const surfaceY = (this.ribbonEdgeTopAt(si, arc, -1) ?? (pose.y + ASPHALT_LIFT));
+          const y = surfaceY + 0.03;
+          // chevron band: 3 chevrons across lane width
+          const bandW = Math.min(hw * 0.8, 4.5);
+          const chevronLen = 2.2;
+          const chevronW = 1.2;
+          const gap = 1.6;
+          for (let c=-1;c<=1;c++){
+            const lateral = c * gap;
+            const cx = pose.x + rx * lateral;
+            const cz = pose.z + rz * lateral;
+            // a simple V pointing forward made of two quads
+            const tipX = cx + tx * (chevronLen*0.5);
+            const tipZ = cz + tzv * (chevronLen*0.5);
+            const baseX = cx - tx * (chevronLen*0.5);
+            const baseZ = cz - tzv * (chevronLen*0.5);
+            const lw = chevronW * 0.5;
+            const arm = 0.28;
+            // left arm
+            addQuad(chevronPos, chevronIdx,
+              baseX - rx*lw, y, baseZ - rz*lw,
+              baseX - rx*(lw-arm), y, baseZ - rz*(lw-arm),
+              tipX, y, tipZ,
+              tipX - rx*arm, y, tipZ - rz*arm, true);
+            // right arm
+            addQuad(chevronPos, chevronIdx,
+              baseX + rx*(lw-arm), y, baseZ + rz*(lw-arm),
+              baseX + rx*lw, y, baseZ + rz*lw,
+              tipX + rx*arm, y, tipZ + rz*arm,
+              tipX, y, tipZ, true);
+          }
+        }
+
+        // Roadside jump sign on both shoulders (outside barrier/shoulder)
+        const signArc = spline.closed ? wrapArc(f.start - 55, spline.length) : (f.start - 55);
+        if (spline.closed || (signArc >= 0 && signArc <= spline.length)) {
+          if (!this.roadCharacterBlocked(spline, f.start) && !this.isInOpening(spline, signArc, 10)) {
+            const pose = poseAtArc(spline, signArc, this.arcPose);
+            const rx = pose.tz, rz = -pose.tx;
+            const shoulder = hw + (profile.shoulderWidth ?? 2.2) + 1.4;
+            for (const side of [-1,1]) {
+              const sx = pose.x + rx * shoulder * side;
+              const sz = pose.z + rz * shoulder * side;
+              const ground = this.terrain.baseHeightAt(sx, sz);
+              const sy = Math.max(ground, pose.y) ;
+              // post
+              addBox(signPos, signIdx, sx, sy, sz, rx, rz, 0.08, 0.08, 1.8);
+              // board (single amber material; no new shader program)
+              const boardY = sy + 1.35;
+              addBox(signPos, signIdx, sx, boardY, sz, rx, rz, 0.55, 0.06, 0.7);
+            }
+          }
+        }
+      }
+    }
+
+    if (chevronPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(chevronPos, 3));
+      geo.setIndex(chevronIdx);
+      geo.computeVertexNormals();
+      // Painted chevrons reuse the median-barrier MeshStandardMaterial flags
+      // (only the colour differs) so no new shader program is compiled.
+      const mat = this.medianMat.clone();
+      mat.color.setHex(0xffd24a);
+      mat.roughness = 0.8;
+      mat.name = 'road-jump-chevrons';
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'road-jump-chevrons';
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      this.group.add(mesh);
+    }
+    if (signPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(signPos, 3));
+      geo.setIndex(signIdx);
+      geo.computeVertexNormals();
+      const mat = this.medianMat.clone();
+      mat.color.setHex(0xe8b93a);
+      mat.roughness = 0.8;
+      mat.name = 'road-jump-signs';
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'road-jump-signs';
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      this.group.add(mesh);
+    }
   }
 
   // ----------------------------------------------------- median barrier runs
