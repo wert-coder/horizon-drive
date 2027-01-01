@@ -105,6 +105,8 @@ export interface EndlessMapSource {
   closedLoop?: boolean;
   /** Pill label shown above the minimap ("ENDLESS" / "HORIZON RING"). */
   label?: string;
+  /** SO-01: optional region tint for minimap (css color + alpha 0..1). */
+  getRegionTint?(): { color: string; alpha: number } | null;
 }
 
 /** QA readback of the minimap: scale bar, focus, cache state and road detail. */
@@ -3674,6 +3676,16 @@ export class HUD {
       paintRoadBody(ctx, track, profile, xf);
       paintRoadDetail(ctx, track, profile, xf, NO_OPENINGS, track.length, false);
       ctx.setLineDash(NO_DASH);
+    }
+
+    // SO-01: subtle environment region tint under/over ribbon context.
+    const tint = source.getRegionTint?.();
+    if (tint && tint.alpha > 0.001) {
+      ctx.save();
+      ctx.fillStyle = tint.color;
+      ctx.globalAlpha = Math.max(0, Math.min(0.35, tint.alpha));
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
     }
 
     // Live traffic: small warm dots (x,z,dir triples) so the ribbon stays the

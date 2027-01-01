@@ -784,14 +784,16 @@ before merge approval, and updates `docs/QA.md`, `docs/STATE.md`,
       2026-12-27 (desert/farmland split, seeded Endless deck, expanded
       town city core/skyline, Ring 4 sections, traffic mixes, solid
       scenery colliders, Phase 1 0–800 m → 280 m blend → city)
-- [ ] SO-01 Phase 1 — Endless single transition `temperate` → `city`:
-      `src/shared/environments.ts` contract + route sampler, runtime
-      palette/fog blending, city prop family + cell builder, shoulder/
-      terrain palette, budgeted prefetch/double-buffered swap, minimap
-      region tint, QA hooks (`__HD__.environments`) + `qa:surroundings`
-      core checks. QA: `qa:surroundings`, `qa:endless`, `qa:roads`,
-      `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`, `qa:aaa`, full
-      matrix
+- [x] SO-01 Phase 1 — Endless single transition `temperate` → `city`:
+      `src/shared/environments.ts` pure contract + route sampler (0–800 m
+      temperate, 280 m blend 800–1080 m, city after), runtime palette/fog/
+      shoulder-terrain blending, deterministic procedural city buildings
+      with geometry-matched colliders behind the corridor, minimap region
+      tint, additive `__HD__.environments` debug/snapshot, `qa:surroundings`
+      pure sampler invariants + browser probes. No road-shape, worker,
+      protocol or race-rule changes. QA: `qa:surroundings`, `qa:endless`,
+      `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`,
+      `qa:aaa`; full matrix
 - [ ] SO-02 Phase 2 — Endless full roster (suburbs, forest, mountains,
       coast, desert/farmland) + seeded sensible-deck ordering, all pair
       blends, environment-specific traffic mixes (§2.7), low-quality

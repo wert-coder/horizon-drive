@@ -79,6 +79,13 @@ import {
   type EndlessProgress,
 } from '../shared/endless-path';
 
+import {
+  createEnvironmentWeights,
+  sampleEndlessPhase1Weights,
+  blendPalettes,
+  type EnvironmentWeights,
+} from '../shared/environments';
+
 export { ENDLESS_START_LATERAL } from '../shared/endless-path';
 export type { EndlessAnchor, EndlessProgress } from '../shared/endless-path';
 
@@ -310,6 +317,42 @@ const ROCK_DARK = new THREE.Color(0x5d5a54);
 const ROCK_LIGHT = new THREE.Color(0x9a958a);
 const SNOW = new THREE.Color(0xe8eef4);
 
+type EnvPaletteColors = {
+  grassDark: THREE.Color;
+  grassLight: THREE.Color;
+  grassDry: THREE.Color;
+  dirt: THREE.Color;
+  dirtLight: THREE.Color;
+  rockDark: THREE.Color;
+  rockLight: THREE.Color;
+  shoulder: THREE.Color;
+};
+
+function makeEnvPaletteColors(): EnvPaletteColors {
+  return {
+    grassDark: GRASS_DARK.clone(),
+    grassLight: GRASS_LIGHT.clone(),
+    grassDry: GRASS_DRY.clone(),
+    dirt: DIRT.clone(),
+    dirtLight: DIRT_LIGHT.clone(),
+    rockDark: ROCK_DARK.clone(),
+    rockLight: ROCK_LIGHT.clone(),
+    shoulder: new THREE.Color(0x8d8a7d),
+  };
+}
+
+function applyPaletteToColors(p: ReturnType<typeof blendPalettes>, c: EnvPaletteColors): void {
+  c.grassDark.setHex(p.groundGrassDark);
+  c.grassLight.setHex(p.groundGrassLight);
+  c.grassDry.setHex(p.groundGrassDry);
+  c.dirt.setHex(p.groundDirt);
+  c.rockLight.setHex(p.groundRockLight);
+  // Dirt light is a gentle lift of dirt toward rock light.
+  c.dirtLight.setHex(p.groundDirt).lerp(c.rockLight, 0.25);
+  c.rockDark.setHex(p.groundRockDark);
+  c.shoulder.setHex(p.shoulder);
+}
+
 /** Lateral offsets from the centreline; dense near the road, coarse far out. */
 const LATERALS: number[] = (() => {
   const pos = [
@@ -342,6 +385,7 @@ interface StripSlot {
   signs: THREE.InstancedMesh;
   trees: THREE.InstancedMesh;
   bushes: THREE.InstancedMesh;
+  cityBuildings: THREE.InstancedMesh;
   railColliders: Collider[];
   propColliders: Collider[];
   railActive: boolean;
@@ -488,6 +532,10 @@ export interface EndlessState {
   piers: number;
   lamps: number;
   signs: number;
+  /** SO-01 environment debug (Phase 1). */
+  envDominant: string;
+  envCityBlend: number;
+  envWeights: Record<string, number>;
 }
 
 // --------------------------------------------------------------------- class
@@ -512,6 +560,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private readonly treeGeo: THREE.BufferGeometry;
   private readonly bushGeo: THREE.BufferGeometry;
   private readonly postGeo: THREE.BoxGeometry;
+  private readonly cityMat: THREE.MeshStandardMaterial;
+  private readonly cityGeo: THREE.BoxGeometry;
   private readonly bridgeMat: THREE.MeshStandardMaterial;
   private readonly fixtureMat: THREE.MeshStandardMaterial;
   private readonly lampGlowMat: THREE.MeshStandardMaterial;
@@ -525,6 +575,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private playerS = 0;
   private playerLat = 0;
   private runStartS = 0;
+
+  // SO-01 environment (Phase 1): sampled at player progress, blended into terrain/props.
+  private readonly envWeights: EnvironmentWeights = createEnvironmentWeights();
+  private readonly envScratchWeights: EnvironmentWeights = createEnvironmentWeights();
+  private readonly envPaletteColors: EnvPaletteColors = makeEnvPaletteColors();
+  private envCityBlend = 0;
+  private envDominant: string = 'temperate';
 
   private readonly sampleOut = makeSampleOut();
   private readonly sampleOut2 = makeSampleOut();
@@ -669,6 +726,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     this.treeGeo = buildTreeGeometry();
     this.bushGeo = buildBushGeometry();
     this.postGeo = new THREE.BoxGeometry(0.12, 0.74, 0.12);
+
+    // SO-01 city prop family (procedural, material/transform only).
+    this.cityMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa3ad,
+      roughness: 0.72,
+      metalness: 0.18,
+      flatShading: true,
+    });
+    this.cityMat.name = 'endless-city-buildings';
+    // Unit box pivot at base centre (y from 0..1).
+    this.cityGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.cityGeo.translate(0, 0.5, 0);
 
     this.bridgeMat = roads.concreteMaterial.clone();
     this.bridgeMat.name = 'endless-bridge';
@@ -876,6 +945,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const step = clamp(finite(dt, 0), 0, 0.05);
     if (step <= 0) return;
     this.projectPlayer(playerPos.x, playerPos.z);
+    this.updateEnvironmentState();
     const deadline = performance.now() + STREAM_BUDGET_MS;
 
     /* Chunk streaming: reconcile the prefetch window first, then advance the
@@ -1368,6 +1438,16 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       bushes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       group.add(bushes);
 
+      const cityCap = 18;
+      const cityBuildings = new THREE.InstancedMesh(this.cityGeo, this.cityMat, cityCap);
+      cityBuildings.name = 'endless-city-buildings';
+      cityBuildings.castShadow = true;
+      cityBuildings.receiveShadow = true;
+      cityBuildings.frustumCulled = false;
+      cityBuildings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      cityBuildings.count = 0;
+      group.add(cityBuildings);
+
       const slotObj: StripSlot = {
         chunk: Number.NaN,
         building: Number.NaN,
@@ -1384,6 +1464,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         signs,
         trees,
         bushes,
+        cityBuildings,
         railColliders: [],
         propColliders: [],
         railActive: true,
@@ -2315,6 +2396,73 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       210,
       slot.bushes.instanceMatrix.count,
     );
+    this.buildChunkCity(slot, chunk);
+  }
+
+  /** SO-01: deterministic city buildings behind the guardrails (no road intrusion). */
+  private buildChunkCity(slot: StripSlot, chunk: number): void {
+    const smp = this.sampleOut;
+    const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
+    const city = this.chunkCityBlend(centerS);
+
+    const cap = slot.cityBuildings.instanceMatrix.count;
+    let placed = 0;
+    if (city <= 0.001) {
+      slot.cityBuildings.count = 0;
+      slot.cityBuildings.instanceMatrix.needsUpdate = true;
+      return;
+    }
+    // Density ramps with blend; capped for perf.
+    const maxBuildings = Math.min(cap, 4 + Math.floor(city * 12));
+    for (let i = 0; i < maxBuildings; i++) {
+      const r0 = hash3(chunk, i, 31);
+      const r1 = hash3(chunk, i, 32);
+      const r2 = hash3(chunk, i, 33);
+      const r3 = hash3(chunk, i, 34);
+      const r4 = hash3(chunk, i, 35);
+      // Keep some sparse buildings during blend for gradual transition.
+      if (r0 > 0.25 + city * 0.85) continue;
+      const s = chunk * CHUNK_LEN + r1 * CHUNK_LEN;
+      this.sampleAt(s, smp);
+      const side = r2 < 0.5 ? -1 : 1;
+      // Behind guardrail/shoulder; never in corridor.
+      const lateral = side * lerp(24, 118, r3);
+      const x = smp.x + smp.rx * lateral;
+      const z = smp.z + smp.rz * lateral;
+      const y = this.stripHeight(smp, lateral, x, z);
+      const w = lerp(8, 18, r4);
+      const d = lerp(8, 16, hash3(chunk, i, 36));
+      const h = lerp(10, 24 + city * 34, hash3(chunk, i, 37));
+      const yaw = smp.heading + (hash3(chunk, i, 38) - 0.5) * 0.35;
+      // Safety: never intrude into drivable corridor / shoulder clear zone.
+      if (Math.abs(lateral) < ROAD_HALF + 5 + Math.max(w, d) * 0.5) continue;
+      this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+      this.matrixScratch.compose(
+        this.posScratch.set(x, y, z),
+        this.quatScratch,
+        this.scaleScratch.set(w, h, d),
+      );
+      slot.cityBuildings.setMatrixAt(placed, this.matrixScratch);
+
+      // Solid collider matched to the same transform (OBB footprint, full height).
+      pushBoxCollider(
+        slot.propColliders,
+        x,
+        y,
+        z,
+        d * 0.5,
+        w * 0.5,
+        yaw,
+        h,
+        'building',
+        'building',
+        `endless-city-${chunk}-${placed}-${side < 0 ? 'l' : 'r'}`,
+      );
+      placed++;
+      if (placed >= cap) break;
+    }
+    slot.cityBuildings.count = placed;
+    slot.cityBuildings.instanceMatrix.needsUpdate = true;
   }
 
   /** Recompute a strip slot's collider AABB for query early-out. */
@@ -2355,22 +2503,23 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   ): void {
     const n = valueNoise(x * 0.055 + 3.1, z * 0.055 - 7.4);
     const macro = valueNoise(x * 0.006 - 2.2, z * 0.006 + 4.8);
-    this.colorScratch.copy(GRASS_DARK).lerp(GRASS_LIGHT, clamp(0.3 + n * 0.7, 0, 1));
+    const c = this.envPaletteColors;
+    this.colorScratch.copy(c.grassDark).lerp(c.grassLight, clamp(0.3 + n * 0.7, 0, 1));
     if (macro > 0.58) {
-      this.colorScratch.lerp(GRASS_DRY, (macro - 0.58) * 1.6);
+      this.colorScratch.lerp(c.grassDry, (macro - 0.58) * 1.6);
     }
     if (d < 24) {
       const t = 1 - smoothstep(12, 24, d);
-      this.colorScratch.lerp(DIRT, t * 0.7);
-      if (d < 14) this.colorScratch.lerp(DIRT_LIGHT, 0.35);
+      this.colorScratch.lerp(c.dirt, t * 0.7);
+      if (d < 14) this.colorScratch.lerp(c.dirtLight, 0.35);
     }
     const rock = clamp((0.9 - normalY) / 0.32, 0, 1);
     if (rock > 0) {
-      this.colorScratch.lerp(ROCK_DARK, rock * 0.85);
-      this.colorScratch.lerp(ROCK_LIGHT, rock * 0.25);
+      this.colorScratch.lerp(c.rockDark, rock * 0.85);
+      this.colorScratch.lerp(c.rockLight, rock * 0.25);
     }
     if (y > 52) {
-      this.colorScratch.lerp(ROCK_DARK, smoothstep(52, 68, y) * 0.8);
+      this.colorScratch.lerp(c.rockDark, smoothstep(52, 68, y) * 0.8);
     }
     if (y > 72) {
       this.colorScratch.lerp(SNOW, smoothstep(72, 86, y) * 0.75);
@@ -2390,7 +2539,12 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const smp = this.sampleOut;
     const limit = Math.min(count, capacity);
     let placed = 0;
+    // SO-01: reduce natural scatter as city blend rises (keeps budgets stable).
+    const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
+    const city = this.chunkCityBlend(centerS);
+    const density = 1 - city * 0.75;
     for (let i = 0; i < limit; i++) {
+      if (hash3(chunk, i, 9) > density) continue;
       const r0 = hash3(chunk, i, 1);
       const r1 = hash3(chunk, i, 2);
       const r2 = hash3(chunk, i, 3);
@@ -2692,6 +2846,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       }
     }
     const canCarve = Math.sqrt(hintD2) <= TILE_CARVE_RANGE;
+    // SO-01: tint terrain tile by environment at nearest road arc to this tile.
+    this.setEnvPaletteForS(Number.isFinite(hintS) ? hintS : this.playerS);
 
     for (let r = 0; r < rows; r++) {
       const z = startZ + r * step;
@@ -2976,6 +3132,30 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   }
 
   // ---------------------------------------------------------------- traffic
+
+  /** SO-01: city blend for a chunk centre (deterministic, uses scratch weights). */
+  private chunkCityBlend(centerS: number): number {
+    sampleEndlessPhase1Weights(centerS, this.envScratchWeights);
+    return this.envScratchWeights.w[2] ?? 0;
+  }
+
+  /** SO-01: update runtime palette/blend for the player's current progress. */
+  private updateEnvironmentState(): void {
+    sampleEndlessPhase1Weights(this.playerS, this.envWeights);
+    this.envDominant = this.envWeights.dominant;
+    this.envCityBlend = this.envWeights.w[2] ?? 0;
+    const p = blendPalettes(this.envWeights);
+    applyPaletteToColors(p, this.envPaletteColors);
+    // Shared shoulder material follows current player environment.
+    this.gravelMat.color.copy(this.envPaletteColors.shoulder);
+  }
+
+  /** SO-01: set palette colors for a specific route arc (used per chunk/tile build). */
+  private setEnvPaletteForS(s: number): void {
+    sampleEndlessPhase1Weights(s, this.envScratchWeights);
+    const p = blendPalettes(this.envScratchWeights);
+    applyPaletteToColors(p, this.envPaletteColors);
+  }
 
   private resetTraffic(): void {
     if (!this.trafficReady) {
@@ -4309,6 +4489,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         }
       }
     }
+    const envWeights: Record<string, number> = {};
+    for (let i = 0; i < this.envWeights.count; i++) {
+      const idx = this.envWeights.active[i];
+      if (idx < 0) continue;
+      const names = ['temperate','suburbs','city','forest','mountains','coast','desert','farmland'];
+      envWeights[names[idx] ?? 'temperate'] = +this.envWeights.w[idx].toFixed(4);
+    }
     return {
       active: this.active,
       s: Math.round(this.playerS * 10) / 10,
@@ -4349,6 +4536,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       piers,
       lamps,
       signs,
+      envDominant: this.envDominant,
+      envCityBlend: +this.envCityBlend.toFixed(4),
+      envWeights,
     };
   }
 

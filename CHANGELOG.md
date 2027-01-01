@@ -22,6 +22,12 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
   `roadCharacterFeaturePose(featureId, arcOffset?)` hooks and extends
   `qa:airtime` with RC-02 catalog invariants, real-geometry clearance checks and
   4 real-road jump-grade probes.
+- SO-01 Surroundings Phase 1 (Endless `temperate -> city`): pure environment
+  contract/sampler (`src/shared/environments.ts`), runtime sky/fog and
+  terrain/shoulder palette blending, deterministic procedural city buildings
+  with geometry-matched colliders, minimap region tint, additive
+  `__HD__.environments()` debug hook, and `qa:surroundings` (pure sampler
+  invariants + opt-in browser probes).
 
 Procedural engine rev, speed and crash audio rework, plus the headless
 `qa:audio` suite (merged to `main` and deployed 2026-12-31; next release).

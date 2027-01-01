@@ -619,6 +619,14 @@ export class SkySystem {
   private readonly shadowFocus = new THREE.Vector3();
   private readonly upAxis = new THREE.Vector3(0, 1, 0);
 
+  // SO-01: environment atmosphere bias (multipliers), applied on top of day palette.
+  private envFogMul = 1;
+  private envFogColorMul = new THREE.Color(1, 1, 1);
+  private envZenithMul = new THREE.Color(1, 1, 1);
+  private envHorizonMul = new THREE.Color(1, 1, 1);
+  private envCloudLitMul = new THREE.Color(1, 1, 1);
+  private envCloudShadeMul = new THREE.Color(1, 1, 1);
+
   constructor(scene: THREE.Scene) {
     this.palette = createPalette();
 
@@ -736,6 +744,32 @@ export class SkySystem {
     this.hemi.dispose();
   }
 
+  /** SO-01: apply environment atmosphere bias (colour multipliers + fog density mul). */
+  setEnvironmentBias(bias: {
+    fogDensityMul: number;
+    skyZenithMul: number;
+    skyHorizonMul: number;
+    skyFogMul: number;
+    cloudLitMul: number;
+    cloudShadeMul: number;
+  } | null): void {
+    if (!bias) {
+      this.envFogMul = 1;
+      this.envFogColorMul.setRGB(1, 1, 1);
+      this.envZenithMul.setRGB(1, 1, 1);
+      this.envHorizonMul.setRGB(1, 1, 1);
+      this.envCloudLitMul.setRGB(1, 1, 1);
+      this.envCloudShadeMul.setRGB(1, 1, 1);
+      return;
+    }
+    this.envFogMul = Math.max(0.7, Math.min(1.35, bias.fogDensityMul));
+    this.envFogColorMul.setHex(bias.skyFogMul);
+    this.envZenithMul.setHex(bias.skyZenithMul);
+    this.envHorizonMul.setHex(bias.skyHorizonMul);
+    this.envCloudLitMul.setHex(bias.cloudLitMul);
+    this.envCloudShadeMul.setHex(bias.cloudShadeMul);
+  }
+
   // -------------------------------------------------------------------------
 
   private samplePalette(t: number): void {
@@ -799,7 +833,11 @@ export class SkySystem {
 
     this.samplePalette(t);
 
-    // Sky dome.
+    // Sky dome (apply environment tints to the palette colours used by uniforms).
+    this.zenith.multiply(this.envZenithMul);
+    this.horizon.multiply(this.envHorizonMul);
+    this.cloudLit.multiply(this.envCloudLitMul);
+    this.cloudShade.multiply(this.envCloudShadeMul);
     const uniforms = this.skyMat.uniforms;
     uniforms.uSunGlow.value = this.glow * (0.3 + 0.7 * sunVis);
     uniforms.uSunVis.value = sunVis;
@@ -851,8 +889,10 @@ export class SkySystem {
     this.hemi.intensity = this.hemiIntensity;
 
     // Fog + backdrop follow the horizon for seamless aerial perspective.
-    this.fog.color.copy(this.fogColor);
-    this.fog.density = this.fogDensity;
+    this.fog.color.copy(this.fogColor).multiply(this.envFogColorMul);
+    // envFogMul is clamped to [0.7, 1.35] by setEnvironmentBias so density
+    // never jumps; identity (1) when no environment bias is installed.
+    this.fog.density = this.fogDensity * this.envFogMul;
     this.background.copy(this.horizon);
 
     // Stars + dome ride along with the player.

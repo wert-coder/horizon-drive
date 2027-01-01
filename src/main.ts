@@ -85,6 +85,7 @@ import {
   specOf,
   type VehicleId,
 } from './shared/vehicle-specs';
+import { createEnvironmentRuntimeState, resetEnvironmentRuntime, updateEndlessEnvironmentRuntime, snapshotEnvironmentRuntime } from './world/environment-runtime';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud') as HTMLElement;
@@ -139,6 +140,7 @@ const traffic = new TrafficSystem(scene, terrain, roads, (x, z, radius) => {
 const wildlife = new WildlifeSystem(scene, terrain, roads);
 const endless = new EndlessDrive(scene, terrain, roads);
 const circuit = new CircuitWorld(scene, roads);
+const envRuntime = createEnvironmentRuntimeState();
 const race = new RaceSession(circuit, save);
 const showroom = new ShowroomPreview(engine);
 
@@ -906,7 +908,17 @@ function enterEndless(
     fillMapTraffic: (out) => endless.fillMapTraffic(out),
     fillMapRivals: (out) => mp.fillMapRivals(out),
     profile: profileFor('highway', 20),
+    getRegionTint: () => {
+      const snap = snapshotEnvironmentRuntime(envRuntime);
+      if (!snap.active) return null;
+      // City blend -> cool urban tint; temperate stays neutral.
+      const c = snap.cityBlend;
+      if (c <= 0.01) return null;
+      return { color: '#6f86a8', alpha: 0.04 + c * 0.14 };
+    },
   });
+  updateEndlessEnvironmentRuntime(envRuntime, atS);
+  sky.setEnvironmentBias(envRuntime.palette);
   car.reset(pose.position, pose.yaw);
   chase.snap();
 }
@@ -918,6 +930,8 @@ function exitEndless(): void {
   // Restore NPC traffic to the persisted/QA toggle (MP highway disables it).
   endless.setTrafficEnabled(trafficEnabled);
   hud.setEndlessMap(null);
+  resetEnvironmentRuntime(envRuntime);
+  sky.setEnvironmentBias(null);
   setStaticWorldVisible(true);
 }
 
@@ -1747,6 +1761,8 @@ function stepWorldAndCar(dt: number, controls: CarControls, playing: boolean): v
       car.telemetry.forward,
       car.telemetry.velocity,
     );
+    updateEndlessEnvironmentRuntime(envRuntime, endless.getProgress().s);
+    sky.setEnvironmentBias(envRuntime.palette);
   } else {
     if (playing) sprint.update(dt, car.telemetry);
     if (trafficEnabled) {
@@ -2020,6 +2036,7 @@ declare global {
       setInvuln(seconds: number): number;
       saveNow(): boolean;
       mapDebug(): unknown;
+      environments(): unknown;
       freeCam(pos?: [number, number, number], lookAt?: [number, number, number]): void;
       setObjectVisible(name: string, visible: boolean): number;
       setTrafficEnabled(enabled: boolean): boolean;
@@ -2877,6 +2894,8 @@ window.__HD__ = {
     }
     const anchor = endless.getProgress().anchor;
     const pose = endless.start(s, lateral, anchor);
+    updateEndlessEnvironmentRuntime(envRuntime, s);
+    sky.setEnvironmentBias(envRuntime.palette);
     car.reset(pose.position, pose.yaw);
     chase.snap();
     return endless.getState();
@@ -2928,6 +2947,10 @@ window.__HD__ = {
   physics: () => car.getPhysicsState(),
   collisionProbe: (spec) => car.debugContact(spec),
   mapDebug: () => hud.getMapDebug(),
+  environments: () => ({
+    ...snapshotEnvironmentRuntime(envRuntime),
+    endless: endless.active ? endless.getState() : null,
+  }),
   garageSelect: (vehicleId, paint) => {
     const id = clampVehicleId(vehicleId, garageVehicle);
     const spec = specOf(id);
