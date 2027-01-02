@@ -97,6 +97,8 @@ export interface AudioDebugPatch {
   hp?: number | null;
   /** QA only: fire one crash through `crash()` after the step (FIFO queue). */
   crash?: { intensity: number; kind?: string; hpDelta?: number } | Array<{ intensity: number; kind?: string; hpDelta?: number }>;
+  /** QA only: fire one RC-04 landing thump (0..1 strength) after the step. */
+  landing?: number;
 }
 
 export interface AudioCrashLayerInfo {
@@ -163,6 +165,8 @@ export interface AudioDebugState {
     speedNorm: number;
     surface: string;
     airborne: boolean;
+    /** RC-04 airborne wind-swell envelope (0..1). */
+    airSwell: number;
     wind: number;
     windHz: number;
     windHiss: number;
@@ -215,6 +219,8 @@ export interface AudioDebugState {
     chimes: number;
     fireCrackles: number;
     oneShots: number;
+    /** RC-04 landing thumps actually played (silent when muted/volume 0). */
+    landings: number;
   };
   lastCrash: AudioCrashRecord | null;
   crashes: AudioCrashRecord[];
@@ -267,6 +273,7 @@ interface AudioReadout {
   windHz: number;
   windHiss: number;
   windHissHz: number;
+  airSwell: number;
   tyre: number;
   tyreHz: number;
   grit: number;
@@ -317,6 +324,7 @@ function createReadout(): AudioReadout {
     windHz: 0,
     windHiss: 0,
     windHissHz: 0,
+    airSwell: 0,
     tyre: 0,
     tyreHz: 0,
     grit: 0,
@@ -523,6 +531,7 @@ export class EngineAudio {
   private pitchRedline = 1;
   private timbre = 0;
   private boostPhase = 0;
+  private airSwell = 0;
   private popCooldown = 0;
   /** Damage-layer state driven by telemetry (rough idle, misfires, fire). */
   private elapsed = 0;
@@ -567,6 +576,7 @@ export class EngineAudio {
     chimes: 0,
     fireCrackles: 0,
     oneShots: 0,
+    landings: 0,
   };
 
   private visibilityAttached = false;
@@ -1125,6 +1135,7 @@ export class EngineAudio {
         this.crash(pending.intensity, pending.kind, pending.hpDelta);
       }
     }
+    if (patch.landing !== undefined) this.landing(patch.landing);
   }
 
   private stepAudio(dt: number): void {
@@ -1359,10 +1370,15 @@ export class EngineAudio {
     }
     this.prevBoosting = tm.boosting && !wrecked;
 
-    const wind = Math.pow(speedNorm, 1.55) * 0.185;
-    const windHz = 220 + Math.pow(speedNorm, 1.1) * 2800;
-    const windHiss = Math.pow(speedNorm, 2.1) * (0.055 + boost * 0.028);
-    const windHissHz = 950 + speedNorm * 3300;
+    /* RC-04: quiet wind swell while airborne, reusing the existing wind nodes. */
+    const airSwellTarget = tm.airborne && !wrecked ? 1 : 0;
+    this.airSwell += (airSwellTarget - this.airSwell) * Math.min(1, step * 6);
+    const airSwell = this.airSwell;
+    const wind = Math.pow(speedNorm, 1.55) * 0.185 * (1 + airSwell * 0.18) + airSwell * 0.012;
+    const windHz = 220 + Math.pow(speedNorm, 1.1) * 2800 + airSwell * 240;
+    const windHiss =
+      Math.pow(speedNorm, 2.1) * (0.055 + boost * 0.028) + airSwell * (0.016 + speedNorm * 0.02);
+    const windHissHz = 950 + speedNorm * 3300 + airSwell * 380;
     this.setParam(this.windGain?.gain ?? null, wind, 0.12);
     this.setParam(this.windFilter?.frequency ?? null, windHz, 0.1);
     this.setParam(this.windHissGain?.gain ?? null, windHiss, 0.12);
@@ -1491,6 +1507,7 @@ export class EngineAudio {
     ro.windHz = windHz;
     ro.windHiss = windHiss;
     ro.windHissHz = windHissHz;
+    ro.airSwell = airSwell;
     ro.tyre = tyre;
     ro.tyreHz = tyreHz;
     ro.grit = grit;
@@ -2520,6 +2537,44 @@ export class EngineAudio {
     });
   }
 
+  /**
+   * RC-04 landing thump: a short suspension thud scaled by landing impact
+   * (0..1). Reuses the existing one-shot bus/voice helpers (no new persistent
+   * nodes) and stays silent when muted or volume is zero.
+   */
+  landing(strength: number): void {
+    const level = clamp(Number.isFinite(strength) ? strength : 0.4, 0, 1);
+    if (level < 0.04) return;
+    const dest = this.oneShotTarget();
+    if (!dest) return;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = this.now() + 0.004;
+    this.counters.landings++;
+    this.playTone({
+      type: 'sine',
+      freq: 92 + level * 26,
+      endFreq: 42 + level * 8,
+      start: now,
+      attack: 0.003,
+      decay: 0.16 + level * 0.14,
+      peak: 0.09 + level * 0.14,
+      destination: dest,
+    });
+    this.playNoise({
+      start: now,
+      attack: 0.002,
+      decay: 0.07 + level * 0.07,
+      peak: 0.035 + level * 0.06,
+      filterType: 'lowpass',
+      freq: 260 + level * 120,
+      endFreq: 90,
+      q: 0.8,
+      destination: dest,
+      rate: 0.8,
+    });
+  }
+
   /** Bright ascending chime when passing a Horizon Sprint gate. */
   gate(): void {
     const dest = this.oneShotTarget();
@@ -2761,6 +2816,7 @@ export class EngineAudio {
         speedNorm: ro.speedNorm,
         surface: this.tm.surface,
         airborne: this.tm.airborne,
+        airSwell: ro.airSwell,
         wind: ro.wind,
         windHz: ro.windHz,
         windHiss: ro.windHiss,
@@ -2806,6 +2862,7 @@ export class EngineAudio {
         chimes: this.counters.chimes,
         fireCrackles: this.counters.fireCrackles,
         oneShots: this.counters.oneShots,
+        landings: this.counters.landings,
       },
       lastCrash,
       crashes,

@@ -820,6 +820,85 @@ try {
     },
   );
 
+  // --- 14b. RC-04: airborne wind swell + landing thump on existing voices --------
+  await page.evaluate((b) => window.__qa.reset(b), baseTelemetry);
+  const airGrounded = await feed({ gear: 4, rpm: 0.7, speedKph: 150, throttleInput: 0.8, airborne: false }, 700);
+  const airBorne = await feed({ airborne: true }, 650);
+  const airLanded = await feed({ airborne: false }, 500);
+  check(
+    'airborne wind swell: quiet lift on existing wind nodes, decays after landing, no clipping',
+    airGrounded.end.motion.airSwell < 0.05 &&
+      airBorne.end.motion.airSwell > 0.6 &&
+      airBorne.end.motion.wind > airGrounded.end.motion.wind * 1.05 &&
+      airBorne.end.motion.windHiss > airGrounded.end.motion.windHiss &&
+      airBorne.end.motion.windHz > airGrounded.end.motion.windHz &&
+      airBorne.peak < 0.95 &&
+      airLanded.end.motion.airSwell < 0.1,
+    {
+      grounded: { swell: round(airGrounded.end.motion.airSwell), wind: round(airGrounded.end.motion.wind) },
+      air: {
+        swell: round(airBorne.end.motion.airSwell),
+        wind: round(airBorne.end.motion.wind),
+        hiss: round(airBorne.end.motion.windHiss),
+        hz: round(airBorne.end.motion.windHz),
+        peak: round(airBorne.peak),
+      },
+      landed: { swell: round(airLanded.end.motion.airSwell) },
+    },
+  );
+
+  await page.evaluate((b) => window.__qa.reset(b), baseTelemetry);
+  await feed(null, 220);
+  const landBefore = await audio();
+  await page.evaluate(() => window.__HD__.audioDebug({ landing: 0.85 }, 1 / 60));
+  const landFeed = await feed(null, 200);
+  const landAfter = landFeed.end;
+  check(
+    'landing thump: scaled one-shot on the existing one-shot bus, audible and bounded',
+    landAfter.counters.landings === landBefore.counters.landings + 1 &&
+      landAfter.counters.oneShots >= landBefore.counters.oneShots + 1 &&
+      landFeed.peak > 0.02 &&
+      landFeed.peak < 0.95,
+    {
+      landings: landAfter.counters.landings - landBefore.counters.landings,
+      oneShots: landAfter.counters.oneShots - landBefore.counters.oneShots,
+      peak: round(landFeed.peak),
+      rms: round(landFeed.rms),
+    },
+  );
+  const tinyBefore = await audio();
+  await page.evaluate(() => window.__HD__.audioDebug({ landing: 0.01 }, 1 / 60));
+  const tinyAfter = await audio();
+  check(
+    'landing thump: sub-threshold impact is silent',
+    tinyAfter.counters.landings === tinyBefore.counters.landings &&
+      tinyAfter.counters.oneShots === tinyBefore.counters.oneShots,
+    { landings: tinyAfter.counters.landings - tinyBefore.counters.landings },
+  );
+
+  await page.keyboard.press('KeyN');
+  await page.waitForFunction(() => window.__HD__?.audioDebug().muted === true, null, { timeout: 3000 });
+  await sleep(120);
+  const mutedLandBefore = await audio();
+  await page.evaluate(() => window.__HD__.audioDebug({ landing: 0.9 }, 1 / 60));
+  await sleep(100);
+  const mutedLandAfter = await audio();
+  check(
+    'landing thump while muted: suppressed at source (no voice, no counter)',
+    mutedLandAfter.muted === true &&
+      mutedLandAfter.counters.landings === mutedLandBefore.counters.landings &&
+      mutedLandAfter.counters.oneShots === mutedLandBefore.counters.oneShots &&
+      mutedLandAfter.meter.outputPeak < 0.004,
+    {
+      landings: mutedLandAfter.counters.landings - mutedLandBefore.counters.landings,
+      oneShots: mutedLandAfter.counters.oneShots - mutedLandBefore.counters.oneShots,
+      outputPeak: round(mutedLandAfter.meter.outputPeak),
+    },
+  );
+  await page.keyboard.press('KeyN');
+  await page.waitForFunction(() => window.__HD__?.audioDebug().muted === false, null, { timeout: 3000 });
+  await sleep(250);
+
   // --- 15. Live gameplay: real update loop with held throttle + boost ------------
   await page.evaluate(() => window.__HD__.simPause(false));
   await sleep(400);

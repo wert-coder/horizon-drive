@@ -119,6 +119,21 @@ export function landingCompression(landingVy: number): number {
   return c >= LANDING_COMPRESSION_MAX_VY ? LANDING_COMPRESSION_MAX_VY : c;
 }
 
+/** Minimum air time (s) for the one-shot landing air-time toast (RC-04). */
+export const AIR_TOAST_MIN_TIME = 0.35;
+
+/**
+ * Landing air-time toast copy: `AIR 0.84 S · 47 M` when the flight lasted at
+ * least `AIR_TOAST_MIN_TIME`, else null (no toast). Pure: one string per
+ * counted jump, never called per frame.
+ */
+export function airToastText(airTime: number, airDistance: number): string | null {
+  if (!Number.isFinite(airTime) || airTime + 1e-9 < AIR_TOAST_MIN_TIME) return null;
+  const t = Math.max(0, airTime);
+  const d = Number.isFinite(airDistance) ? Math.max(0, airDistance) : 0;
+  return `AIR ${t.toFixed(2)} S \u00b7 ${Math.round(d)} M`;
+}
+
 /* ------------------------------------------------------------------ */
 /* Authoring limits (plan §2)                                          */
 /* ------------------------------------------------------------------ */
@@ -133,6 +148,12 @@ export const LANDING_ZONE_MARGIN_M = 25;
 export const JUNCTION_CLEARANCE_M = 120;
 export const BRIDGE_CLEARANCE_M = 80;
 export const SPRINT_GATE_CLEARANCE_M = 45;
+/**
+ * RC-04: arc distance from the sprint start to the first gate (m). 425 m
+ * keeps all ten highway gates clear of every feature launch/landing envelope
+ * and places both tabletop jumps (with landing zones) between gates.
+ */
+export const SPRINT_FIRST_GATE_AHEAD = 425;
 export const TOWN_ROLLER_MAX_HEIGHT_M = 0.5;
 export const WHOOPS_MIN_WAVES = 3;
 export const WHOOPS_MAX_WAVES = 5;

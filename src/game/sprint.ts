@@ -15,6 +15,7 @@ import {
   type RoadKind,
   type RoadProfile,
 } from '../shared/road-profile';
+import { SPRINT_FIRST_GATE_AHEAD } from '../shared/road-character';
 
 /**
  * Horizon Sprint: timed run through ten glowing arches around the highway loop.
@@ -30,14 +31,22 @@ import {
  * - Timing, gate checks and the DOM overlay only run while `status` is
  *   `running` (plus the ~8 s finish card countdown and pulse animation).
  * - Best time is cached in memory and persisted (guarded) under
- *   `horizon-drive.sprint.v1`.
+ *   `horizon-drive.sprint.highway-sprint-v2` (RC-04). The old flat-course key
+ *   (`horizon-drive.sprint.v1`) stays in localStorage untouched and is never
+ *   compared against the new lifted highway course.
  */
 
-export const SPRINT_KEY = 'horizon-drive.sprint.v1';
+export const SPRINT_KEY = 'horizon-drive.sprint.highway-sprint-v2';
 
 // Course geometry
 export const GATE_COUNT = 10;
-const FIRST_GATE_AHEAD = 260; // meters along the loop from the start arc
+/**
+ * Distance from the start arc to the first gate (m). RC-04: 425 m keeps all
+ * ten gate planes >= 45 m clear of every highway feature launch/landing
+ * envelope while both tabletop jumps (and their landing zones) fall fully
+ * between gates. The spacing stays `length / GATE_COUNT`.
+ */
+export const FIRST_GATE_AHEAD = SPRINT_FIRST_GATE_AHEAD;
 
 // Gate arch dimensions (meters)
 const PYLON_CLEARANCE = 0.6; // beyond shoulder edge / barrier face
@@ -312,6 +321,10 @@ export interface SprintSnapshotState extends SprintState {
   direction: 1 | -1;
   startArc: number;
   startLateral: number;
+  /** Arc distance from `startArc` to the first gate (m). */
+  firstGateAhead: number;
+  /** Versioned localStorage key for the best time on this course. */
+  recordKey: string;
   finishArc: number;
   gateArcs: number[];
   gateHalfWidths: number[];
@@ -801,6 +814,8 @@ export class SprintMode {
       direction: course ? course.direction : 1,
       startArc: course ? course.startArc : 0,
       startLateral: course ? course.startLateral : 0,
+      firstGateAhead: SPRINT_COURSE_SPEC.firstGateAhead,
+      recordKey: SPRINT_KEY,
       finishArc: course ? course.finishArc : 0,
       gateArcs: course ? course.gateArcs.slice() : [],
       gateHalfWidths: course ? course.gateHalfWidths.slice() : [],

@@ -442,8 +442,11 @@ export class Car {
   onImpact: ((event: ImpactEvent) => void) | null = null;
   /** Fired once when HP reaches 0 (cause = damage kind). */
   onWreck: ((cause: string) => void) | null = null;
-  /** Fired once per unsuppressed landing with the signed touchdown vy (m/s). */
-  onLanding: ((landingVy: number) => void) | null = null;
+  /**
+   * Fired once per unsuppressed landing with the signed touchdown vy (m/s)
+   * plus the completed flight's air time (s) and horizontal distance (m).
+   */
+  onLanding: ((landingVy: number, airTime: number, airDistance: number) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly world: WorldSampler;
@@ -2856,7 +2859,7 @@ export class Car {
         }
       }
       this.resolveLanding({ airTime, airDistance, airPeakHeight, landingVy: vy });
-      if (!this.wrecked && vy < 0) this.onLanding?.(vy);
+      if (!this.wrecked && vy < 0) this.onLanding?.(vy, airTime, airDistance);
     }
     this.clearLiveAir();
   }

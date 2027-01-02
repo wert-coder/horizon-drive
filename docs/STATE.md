@@ -6,7 +6,11 @@ polish train merged and live (2026-12-31: `integrate/mp-ui-map-polish`
 fast-forwarded to `main` at `232868e`, deployed as Worker
 `ee5e003c-b943-4da6-938b-7d75afc79d43`, bundle
 `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`; 9 live suites
-green, 0 console issues). v0.9.0 itself shipped (tag `v0.9.0`, release
+green, 0 console issues). `main` has since advanced through the road-character
+train merged and deployed 2027-01-02: `main` `edba53c` (RC-01…RC-04 + SO-01),
+Worker `2993b555-cb75-4d76-9f7c-a49babbaed1e`, bundle
+`assets/index-Q6QZtpeL.js` + `assets/index-BmC11Y7k.css`, 19/19 live suites
+green, `qa:race` 134/134. v0.9.0 itself shipped (tag `v0.9.0`, release
 commit `8218176`; Worker `370035b6-9c08-467e-8706-f7fbd1794790`, bundle
 `assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). v0.9.0 ships v0.9 (Horizon
 Ring redesign, multi-track multiplayer, car-car collisions, lobby UI)
@@ -135,8 +139,21 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   `d4476394-3ee4-4836-8a13-2b236fcbd8fe`, bundles
   `assets/index-B6JOFA7f.js` + `assets/index-BmC11Y7k.css`, 19/19 live
   suites green, `qa:race` 134/134).
+- RC-04 Horizon Sprint inheritance + air-time feedback (2027-01-02,
+  **merged to `main` `edba53c` and deployed** — Worker
+  `2993b555-cb75-4d76-9f7c-a49babbaed1e`, bundle
+  `assets/index-Q6QZtpeL.js` + `assets/index-BmC11Y7k.css`, 19/19 live
+  suites green, `qa:race` 134/134) — Sprint first gate 425 m ahead with
+  every highway feature launch/landing envelope ≥ 45 m clear of every gate
+  plane (nearest 65 m; both tabletops between gates), best-time key
+  `horizon-drive.sprint.highway-sprint-v2` (old v1 untouched/ignored),
+  one-shot air-time toast (`AIR 1.42 S · 79 M`, ≥ 0.35 s), eased 0→+4°
+  airborne FOV (disabled under reduced motion), quiet airborne wind swell +
+  scaled landing thump (silent when muted). Pure `qa:airtime` 30/30,
+  browser **76/76**, `qa:sprint` PASS, `qa:audio` 39/39. Handoff
+  `docs/handoffs/road-character-rc04.md`.
 
-**Last updated:** 2027-01-01.
+**Last updated:** 2027-01-02.
 
 ## Active expansion — three-version train (v0.6.0 / v0.7.0 / v0.8.0)
 
