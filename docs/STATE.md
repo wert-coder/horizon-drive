@@ -120,6 +120,15 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
 - `feat/perf-pf00` — M10 PF-00 performance baseline harness
   (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
   `__HD__.perfDebug()`). Gate run still pending on a quiet host.
+- `feat/surroundings-so02` — M6 SO-02 Endless full roster: seeded
+  2,048-cycle `ENDLESS_FULL_TRACK` deck (`endless-full-v1`, 8 envs,
+  adjacency-valid blocks 1.2–2.4 km, 280 m blends, SO-01 opening pinned),
+  env palettes/dressing budgets, instanced houses/cacti/palms with
+  colliders, per-env tree/bush scatter + 0.55× low-quality caps,
+  deterministic traffic body/paint variants, palette minimap tint,
+  `__HD__.environments().trafficMix`, `qa:surroundings` 35/35. Handoff
+  `docs/handoffs/surroundings-so02.md`. Local matrix + `qa:race` green;
+  pending merge/deploy/live QA.
 - M8 RC-01 shared road-character contract + car vertical state machine,
   RC-02 Free Roam catalog, RC-03 Endless deck, and M6 SO-01 environment
   phase 1 — merged to `main` `3a71bea` and deployed 2027-01-01 (Worker

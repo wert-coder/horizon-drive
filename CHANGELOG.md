@@ -11,6 +11,19 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
+- SO-02 Surroundings Phase 2 (Endless full roster): `src/shared/environments.ts`
+  gains the full 8-environment roster (suburbs, forest, mountains, coast,
+  desert, farmland + temperate/city) with palettes, dressing budgets and the
+  seeded `ENDLESS_FULL_TRACK` deck (`endless-full-v1`, 2,048 cycles × 8
+  adjacency-valid blocks of 1.2–2.4 km, 280 m blends, SO-01 opening pinned).
+  Endless applies per-row terrain palette, three instanced env prop families
+  (houses/cacti/palms) with geometry-matched OBB/circle colliders and
+  per-environment tree/bush scatter; quality settings cap density (low 0.55×).
+  Traffic visual variants (6 body types, 8 paint slots) follow the blended
+  environment deterministically — counts, lanes, spacing, speeds, AI and
+  collisions unchanged. Minimap tint follows the blended palette;
+  `__HD__.environments()` adds `trafficMix`. `qa:surroundings` grows to 25
+  pure checks + 10 browser probes.
 - Road character RC-02 (Free Roam vertical features): authored `ROAD_CATALOG`
   (17 deterministic features, hash `9a83af52caf3e44c`): highway 2 tabletops +
   crest + dip + whoops + roller, connector-origin tabletop + dip + roller,

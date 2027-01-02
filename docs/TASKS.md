@@ -794,11 +794,19 @@ before merge approval, and updates `docs/QA.md`, `docs/STATE.md`,
       protocol or race-rule changes. QA: `qa:surroundings`, `qa:endless`,
       `qa:roads`, `qa:solid`, `qa:lanes`, `qa:visual`, `qa:mobile`,
       `qa:aaa`; full matrix
-- [ ] SO-02 Phase 2 — Endless full roster (suburbs, forest, mountains,
+- [x] SO-02 Phase 2 — Endless full roster (suburbs, forest, mountains,
       coast, desert/farmland) + seeded sensible-deck ordering, all pair
       blends, environment-specific traffic mixes (§2.7), low-quality
-      caps. QA: SO-01 list + `qa:surroundings` pair sweep + traffic-mix
-      checks, `qa:handling`, `qa:damage`, `qa:pov`, full matrix
+      caps. Implemented on `feat/surroundings-so02`: `ENDLESS_FULL_TRACK`
+      (`endless-full-v1`, 2,048 cycles × 8 adjacency-valid blocks of
+      1.2–2.4 km, 280 m blends, SO-01 opening pinned), per-row terrain
+      palette, instanced env props (houses/cacti/palms) with OBB/circle
+      colliders, per-env tree/bush scatter + `0.55×` low-quality caps,
+      deterministic traffic body/paint mixes (counts/lanes/speeds/AI/
+      collisions unchanged), palette minimap tint, `trafficMix` debug
+      field. QA: `qa:surroundings` 35/35 (25 pure + 10 browser),
+      `qa:endless`, `qa:handling`, `qa:damage`, `qa:pov`, full matrix,
+      `qa:race`. Handoff `docs/handoffs/surroundings-so02.md`
 - [ ] SO-03 Phase 3 — Free Roam island 2D region field (town =
       expanded city core/skyline + suburbs, mountain loop = mountains,
       valley = forest, shore = coast, interior = farmland; desert corner
