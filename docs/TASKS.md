@@ -932,7 +932,7 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       `qa:visual`, `qa:mobile`, `qa:aaa`, full matrix incl. `qa:race`
 - [x] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: Sprint
       gates at `SPRINT_FIRST_GATE_AHEAD = 425` + `i·L/10` clear every highway
-      launch/landing envelope by ≥ 45 m (nearest measured clearance 66.76 m,
+      launch/landing envelope by ≥ 45 m (nearest measured clearance 65 m,
       both tabletops fully between gates); catalog hash `9a83af52caf3e44c`
       and Endless deck hash `b8bd7faadfba3244` unchanged. Best-time key
       `horizon-drive.sprint.highway-sprint-v2` (old v1 left untouched and
