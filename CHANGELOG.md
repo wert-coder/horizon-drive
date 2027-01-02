@@ -28,6 +28,18 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
   with geometry-matched colliders, minimap region tint, additive
   `__HD__.environments()` debug hook, and `qa:surroundings` (pure sampler
   invariants + opt-in browser probes).
+- Road character RC-04 (Horizon Sprint inheritance + feedback polish): Sprint
+  starts its first gate 425 m ahead so all ten gate planes clear every
+  highway feature launch/landing envelope by ≥ 45 m and both tabletop jumps
+  (with landing zones) sit between gates; best-time storage moves to
+  `horizon-drive.sprint.highway-sprint-v2` (old `horizon-drive.sprint.v1`
+  left untouched and never compared). Landing feedback adds a one-shot
+  air-time toast (`AIR 1.42 S · 79 M`, ≥ 0.35 s, one DOM update per counted
+  jump), an optional eased airborne FOV widen (0→+4° after 0.5 s, disabled
+  under reduced motion), and a quiet airborne wind swell + scaled landing
+  thump on existing audio nodes (silent when muted/volume 0). Additive
+  camera/audio debug fields and RC-04 checks in `qa:airtime`, `qa:sprint`
+  and `qa:audio`.
 - Road character RC-03 (Endless Highway vertical feature deck): deterministic
   seeded deck (`ENDLESS_DECK_VERSION = 2`, seed `0x5eed1a7e`, hash
   `b8bd7faadfba3244`) over 1,600 m cycles — gentle intro roller at 420 m, a

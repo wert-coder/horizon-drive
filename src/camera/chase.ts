@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraMode, Collider, ColliderWorld, WorldSampler } from '../core/types';
+import type { CameraMode, CarTelemetry, Collider, ColliderWorld, WorldSampler } from '../core/types';
 import { sweepCircleCollider } from '../shared/collision';
 import type { SweepHit } from '../shared/collision';
 import type { Car } from '../vehicle/car';
@@ -16,6 +16,11 @@ const MAX_BASE_FOV = 85;
 const SPEED_REF = 250;
 
 const FOV_RATE = 4.2;
+
+/** RC-04 optional airborne FOV widen: starts after 0.5 s, eases in over 0.35 s, max +4 deg. */
+const AIR_FOV_START_S = 0.5;
+const AIR_FOV_EASE_S = 0.35;
+const AIR_FOV_MAX_DEG = 4.0;
 
 /** Near plane for the exterior rigs (chase / far / hood). */
 const EXTERIOR_NEAR = 0.1;
@@ -135,6 +140,10 @@ export interface CameraState {
   cockpitActive: boolean;
   /** True for exterior cameras (false while in driver-eye mode). */
   boomCollision: boolean;
+  /** RC-04 optional airborne FOV widen contribution (0..4 deg). */
+  airFovBonus: number;
+  /** RC-04: false when reduced motion disables the airborne FOV widen. */
+  airFovEnabled: boolean;
 }
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -215,6 +224,8 @@ export class ChaseCamera {
   private fov = 62;
   private baseFov = 62;
   private shakeScale = 0.6;
+  /** RC-04: optional airborne FOV widen (off when reduced motion is requested). */
+  private airFovEnabled = true;
   private impact = 0;
   private lean = 0;
   private time = 0;
@@ -288,6 +299,16 @@ export class ChaseCamera {
     this.shakeScale = clamp(finite(scale, this.shakeScale), 0, 1);
   }
 
+  /** RC-04: disable the optional airborne FOV widen (prefers-reduced-motion). */
+  setAirFovEnabled(enabled: boolean): void {
+    this.airFovEnabled = enabled !== false;
+  }
+
+  /** Current airborne FOV bonus (QA/debug readback). */
+  getAirFovBonus(): number {
+    return this.airFovBonus(this.car.telemetry);
+  }
+
   /** First-person head vibration + impact kick toggle (driver mode only). */
   setDriverShake(enabled: boolean): void {
     this.driverShake = enabled !== false;
@@ -357,6 +378,8 @@ export class ChaseCamera {
       driverShake: this.driverShake,
       cockpitActive: this.cockpitActive,
       boomCollision: !driver,
+      airFovBonus: r4(this.airFovBonus(this.car.telemetry)),
+      airFovEnabled: this.airFovEnabled,
     };
   }
 
@@ -591,11 +614,22 @@ export class ChaseCamera {
     this.impact *= Math.exp(-SHAKE_DECAY * step);
     if (this.impact < 0.001) this.impact = 0;
 
-    /* FOV: speed kick + boost punch + airborne widening, eased. */
-    const airBonus = t.airborne && this.mode !== 3 ? Math.min(7.5, (t.airTime ?? 0) * 5.0) : 0;
+    /* FOV: speed kick + boost punch + optional airborne widening (RC-04):
+     * up to +4 deg once the flight passes 0.5 s, eased over the next 0.35 s
+     * and completely off in reduced motion. */
+    const airBonus = this.airFovBonus(t);
     const target = this.targetFov(speedKph, !!t.boosting) + airBonus;
     this.fov += (target - this.fov) * (1 - Math.exp(-FOV_RATE * step));
     this.applyCamera(true);
+  }
+
+  /** Optional RC-04 airborne FOV widen (0..4 deg, eased, reduced-motion safe). */
+  private airFovBonus(t: CarTelemetry): number {
+    if (!this.airFovEnabled || !t.airborne || this.mode === 3) return 0;
+    const airTime = finite(t.airTime ?? 0, 0);
+    if (airTime <= AIR_FOV_START_S) return 0;
+    const k = clamp((airTime - AIR_FOV_START_S) / AIR_FOV_EASE_S, 0, 1);
+    return AIR_FOV_MAX_DEG * k * k * (3 - 2 * k);
   }
 
   /* ---------------------------------------------------------------- */
@@ -796,6 +830,10 @@ export class ChaseCamera {
     penetration: number;
     terrainGap: number;
     boomBlocked: boolean;
+    fov: number;
+    impact: number;
+    airFovBonus: number;
+    airFovEnabled: boolean;
   } {
     const cam = this.camera.position;
     const radius = CAM_RADIUS;
@@ -821,6 +859,10 @@ export class ChaseCamera {
       penetration: +Math.max(0, -clearance).toFixed(3),
       terrainGap: +finite(terrainGap).toFixed(3),
       boomBlocked: this.boomBlocked,
+      fov: +this.fov.toFixed(3),
+      impact: +this.impact.toFixed(4),
+      airFovBonus: +this.airFovBonus(this.car.telemetry).toFixed(3),
+      airFovEnabled: this.airFovEnabled,
     };
   }
 
