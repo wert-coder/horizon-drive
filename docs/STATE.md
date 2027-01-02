@@ -8,8 +8,9 @@ fast-forwarded to `main` at `232868e`, deployed as Worker
 `assets/index-DALyHb_k.js` + `assets/index-BmC11Y7k.css`; 9 live suites
 green, 0 console issues). `main` has since advanced through the road-character
 train merged and deployed 2027-01-02: `main` `edba53c` (RC-01…RC-04 + SO-01),
-Worker `2993b555-cb75-4d76-9f7c-a49babbaed1e`, bundle
-`assets/index-Q6QZtpeL.js` + `assets/index-BmC11Y7k.css`, 19/19 live suites
+then SO-02 merged at `b20fd66` — Worker
+`73f968e0-a3e7-46f2-8492-b7c431dccbc2`, bundle
+`assets/index-BPITxfFv.js` + `assets/index-BmC11Y7k.css`, 20/20 live suites
 green, `qa:race` 134/134. v0.9.0 itself shipped (tag `v0.9.0`, release
 commit `8218176`; Worker `370035b6-9c08-467e-8706-f7fbd1794790`, bundle
 `assets/index-B5TuMcKz.js` + `assets/index-Cf9uQLX4.css`). v0.9.0 ships v0.9 (Horizon
@@ -124,15 +125,6 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
 - `feat/perf-pf00` — M10 PF-00 performance baseline harness
   (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
   `__HD__.perfDebug()`). Gate run still pending on a quiet host.
-- `feat/surroundings-so02` — M6 SO-02 Endless full roster: seeded
-  2,048-cycle `ENDLESS_FULL_TRACK` deck (`endless-full-v1`, 8 envs,
-  adjacency-valid blocks 1.2–2.4 km, 280 m blends, SO-01 opening pinned),
-  env palettes/dressing budgets, instanced houses/cacti/palms with
-  colliders, per-env tree/bush scatter + 0.55× low-quality caps,
-  deterministic traffic body/paint variants, palette minimap tint,
-  `__HD__.environments().trafficMix`, `qa:surroundings` 35/35. Handoff
-  `docs/handoffs/surroundings-so02.md`. Local matrix + `qa:race` green;
-  pending merge/deploy/live QA.
 - M8 RC-01 shared road-character contract + car vertical state machine,
   RC-02 Free Roam catalog, RC-03 Endless deck, and M6 SO-01 environment
   phase 1 — merged to `main` `3a71bea` and deployed 2027-01-01 (Worker
@@ -152,6 +144,20 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   scaled landing thump (silent when muted). Pure `qa:airtime` 30/30,
   browser **76/76**, `qa:sprint` PASS, `qa:audio` 39/39. Handoff
   `docs/handoffs/road-character-rc04.md`.
+- SO-02 Endless full roster (2027-01-02, **merged to `main` `b20fd66` and
+  deployed** — Worker `73f968e0-a3e7-46f2-8492-b7c431dccbc2`, bundle
+  `assets/index-BPITxfFv.js` + `assets/index-BmC11Y7k.css`, 20/20 live
+  suites green, `qa:race` 134/134) — seeded 2,048-cycle
+  `ENDLESS_FULL_TRACK` deck (`endless-full-v1`; 16,384 blocks of
+  1.2–2.4 km, 280 m blends, SO-01 opening pinned; every cycle a
+  permutation of all 8 environments with 0 adjacency violations),
+  per-row terrain palette, instanced houses/cacti/palms with OBB/circle
+  colliders, per-env tree/bush scatter + 0.55× low-quality caps,
+  deterministic traffic body/paint variants (counts/lanes/speeds/AI/
+  collisions unchanged), palette-minimap tint, `__HD__.environments()
+  .trafficMix`. `qa:surroundings` 25 pure + 10 browser = **35/35**;
+  full serial matrix + `qa:race` 134/134. Handoff
+  `docs/handoffs/surroundings-so02.md`.
 
 **Last updated:** 2027-01-02.
 
@@ -957,8 +963,9 @@ integration, QA and commits.
    `9a83af52caf3e44c`), Endless seeded vertical deck (hash
    `b8bd7faadfba3244`), Endless `temperate -> city` environment phase 1;
    see `docs/QA.md` § Road character RC-01…RC-03 + SO-01 and handoffs.
-   Remaining/next: PF-00 perf baseline harness (`feat/perf-pf00`, gate
-   needs a quiet-host run), M8 RC-04/RC-05, M6 SO-02…SO-05, PF-01 tiers,
+   Remaining/next: PF-00 perf baseline harness (`feat/perf-pf00-main`,
+   gate needs a quiet-host run), M8 RC-04 (now merged) / RC-05, M6
+   SO-02 (now merged) → SO-03…SO-05, PF-01 tiers,
    RV-00 baseline, PF-02, RV-01…RV-06, with M7/M9 interleaved (M7
    mockups still await sign-off).
 0b. **v0.8.0 is released** (release commit `release: v0.8.0`, merged to
