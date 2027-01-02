@@ -930,15 +930,20 @@ PF-00 baseline → RC-01…RC-03 → SO-01 (M6 Phase 1).
       save/reload determinism. QA: `qa:airtime` 69/69, `qa:endless` 21/21,
       `qa:surroundings`, `qa:roads`, `qa:solid`, `qa:lanes`, `qa:crash`,
       `qa:visual`, `qa:mobile`, `qa:aaa`, full matrix incl. `qa:race`
-- [ ] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: gate
-      clearance ≥ 45 m from jump envelopes, ≥ 1 jump-grade feature between
-      gates, best-time key versioned `highway-sprint-v2`, air-time toast
-      (`AIR 0.84 S · 47 M`, ≥ 0.35 s, one DOM update per jump; later via M7
-      ToastRail), chase landing kick via `shake()` scaled by camera shake,
-      optional eased air FOV widen off in reduced motion, optional landing/
-      wind audio on existing nodes, POV/chase clearance sweep. QA:
-      `qa:airtime`, `qa:sprint`, `qa:pov`, `qa:circuit`, `qa:race`, `qa:damage`,
-      `qa:visual`, `qa:mobile`, `qa:perf`; full matrix
+- [x] RC-04 Phase 4 — Horizon Sprint inheritance + feedback/polish: Sprint
+      gates at `SPRINT_FIRST_GATE_AHEAD = 425` + `i·L/10` clear every highway
+      launch/landing envelope by ≥ 45 m (nearest measured clearance 65 m,
+      both tabletops fully between gates); catalog hash `9a83af52caf3e44c`
+      and Endless deck hash `b8bd7faadfba3244` unchanged. Best-time key
+      `horizon-drive.sprint.highway-sprint-v2` (old v1 left untouched and
+      ignored). Air-time toast `AIR 1.42 S · 79 M` (≥ 0.35 s, one DOM update
+      per counted landing), eased airborne FOV widen 0→+4° after 0.5 s
+      (disabled under reduced motion), quiet airborne wind swell + scaled
+      landing thump on existing nodes (silent when muted/volume 0), additive
+      debug fields. Done + verified: pure `qa:airtime` 30/30; browser
+      `qa:airtime` **76/76**, `qa:sprint` PASS, `qa:audio` 39/39, full serial
+      matrix green (0 console issues, `qa:race` **134/134**; handoff
+      `docs/handoffs/road-character-rc04.md`)
 - [ ] RC-05 Phase 5 — perf/visual sweep (day/night, M6 fog compatibility if
       present), catalog/constants freeze + hash, docs/QA/ARCHITECTURE/STATE
       updates, handoff, release prep per `docs/RELEASES.md`. QA: full serial

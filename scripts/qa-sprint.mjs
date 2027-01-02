@@ -65,8 +65,35 @@ const shot = async (name) => {
 const sleep = (ms) => page.waitForTimeout(ms);
 const state = () => page.evaluate(() => window.__HD__?.snapshot() ?? null);
 
+const OLD_KEY = 'horizon-drive.sprint.v1';
+const NEW_KEY = 'horizon-drive.sprint.highway-sprint-v2';
+
 await page.goto(url, { waitUntil: 'load' });
 await sleep(2200);
+
+// RC-04 record key migration: an old flat-course best time stays in
+// localStorage untouched but is never read or compared for the lifted course.
+await page.evaluate(
+  ([oldKey, newKey]) => {
+    localStorage.removeItem(newKey);
+    localStorage.setItem(oldKey, '12.34');
+  },
+  [OLD_KEY, NEW_KEY],
+);
+await page.reload({ waitUntil: 'load' });
+await sleep(2200);
+const seeded = await page.evaluate(
+  ([oldKey, newKey]) => ({
+    oldValue: localStorage.getItem(oldKey),
+    newValue: localStorage.getItem(newKey),
+    bestTime: window.__HD__?.snapshot().sprint.bestTime ?? null,
+  }),
+  [OLD_KEY, NEW_KEY],
+);
+if (seeded.oldValue !== '12.34' || seeded.newValue !== null || seeded.bestTime !== null) {
+  throw new Error(`old sprint record leaked into the v2 course: ${JSON.stringify(seeded)}`);
+}
+console.log('old-key migration baseline ok', JSON.stringify(seeded));
 
 // Start from the title menu.
 const sprintBtn = page.locator('button[data-action="sprint"]:visible').first();
@@ -125,7 +152,7 @@ const meta = await page.evaluate(() => {
   const at0 = ng ? hd.roadsDebug.poseAtArc(sp.splineId, sp.gateArcs[0]) : null;
   const expected = hw
     ? Array.from({ length: sp.gateCount }, (_, i) => {
-        const raw = sp.startArc + 260 + (i * hw.length) / sp.gateCount;
+        const raw = sp.startArc + sp.firstGateAhead + (i * hw.length) / sp.gateCount;
         return ((raw % hw.length) + hw.length) % hw.length;
       })
     : [];
@@ -146,6 +173,8 @@ if (
   meta.sp.courseId !== 'highway-sprint' ||
   meta.sp.splineId !== 'highway' ||
   meta.sp.direction !== 1 ||
+  meta.sp.firstGateAhead !== 425 ||
+  meta.sp.recordKey !== NEW_KEY ||
   meta.sp.gateArcs.length !== 10 ||
   meta.sp.gateHalfWidths.length !== 10 ||
   meta.sp.finishArc !== meta.sp.gateArcs[9] ||
@@ -269,6 +298,25 @@ if (
 ) {
   throw new Error(`best time was not recorded on first run: ${JSON.stringify(s.sprint)}`);
 }
+const storedAfterRun = await page.evaluate(
+  ([oldKey, newKey]) => ({
+    oldValue: localStorage.getItem(oldKey),
+    newValue: localStorage.getItem(newKey),
+  }),
+  [OLD_KEY, NEW_KEY],
+);
+if (
+  storedAfterRun.oldValue !== '12.34' ||
+  storedAfterRun.newValue === null ||
+  Math.abs(Number(storedAfterRun.newValue) - s.sprint.bestTime) > 1e-6
+) {
+  throw new Error(
+    `v2 best-time persistence/migration invalid: ${JSON.stringify({ ...storedAfterRun, bestTime: s.sprint.bestTime })}`,
+  );
+}
+console.log(
+  `best-time key ok: ${NEW_KEY}=${storedAfterRun.newValue} · old key untouched (${storedAfterRun.oldValue})`,
+);
 await shot('03-finish');
 
 // Post-finish: the run stays engaged — Pause keeps the Sprint context (no
@@ -365,7 +413,22 @@ await page.reload({ waitUntil: 'load' });
 await sleep(2200);
 s = await state();
 if (s.sprint.bestTime === null) throw new Error('best time did not persist across reload');
-console.log('best after reload', s.sprint.bestTime);
+const storedAfterReload = await page.evaluate(
+  ([oldKey, newKey]) => ({
+    oldValue: localStorage.getItem(oldKey),
+    newValue: localStorage.getItem(newKey),
+    recordKey: window.__HD__?.snapshot().sprint.recordKey ?? null,
+  }),
+  [OLD_KEY, NEW_KEY],
+);
+if (
+  storedAfterReload.oldValue !== '12.34' ||
+  storedAfterReload.newValue === null ||
+  storedAfterReload.recordKey !== NEW_KEY
+) {
+  throw new Error(`best-time reload/migration invalid: ${JSON.stringify(storedAfterReload)}`);
+}
+console.log('best after reload', s.sprint.bestTime, '· old key still', storedAfterReload.oldValue);
 
 await browser.close();
 

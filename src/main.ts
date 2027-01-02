@@ -24,6 +24,7 @@ import {
   ROAD_CATALOG,
   ROAD_FEATURE_KINDS,
   activeFeatureAt,
+  airToastText,
   endlessActiveFeatureAt,
   endlessDeckHash,
   endlessDeckWindow,
@@ -538,11 +539,22 @@ car.onImpact = (event) => {
 car.onWreck = (cause) => {
   triggerGameOver(cause);
 };
-car.onLanding = (landingVy) => {
-  /* Small optional landing thump; reduced motion / shake-off still applies
-   * inside the chase camera via its shake scale. */
-  const strength = Math.max(0, Math.min(-landingVy / 14, 1)) * 0.45;
+let airToastCount = 0;
+let lastAirToast: string | null = null;
+car.onLanding = (landingVy, airTime, airDistance) => {
+  /* RC-04 landing feedback: camera thump scaled by impact (shake-off still
+   * applies inside the chase camera via its shake scale), an optional landing
+   * audio thump on existing buses, and one text toast per counted jump. */
+  const impact = Math.max(0, Math.min(-landingVy / 14, 1));
+  const strength = impact * 0.45;
   if (strength > 0) chase.shake(strength);
+  if (impact > 0.04) audio.landing(impact);
+  const toast = airToastText(airTime, airDistance);
+  if (toast) {
+    airToastCount++;
+    lastAirToast = toast;
+    hud.toast(toast);
+  }
 };
 
 const sprintRoot = document.createElement('div');
@@ -854,6 +866,7 @@ function applyCameraSettings(): void {
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
   chase.setDriverShake(settings.driverShake !== false);
+  chase.setAirFovEnabled(!reducedMotion);
   chase.setMode(settings.cameraMode ?? 'chase');
 }
 
@@ -874,6 +887,7 @@ function beginDrive(): void {
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
   chase.setDriverShake(settings.driverShake !== false);
+  chase.setAirFovEnabled(!reducedMotion);
   chase.setCockpitActive(true);
   chase.setMode(settings.cameraMode ?? 'chase');
   sky.setDayLength(settings.dayCycleMinutes * 60);
@@ -2136,6 +2150,10 @@ declare global {
         penetration: number;
         terrainGap: number;
         boomBlocked: boolean;
+        fov: number;
+        impact: number;
+        airFovBonus: number;
+        airFovEnabled: boolean;
       };
       impactLog(): ImpactLogEntry[];
       clearImpactLog(): void;
@@ -2252,6 +2270,10 @@ interface AirtimeDebugBase {
   lastLandingVy: number;
   lastLandingScrub: number;
   heightAtCar: number;
+  /** RC-04: last air-time toast text shown (null before any counted jump). */
+  lastAirToast: string | null;
+  /** RC-04: number of air-time toasts issued (one per counted jump). */
+  airToastCount: number;
 }
 
 interface AirtimeDebugSurface {
@@ -2852,6 +2874,8 @@ window.__HD__ = {
       lastLandingVy: +(car.telemetry.lastLandingVy ?? 0).toFixed(2),
       lastLandingScrub: +(car.telemetry.lastLandingScrub ?? 0).toFixed(4),
       heightAtCar: +world.heightAt(x, z).toFixed(3),
+      lastAirToast,
+      airToastCount,
     };
     const profile = qaAirtimeProfile;
     if (profile) {

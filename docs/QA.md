@@ -1082,8 +1082,24 @@ Feature train merged to `main` and pushed (all fast-forward): RC-01
 | Not run on production | `qa:race` is local-only (**134/134** on the identical tree) |
 | Status | **Merged to `main` and deployed 2027-01-01** |
 
+## Road character RC-04 — Horizon Sprint gates, air-time feedback & audio (`edba53c`, merged to `main` 2027-01-02, deployed)
 
-## Performance baseline PF-00 — frozen budgets and harness (recorded 2027-01-01 on `main` `cf84521`, merged 2027-01-02)
+Handoff: `docs/handoffs/road-character-rc04.md` (branch `feat/road-character-rc04`,
+fast-forwarded into `main` at `edba53c`).
+
+| Area | Result |
+|---|---|
+| Typecheck / build | `npm run check` pass; `npm run build` pass — `assets/index-Q6QZtpeL.js` 1,500.70 kB / 435.72 kB gzip + `assets/index-BmC11Y7k.css` 183.64 kB / 32.31 kB gzip |
+| RC-04 contract | Sprint gates at `SPRINT_FIRST_GATE_AHEAD = 425` + `i·L/10` (425 … 11,838.9 m); every highway feature launch/landing envelope clears every gate plane by ≥ 45 m (nearest measured 65 m, `hw-dip-a` before gate 1); both tabletops sit between gates (`hw-tabletop-a` 275 m before / 734.4 m after, `hw-tabletop-b` 292.7 m / 718.8 m); catalog hash `9a83af52caf3e44c` and Endless deck hash `b8bd7faadfba3244` unchanged; Sprint best-time key `horizon-drive.sprint.highway-sprint-v2` (old `horizon-drive.sprint.v1` untouched and never compared); air-time toast `AIR 1.42 S · 79 M` (≥ 0.35 s, one DOM update per counted landing); eased airborne FOV widen 0→+4° after 0.5 s, disabled under reduced motion; quiet airborne wind swell + scaled landing thump on existing audio nodes (silent when muted) |
+| Pure QA | `QA_AIRTIME_PURE=1 node scripts/qa-airtime.mjs` — 30/30 PASS (toast copy/threshold, RC-03 deck hash unchanged) |
+| Local browser QA (preview `127.0.0.1:4204`, 0 console issues) | `qa:airtime` **76/76** — gate clearance 65 m; crest 160 one toast `AIR 0.79 S · 35 M`, FOV max 3.70° (early 0); tabletop 215 one toast `AIR 1.42 S · 79 M`, FOV max/late 4.0° (early 0); low-speed no toast/FOV; fresh-page DOM 0 updates on no-jump, 1 `.hd-toast` on counted jump; reduced motion `airFovEnabled=false`, bonus 0, jump still 1.417 s. `qa:sprint` PASS — old key `12.34` ignored at start and preserved after finish/reload, new best persisted under v2, exact gate arcs for 425 m. `qa:audio` **39/39** — air swell 0→0.988→0.034, landing thump peak 0.263 counted, sub-threshold silent, muted suppressed (0 voices). Serial matrix: `qa:smoke` PASS, `qa:aaa` 22/22, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:crash` 11/11, `qa:damage` 54/54, `qa:handling` 9/9, `qa:pov` 106/106, `qa:roads` PASS, `qa:solid` 79/79, `qa:lanes` 27/27, `qa:visual` PASS, `qa:mobile` 20/20, `qa:endless` 21/21, `qa:surroundings` 16/16 |
+| `qa:race` (self-hosted `wrangler dev --local` :8787, no URL) | **134/134 PASS**, 0 console issues — identical tree; protocol, net and race rules untouched |
+| Deploy (`npm run deploy` from `main` `edba53c`) | exit 0 — Worker version `2993b555-cb75-4d76-9f7c-a49babbaed1e`; 2 new assets uploaded (`/index.html`, `/assets/index-Q6QZtpeL.js`; 7 already uploaded). Live root 200 serves `assets/index-Q6QZtpeL.js` + `assets/index-BmC11Y7k.css`; `/api/health` `{ok:true,service:'horizon-drive',protocol:1}` |
+| Live browser QA (production, serial, 0 console issues) | **19/19 suites green**: `qa:smoke` PASS, `qa:preview` 21/21, `qa:aaa` 22/22, `qa:audio` 39/39, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:crash` 11/11, `qa:damage` 54/54, `qa:handling` 9/9, `qa:pov` 106/106, `qa:roads` PASS, `qa:solid` 79/79, `qa:lanes` 27/27, `qa:visual` PASS, `qa:mobile` 20/20, `qa:endless` 21/21, `qa:airtime` 76/76, `qa:surroundings` 16/16, `qa:sprint` PASS |
+| Not run on production | `qa:race` is local-only (**134/134** on the identical tree) |
+| Status | **Merged to `main` and deployed 2027-01-02** |
+
+## Performance baseline PF-00 — frozen budgets and harness (branch `feat/perf-pf00-main`, recorded 2027-01-01 on `main` `cf84521`)
 
 Plan: `docs/plans/performance-optimization.md` §2 / §2.2 / §6 PF-00;
 handoff: `docs/handoffs/perf-pf00.md`. Measurement only — no gameplay,
@@ -1095,7 +1111,7 @@ rendering, physics, world, audio or save behaviour changed.
 | Profiles / scenarios | 6 profiles (`desktop-high-1440`, `desktop-high-1920`, `desktop-low-1440`, `desktop-low-1920`, `phone-unthrottled`, `phone-throttled` 4× CPU) × 8 scenarios (`title`, `garage`, `free-roam`, `pause`, `gameover`, `endless`, `sprint`, `ring-tt`); every scenario valid on every recorded run (0 console issues) |
 | Baseline runs | Run A `2027-01-01T06:43:55Z` (434.9 s, load 2.77→2.22); Run B `06:51:10Z` (452.7 s, load 2.22→3.88) with its `desktop-low-1920` + phone profiles replaced by the quiet-host re-record Run C `07:00:22Z` (223.4 s, load 2.35→1.96); `BASELINE` = median of A and spliced B |
 | Gates | fps/frame median ± 3% (no widened windows); scene counters worst recorded + 3%; `heapMB` worst + 10% rounded up to 5 MB; HUD/gauge/map cadence + 10%; `tileRebuildMaxMs` worst + 10%; `long100` ≤ 0 everywhere, `long50` ≤ 0 desktop / ≤ 2 phone; `renderScale` ≥ 0.75 desktop-high / 0.6 phone; Endless `chunkSliceMs` ≤ 5.5 ms desktop, ≤ 7.11 ms phone-throttled; desktop hard ceilings `calls` ≤ 450 / `triangles` ≤ 2.5 M; validation runs (Run C + the clean 2027-01-02 gate-mode run) included in worst-of-recorded margins |
-| Budget evaluation | frozen budgets evaluate to **0 failures** on Run A (725 checks), spliced Run B (725), Run C (364) and the 2027-01-02 clean gate-mode run after its four noisy tile/counter outliers were folded into the validation margins; gate-mode run on a quiet host: `GATE_RESULT_PLACEHOLDER` |
+| Budget evaluation | frozen budgets evaluate to **0 failures** on Run A (725 checks), spliced Run B (725), Run C (364) and the 2027-01-02 clean gate-mode run after its four noisy tile/counter outliers were folded into the validation margins. Gate-mode runs on a busy host (2027-01-02, load 2.1→5.2 and 2.7→4.3: 20 / 19 failures — boot, 30 Hz phone-throttled rAF windows, tile rebuild spikes, one sprint `calls`) are recorded as host-noise evidence in the handoff; a clean gate-mode run on an idle host is still required before merge |
 | Smoke regression | `qa:smoke` on the branch build PASS; no behavioural code changed (only additive diagnostics/instrumentation), so the full local matrix is not required for PF-00 per plan §6 |
 
 ### Bundle sizes (baseline vs gate)

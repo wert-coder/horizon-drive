@@ -22,6 +22,7 @@ const QA_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 import {
   AIR_PHYSICS,
   AIR_STATES,
+  AIR_TOAST_MIN_TIME,
   BALLISTIC_GRAVITY,
   BRIDGE_CLEARANCE_M,
   ENDLESS_CREST_LANDING_M,
@@ -68,6 +69,7 @@ import {
   ROAD_CHARACTER_LIMITS,
   ROAD_FEATURE_KINDS,
   ROAD_FEATURE_KIND_LIMITS,
+  SPRINT_FIRST_GATE_AHEAD,
   SPRINT_GATE_CLEARANCE_M,
   TABLETOP_MAX_CURVATURE,
   TOWN_ROLLER_MAX_HEIGHT_M,
@@ -76,6 +78,7 @@ import {
   WHOOPS_WAVELENGTH_MAX_M,
   WHOOPS_WAVELENGTH_MIN_M,
   activeFeatureAt,
+  airToastText,
   buildEndlessCycleFeatures,
   canonicalFeatureString,
   endlessDeck,
@@ -962,6 +965,25 @@ const QA_CLIFF = { id: 'qa-cliff', kind: 'dip', splineId: 'qa-airtime', start: 2
   );
 }
 
+/* ---- RC-04: landing air-time toast copy (pure) ------------------------ */
+{
+  const exact = airToastText(0.84, 46.6);
+  const boundary = airToastText(AIR_TOAST_MIN_TIME, 12.4);
+  const below = airToastText(AIR_TOAST_MIN_TIME - 0.001, 12.4);
+  const nonFinite = airToastText(NaN, 30);
+  const clampNeg = airToastText(0.5, -5);
+  check(
+    'RC-04 air toast: 0.35 s threshold, one formatted line, non-finite/negative safe',
+    AIR_TOAST_MIN_TIME === 0.35 &&
+      exact === 'AIR 0.84 S \u00b7 47 M' &&
+      boundary === 'AIR 0.35 S \u00b7 12 M' &&
+      below === null &&
+      nonFinite === null &&
+      clampNeg === 'AIR 0.50 S \u00b7 0 M',
+    JSON.stringify({ exact, boundary, below, nonFinite, clampNeg }),
+  );
+}
+
 /* Pure-only gate: `QA_AIRTIME_PURE=1 node scripts/qa-airtime.mjs` runs the
    Node contract/sweep checks without launching Chromium. */
 if (process.env.QA_AIRTIME_PURE === '1') {
@@ -1072,7 +1094,8 @@ try {
   );
 
   /* ---- RC-02 authored-arc validation against real road geometry ---- */
-  const catalogCheck = await page.evaluate((features) => {
+  const catalogCheck = await page.evaluate((cfg) => {
+    const { features } = cfg;
     const HD = window.__HD__;
     const dbg = HD.roadsDebug;
     const pts = HD.roadPoints(1);
@@ -1145,7 +1168,24 @@ try {
     const curvature = [];
     const gates = [];
     const bridge = [];
+    const jumpBetween = [];
     const jumpIds = new Set(['hw-tabletop-a', 'hw-tabletop-b', 'cx-tabletop-a', 'mt-crest-a']);
+    // RC-04: real sprint gate planes for the highway course (10 gates at
+    // firstGateAhead + i * length / 10, wrapped on the closed loop).
+    const hwGeo = geo['highway'] ?? null;
+    const hwLength = hwGeo ? hwGeo.total : 0;
+    const sprintGates = hwGeo
+      ? Array.from({ length: cfg.gateCount }, (_, i) => {
+          const raw = cfg.firstGateAhead + (i * hwLength) / cfg.gateCount;
+          return ((raw % hwLength) + hwLength) % hwLength;
+        })
+      : [];
+    const landingMargin = (f) =>
+      f.kind === 'tabletop'
+        ? cfg.tabletopLanding
+        : f.kind === 'crest'
+          ? cfg.crestLanding
+          : cfg.nonJumpMargin;
     for (const f of features) {
       const g = geo[f.splineId];
       if (!g) { clearance.push({ id: f.id, minClear: -1 }); continue; }
@@ -1183,20 +1223,45 @@ try {
         curvature.push({ id: f.id, kind: f.kind, maxK: +mk.toFixed(5), limit, ok: mk < limit });
       }
       if (f.splineId === 'highway') {
-        const land = isTabletop ? 150 : 0;
-        const span = foot + land;
+        const span = foot + landingMargin(f);
         let minGate = Infinity;
-        for (let kGate = 1; kGate <= 9; kGate++) {
-          const ga = L * kGate / 10;
+        for (const ga of sprintGates) {
           const rel = ((ga - f.start) % L + L) % L;
           const d = rel <= span ? 0 : Math.min(rel - span, L - rel);
           if (d < minGate) minGate = d;
         }
         gates.push({ id: f.id, minGate: +minGate.toFixed(1) });
+        // Jump-grade features whose whole envelope (including landing zone)
+        // sits strictly between two consecutive gates.
+        if (jumpIds.has(f.id)) {
+          const spacing = L / cfg.gateCount;
+          for (let i = 0; i < sprintGates.length; i++) {
+            const g0 = sprintGates[i];
+            const g1 = i + 1 < sprintGates.length ? sprintGates[i + 1] : sprintGates[0] + L;
+            const relStart = ((f.start - g0) % L + L) % L;
+            const relEnd = relStart + span;
+            if (relStart > 0 && relEnd < g1 - g0 && spacing > 0) {
+              jumpBetween.push({
+                id: f.id,
+                kind: f.kind,
+                gate: i + 1,
+                clearanceBefore: +relStart.toFixed(1),
+                clearanceAfter: +(g1 - g0 - relEnd).toFixed(1),
+              });
+            }
+          }
+        }
       }
     }
-    return { clearance, curvature, gates, bridge };
-  }, ROAD_CATALOG.map((f) => ({ ...f })));
+    return { clearance, curvature, gates, bridge, jumpBetween, sprintGates };
+  }, {
+    features: ROAD_CATALOG.map((f) => ({ ...f })),
+    gateCount: 10,
+    firstGateAhead: SPRINT_FIRST_GATE_AHEAD,
+    tabletopLanding: ENDLESS_TABLETOP_LANDING_M,
+    crestLanding: ENDLESS_CREST_LANDING_M,
+    nonJumpMargin: 60,
+  });
   const clearBad = catalogCheck.clearance.filter((c) => c.minClear < (c.splineId === 'connector-origin' ? 150 : 120));
   check(
     'RC-02 features clear real junction mouths (>=120 m; connector-origin >=150 m)',
@@ -1215,11 +1280,24 @@ try {
     curvBad.length === 0 && catalogCheck.curvature.length === 4,
     catalogCheck.curvature.map((c) => `${c.id}:${c.maxK}`).join(' '),
   );
-  const gateBad = catalogCheck.gates.filter((g) => g.minGate < 45);
+  const gateBad = catalogCheck.gates.filter((g) => g.minGate < SPRINT_GATE_CLEARANCE_M);
   check(
     'RC-02 highway features clear Sprint gate planes by >=45 m',
     gateBad.length === 0,
     gateBad.length ? gateBad.map((g) => `${g.id}@${g.minGate}`).join(' ') : `nearest ${Math.min(...catalogCheck.gates.map((g) => g.minGate)).toFixed(0)} m`,
+  );
+  const betweenIds = [...new Set(catalogCheck.jumpBetween.map((j) => j.id))];
+  const needBetween = ['hw-tabletop-a', 'hw-tabletop-b'];
+  check(
+    'RC-04 Sprint: every highway jump + landing zone lies between gates (gate 0 at 425 m)',
+    catalogCheck.sprintGates.length === 10 &&
+      Math.abs(catalogCheck.sprintGates[0] - SPRINT_FIRST_GATE_AHEAD) < 1e-6 &&
+      catalogCheck.jumpBetween.length >= 1 &&
+      needBetween.every((id) => betweenIds.includes(id)) &&
+      catalogCheck.jumpBetween.every((j) => j.clearanceBefore >= SPRINT_GATE_CLEARANCE_M && j.clearanceAfter >= SPRINT_GATE_CLEARANCE_M),
+    catalogCheck.jumpBetween.length
+      ? catalogCheck.jumpBetween.map((j) => `${j.id}:${j.clearanceBefore}/${j.clearanceAfter}`).join(' ')
+      : 'no jump-grade feature between gates',
   );
 
   /* ---- RC-02 real-road catalog probes (Free Roam, 4 jump-grade features) ---- */
@@ -1460,7 +1538,15 @@ try {
           lateSet: false,
           steps: 0,
           final: null,
+          toastDelta: 0,
+          lastToast: null,
+          landingAirTimes: [],
+          maxAirFov: 0,
+          earlyAirFov: 0,
+          lateAirFov: 0,
+          airFovEnabled: true,
         };
+        const toastCount0 = HD.airtimeDebug().airToastCount ?? 0;
         let prev = 'grounded';
         let airStartStep = -1;
         let liveAirTime = 0;
@@ -1481,6 +1567,15 @@ try {
           const s = HD.snapshot();
           const d = HD.airtimeDebug();
           out.steps++;
+          if (s.camera) {
+            if (typeof s.camera.airFovEnabled === 'boolean') out.airFovEnabled = s.camera.airFovEnabled;
+            if (s.airState === 'airborne') {
+              const bonus = s.camera.airFovBonus ?? 0;
+              if (bonus > out.maxAirFov) out.maxAirFov = bonus;
+              if (s.airTime <= 0.5 && bonus > out.earlyAirFov) out.earlyAirFov = bonus;
+              if (s.airTime >= 0.85 && bonus > out.lateAirFov) out.lateAirFov = bonus;
+            }
+          }
           const gap = s.pos[1] - d.heightAtCar - cfg.rideHeight;
           if (gap > out.maxGap) out.maxGap = gap;
           if (s.hp < out.minHp) out.minHp = s.hp;
@@ -1533,6 +1628,7 @@ try {
               const hopT = +((out.steps - airStartStep) * DT).toFixed(3);
               out.airTimes.push(hopT);
               out.airDists.push(+liveAirDist.toFixed(2));
+              out.landingAirTimes.push(s.lastAirTime);
               if (hopT > out.maxHopTime) out.maxHopTime = hopT;
               if (liveAirDist > out.maxHopDist) out.maxHopDist = liveAirDist;
             }
@@ -1559,6 +1655,9 @@ try {
         }
         const s = HD.snapshot();
         out.boostEnd = s.boost;
+        const dEnd = HD.airtimeDebug();
+        out.toastDelta = (dEnd.airToastCount ?? 0) - toastCount0;
+        out.lastToast = dEnd.lastAirToast ?? null;
         out.final = {
           airState: s.airState,
           airborne: s.airborne,
@@ -1639,6 +1738,17 @@ try {
     crest160.impactSpikes === 1 && crest160.transitions.length === 4,
     crest160.transitions.join(' | '),
   );
+  const toastRe = /^AIR \d+\.\d{2} S \u00b7 \d+ M$/;
+  check(
+    'crest @160 km/h: one air-time toast, eased airborne FOV under 4 deg after 0.5 s',
+    crest160.toastDelta === 1 &&
+      toastRe.test(crest160.lastToast ?? '') &&
+      crest160.maxAirFov > 0 &&
+      crest160.maxAirFov <= 4.0001 &&
+      crest160.earlyAirFov === 0 &&
+      crest160.airFovEnabled === true,
+    `toast=${crest160.lastToast} delta=${crest160.toastDelta} fov max=${crest160.maxAirFov} early=${crest160.earlyAirFov}`,
+  );
 
   /* ---- Crest 2/28/32 (~215 km/h): band 0.9–1.25 s, single landing ---- */
   const crest215 = await probe(QA_CREST, 215, { vehicle: 'muscle', boost: true });
@@ -1705,6 +1815,11 @@ try {
     lowOk,
     lowCrest.map((p, i) => `${lowSpeeds[i]}:gap${r(p.maxGap, 2)}@z${r(p.final.z, 0)}`).join(' '),
   );
+  check(
+    'no jump -> no air-time toast, no airborne FOV widen',
+    lowCrest.every((p) => p.toastDelta === 0 && p.maxAirFov === 0),
+    lowCrest.map((p) => p.toastDelta).join('/'),
+  );
 
   /* ---- Tabletop 3.2/43/8/55 (~215 km/h): 1.2–1.8 s / 75–110 m ---- */
   const tt215 = await probe(QA_TABLETOP, 215, { vehicle: 'muscle', boost: true });
@@ -1730,6 +1845,16 @@ try {
       tt215.final.airState === 'grounded' &&
       !tt215.final.wrecked,
     summary(tt215) + ` launch=${tt215.launchKph.toFixed(0)} maxGap=${r(tt215.maxGap, 2)} spikes=${tt215.impactSpikes}`,
+  );
+  check(
+    'tabletop @215 km/h: one air-time toast, airborne FOV widens to the 4 deg cap',
+    tt215.toastDelta === 1 &&
+      toastRe.test(tt215.lastToast ?? '') &&
+      tt215.earlyAirFov === 0 &&
+      tt215.maxAirFov <= 4.0001 &&
+      tt215.lateAirFov >= 3.95 &&
+      tt215.airFovEnabled === true,
+    `toast=${tt215.lastToast} delta=${tt215.toastDelta} fov max=${tt215.maxAirFov} late=${tt215.lateAirFov} early=${tt215.earlyAirFov}`,
   );
 
   /* ---- Tabletop is drivable on the ground at low speed ---- */
@@ -2244,6 +2369,145 @@ try {
       cycles: [...new Set(endlessSweep.map((r) => r.stateCycle))],
     }),
   );
+
+  /* ---- RC-04: fresh-page toast DOM update + reduced-motion camera ---- */
+  const page2 = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  page2.on('console', (m) => {
+    if (m.type() === 'error' || m.type() === 'warning') issues.push(`[page2 ${m.type()}] ${m.text()}`);
+  });
+  page2.on('pageerror', (e) => issues.push(`[page2 pageerror] ${e.message}`));
+
+  const jumpOnPage = (p, feature, kph, opts = {}) =>
+    p.evaluate(
+      async ([feat, cfg]) => {
+        const HD = window.__HD__;
+        HD.simPause(true);
+        HD.setTrafficEnabled(false);
+        HD.garageSelect(cfg.vehicle);
+        HD.setAirtimeProfile({ baseY: 600, z0: 0, features: [feat] });
+        HD.teleport(0, feat.start - 8, 0);
+        HD.setInvuln(0);
+        HD.setHp(9999);
+        HD.debugSetMotion(0, cfg.speedMs);
+        const count0 = HD.airtimeDebug().airToastCount ?? 0;
+        let seenAir = false;
+        let maxAir = 0;
+        let maxFov = 0;
+        let enabled = true;
+        const DT = 1 / 120;
+        for (let i = 0; i < 1400; i++) {
+          const before = HD.snapshot().airState;
+          const airNow = before === 'airborne' || before === 'launchPending';
+          HD.simStep(DT, airNow ? { throttle: 0 } : { throttle: 1, boost: cfg.boost });
+          const s = HD.snapshot();
+          if (typeof s.camera?.airFovEnabled === 'boolean') enabled = s.camera.airFovEnabled;
+          if (s.airState === 'airborne') {
+            seenAir = true;
+            if (s.airTime > maxAir) maxAir = s.airTime;
+            const bonus = s.camera?.airFovBonus ?? 0;
+            if (bonus > maxFov) maxFov = bonus;
+          }
+          if (seenAir && s.airState === 'grounded') {
+            for (let j = 0; j < 12; j++) HD.simStep(DT, { throttle: 1 });
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 90));
+        const d = HD.airtimeDebug();
+        return {
+          seenAir,
+          maxAir: +maxAir.toFixed(3),
+          maxFov: +maxFov.toFixed(3),
+          enabled,
+          toastDelta: (d.airToastCount ?? 0) - count0,
+          lastToast: d.lastAirToast ?? null,
+        };
+      },
+      [
+        feature,
+        {
+          speedMs: kph / 3.6 - (kph > 175 ? 1.0 : 0.5),
+          vehicle: opts.vehicle ?? (kph > 175 ? 'muscle' : 'gt'),
+          boost: !!opts.boost,
+        },
+      ],
+    );
+
+  try {
+    await page2.goto(url, { waitUntil: 'load' });
+    await page2.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 20000 });
+    await page2.locator('button[data-action="new"]:visible').first().click();
+    await page2.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
+    await page2.waitForTimeout(2100); // let the DRIVE intro toast clear
+    const observerReady = await page2.evaluate(() => {
+      window.__rc04Toasts = [];
+      const host = document.querySelector('.hd-toasts');
+      if (!host) return false;
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          for (const n of m.addedNodes) {
+            if (n.nodeType === 1 && n.classList && n.classList.contains('hd-toast')) {
+              window.__rc04Toasts.push(n.textContent ?? '');
+            }
+          }
+        }
+      });
+      obs.observe(host, { childList: true });
+      window.__rc04Obs = obs;
+      return true;
+    });
+    const noJump = await jumpOnPage(page2, QA_CREST, 110);
+    const afterNoJump = await page2.evaluate(() => ({
+      dom: window.__rc04Toasts.slice(),
+      count: window.__HD__.airtimeDebug().airToastCount,
+    }));
+    const counted = await jumpOnPage(page2, QA_TABLETOP, 215, { vehicle: 'muscle', boost: true });
+    const afterCounted = await page2.evaluate(() => ({
+      dom: window.__rc04Toasts.slice(),
+      count: window.__HD__.airtimeDebug().airToastCount,
+      last: window.__HD__.airtimeDebug().lastAirToast,
+    }));
+    check(
+      'RC-04 toast DOM: no jump = 0 updates; one counted jump = 1 toast element matching copy',
+      observerReady &&
+        noJump.seenAir === false &&
+        noJump.toastDelta === 0 &&
+        afterNoJump.dom.length === 0 &&
+        counted.seenAir === true &&
+        counted.maxAir >= 1.2 &&
+        counted.toastDelta === 1 &&
+        afterCounted.count - afterNoJump.count === 1 &&
+        afterCounted.dom.length === 1 &&
+        afterCounted.dom[0] === counted.lastToast &&
+        afterCounted.dom[0] === afterCounted.last &&
+        toastRe.test(afterCounted.dom[0] ?? ''),
+      JSON.stringify({ noJump, counted: { ...counted, lastToast: undefined }, afterNoJump, afterCounted }),
+    );
+
+    await page2.emulateMedia({ reducedMotion: 'reduce' });
+    await page2.reload({ waitUntil: 'load' });
+    await page2.waitForFunction(() => window.__HD__?.snapshot().mode === 'title', null, { timeout: 20000 });
+    await page2.locator('button[data-action="new"]:visible').first().click();
+    await page2.waitForFunction(() => window.__HD__?.snapshot().mode === 'playing', null, { timeout: 12000 });
+    const rmInfo = await page2.evaluate(() => ({
+      snapEnabled: window.__HD__.snapshot().camera?.airFovEnabled,
+      camEnabled: window.__HD__.cameraClearance?.().airFovEnabled,
+    }));
+    const rmJump = await jumpOnPage(page2, QA_TABLETOP, 215, { vehicle: 'muscle', boost: true });
+    check(
+      'RC-04 reduced motion: airborne FOV widen off (flattens to 0 deg) while the jump still happens',
+      rmInfo.snapEnabled === false &&
+        rmInfo.camEnabled === false &&
+        rmJump.seenAir === true &&
+        rmJump.maxAir >= 1.2 &&
+        rmJump.maxFov === 0 &&
+        rmJump.enabled === false,
+      JSON.stringify({ rmInfo, rmJump }),
+    );
+    await page2.evaluate(() => window.__rc04Obs?.disconnect?.());
+  } finally {
+    await page2.close().catch(() => {});
+  }
 } catch (err) {
   check('browser probe run completed', false, String(err?.message ?? err).split('\n')[0]);
   if (page) await page.close().catch(() => {});

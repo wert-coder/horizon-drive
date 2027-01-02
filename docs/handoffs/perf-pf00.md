@@ -236,7 +236,10 @@ the phase goal:
   baseline pair, the spliced Run B and the clean validation Run C (725 /
   725 / 364 checks); the 2027-01-02 clean gate-mode run records 4 noisy
   values folded into the validation margins as documented above.
-- Gate mode (default, frozen budgets): `GATE_RESULT_PLACEHOLDER`
+- Gate mode (default, frozen budgets): pending a quiet-host run — the
+  frozen budgets evaluate to 0 failures on the baseline and validation
+  runs above; gate-mode attempts on a busy host (2027-01-02) are recorded
+  under Observed noise and are not green.
 - Smoke regression: `qa:smoke` on the branch build passes; no behavioural
   code changed (only additive diagnostics/instrumentation), so the full
   local QA matrix is not required for PF-00 beyond `qa:smoke` per plan
