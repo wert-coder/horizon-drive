@@ -11,6 +11,21 @@ live in [`docs/RELEASES.md`](docs/RELEASES.md); verification evidence lives in
 
 ## [Unreleased]
 
+- PF-00 performance baseline, harness & budgets (measurement only): new
+  `scripts/qa-perf.mjs` (`npm run qa:perf`) Playwright/Chromium harness —
+  6 profiles (`desktop-high-1440`, `desktop-high-1920`, `desktop-low-1440`,
+  `desktop-low-1920`, `phone-unthrottled`, `phone-throttled` 4× CPU) × 8
+  scenarios (`title`, `garage`, `free-roam`, `pause`, `gameover`,
+  `endless`, `sprint`, `ring-tt`) with valid-scenario checks, fps/p50/p95/
+  p99 frame metrics, long tasks, JS heap, HUD/map/gauge draw counters,
+  Endless chunk-slice/tile-rebuild timings, boot marks, and dist bundle +
+  GLB size readout; `scripts/perf-budgets.mjs` freezes the 2027-01-01
+  baseline (Run A + spliced Run B median, validation Run C) and ±3%
+  noise-tolerance gates; `src/core/perf-debug.ts` adds allocation-free
+  `__HD__.perfDebug()`, additive snapshot `renderInfo` / `frameCount` and
+  HUD `MapDebug` draw counters. No gameplay, rendering, physics, world,
+  audio or save behaviour changed. Baseline tables in `docs/QA.md`,
+  handoff `docs/handoffs/perf-pf00.md`.
 - Road character RC-02 (Free Roam vertical features): authored `ROAD_CATALOG`
   (17 deterministic features, hash `9a83af52caf3e44c`): highway 2 tabletops +
   crest + dip + whoops + roller, connector-origin tabletop + dip + roller,

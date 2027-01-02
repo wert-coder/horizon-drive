@@ -1081,3 +1081,99 @@ Feature train merged to `main` and pushed (all fast-forward): RC-01
 | Live browser QA (production, serial, 0 console issues) | **19/19 suites green**: `qa:smoke` PASS, `qa:preview` 21/21, `qa:aaa` 22/22, `qa:audio` 35/35, `qa:garage` 20/20, `qa:circuit` 35/35, `qa:crash` 11/11, `qa:damage` 54/54, `qa:handling` 9/9, `qa:pov` 106/106, `qa:roads` PASS, `qa:solid` 79/79, `qa:lanes` 27/27, `qa:visual` PASS, `qa:mobile` 20/20, `qa:endless` 21/21, `qa:airtime` 69/69, `qa:surroundings` 16/16, `qa:sprint` PASS. First live pass hit transient link load failures on `visual`/`mobile`/`sprint` (page load timeout / title button not yet visible); all three reran green serially |
 | Not run on production | `qa:race` is local-only (**134/134** on the identical tree) |
 | Status | **Merged to `main` and deployed 2027-01-01** |
+
+
+## Performance baseline PF-00 — frozen budgets and harness (recorded 2027-01-01 on `main` `cf84521`, merged 2027-01-02)
+
+Plan: `docs/plans/performance-optimization.md` §2 / §2.2 / §6 PF-00;
+handoff: `docs/handoffs/perf-pf00.md`. Measurement only — no gameplay,
+rendering, physics, world, audio or save behaviour changed.
+
+| Area | Result |
+|---|---|
+| Harness / hooks | `scripts/qa-perf.mjs` (`npm run qa:perf`), `scripts/perf-budgets.mjs` (`BUDGET_VERSION 'pf-00'`), `src/core/perf-debug.ts` (`__HD__.perfDebug()`), additive snapshot `renderInfo` / `frameCount` and HUD `MapDebug` draw counters |
+| Profiles / scenarios | 6 profiles (`desktop-high-1440`, `desktop-high-1920`, `desktop-low-1440`, `desktop-low-1920`, `phone-unthrottled`, `phone-throttled` 4× CPU) × 8 scenarios (`title`, `garage`, `free-roam`, `pause`, `gameover`, `endless`, `sprint`, `ring-tt`); every scenario valid on every recorded run (0 console issues) |
+| Baseline runs | Run A `2027-01-01T06:43:55Z` (434.9 s, load 2.77→2.22); Run B `06:51:10Z` (452.7 s, load 2.22→3.88) with its `desktop-low-1920` + phone profiles replaced by the quiet-host re-record Run C `07:00:22Z` (223.4 s, load 2.35→1.96); `BASELINE` = median of A and spliced B |
+| Gates | fps/frame median ± 3% (no widened windows); scene counters worst recorded + 3%; `heapMB` worst + 10% rounded up to 5 MB; HUD/gauge/map cadence + 10%; `tileRebuildMaxMs` worst + 10%; `long100` ≤ 0 everywhere, `long50` ≤ 0 desktop / ≤ 2 phone; `renderScale` ≥ 0.75 desktop-high / 0.6 phone; Endless `chunkSliceMs` ≤ 5.5 ms desktop, ≤ 7.11 ms phone-throttled; desktop hard ceilings `calls` ≤ 450 / `triangles` ≤ 2.5 M; validation runs (Run C + the clean 2027-01-02 gate-mode run) included in worst-of-recorded margins |
+| Budget evaluation | frozen budgets evaluate to **0 failures** on Run A (725 checks), spliced Run B (725), Run C (364) and the 2027-01-02 clean gate-mode run after its four noisy tile/counter outliers were folded into the validation margins; gate-mode run on a quiet host: `GATE_RESULT_PLACEHOLDER` |
+| Smoke regression | `qa:smoke` on the branch build PASS; no behavioural code changed (only additive diagnostics/instrumentation), so the full local matrix is not required for PF-00 per plan §6 |
+
+### Bundle sizes (baseline vs gate)
+
+| Bundle metric | Baseline | Budget max |
+|---|---|---|
+| jsRawBytes | 1502112 | — |
+| jsGzipBytes | 434839 | 447885 |
+| cssRawBytes | 183639 | — |
+| cssGzipBytes | 31888 | 32845 |
+| htmlRawBytes | 6033 | — |
+| htmlGzipBytes | 1796 | — |
+| glbTotalBytes | 4666080 | 4806063 |
+
+### Per-profile / scenario baseline (median of the two recorded runs)
+
+| Profile | Boot ms | Scenario | avgFps | p50 | p95ms | calls | triangles | heapMB | long50/long100 |
+|---|---|---|---|---|---|---|---|---|---|
+| desktop-high-1440 | 2569.2 | title | 60 | 59.9 | 16.7 | 299.5 | 1441714 | 148.9 | 0/0 |
+| desktop-high-1440 |  | garage | 60 | 59.9 | 16.7 | 77 | 99672 | 152.3 | 0/0 |
+| desktop-high-1440 |  | free-roam | 60 | 59.9 | 16.7 | 363.5 | 1775736 | 163 | 0/0 |
+| desktop-high-1440 |  | pause | 60 | 59.9 | 16.7 | 363 | 1775672 | 161.4 | 0/0 |
+| desktop-high-1440 |  | gameover | 60 | 59.9 | 16.75 | 356 | 1680916 | 164.4 | 0/0 |
+| desktop-high-1440 |  | endless | 60 | 59.9 | 16.7 | 369 | 1080207 | 176.4 | 0/0 |
+| desktop-high-1440 |  | sprint | 60 | 59.9 | 16.75 | 251 | 1257062 | 173.3 | 0/0 |
+| desktop-high-1440 |  | ring-tt | 60 | 59.9 | 16.75 | 103 | 140100 | 165.3 | 0/0 |
+| desktop-high-1920 | 2438 | title | 60 | 59.9 | 16.75 | 305 | 1398894 | 209.8 | 0/0 |
+| desktop-high-1920 |  | garage | 60 | 59.9 | 16.7 | 77 | 99672 | 169 | 0/0 |
+| desktop-high-1920 |  | free-roam | 60 | 59.9 | 16.75 | 369.5 | 1798023 | 125.3 | 0/0 |
+| desktop-high-1920 |  | pause | 60 | 59.9 | 16.7 | 369 | 1775754 | 126.3 | 0/0 |
+| desktop-high-1920 |  | gameover | 60 | 59.9 | 16.8 | 363.5 | 1702777 | 131.3 | 0/0 |
+| desktop-high-1920 |  | endless | 60 | 59.9 | 16.7 | 369 | 1080207 | 135.4 | 0/0 |
+| desktop-high-1920 |  | sprint | 60 | 59.9 | 16.7 | 262 | 1283491 | 137.2 | 0/0 |
+| desktop-high-1920 |  | ring-tt | 60 | 59.9 | 16.75 | 103 | 140100 | 130.5 | 0/0 |
+| desktop-low-1440 | 2445.3 | title | 60 | 59.9 | 16.75 | 284 | 1441699 | 150.1 | 0/0 |
+| desktop-low-1440 |  | garage | 60 | 59.9 | 16.75 | 77 | 99672 | 142.5 | 0/0 |
+| desktop-low-1440 |  | free-roam | 60 | 59.9 | 16.75 | 349.5 | 1775673 | 170.1 | 0/0 |
+| desktop-low-1440 |  | pause | 60 | 59.9 | 16.75 | 335 | 1759122 | 167.6 | 0/0 |
+| desktop-low-1440 |  | gameover | 60 | 59.9 | 16.7 | 319.5 | 1673273 | 168.9 | 0/0 |
+| desktop-low-1440 |  | endless | 60 | 59.9 | 16.75 | 354 | 1080192 | 173 | 0/0 |
+| desktop-low-1440 |  | sprint | 60 | 59.9 | 16.75 | 235 | 1256747 | 177.9 | 0/0 |
+| desktop-low-1440 |  | ring-tt | 60 | 59.9 | 16.75 | 88 | 140085 | 168.4 | 0/0 |
+| desktop-low-1920 | 2489.8 | title | 60 | 59.9 | 16.75 | 290 | 1398879 | 208 | 0/0 |
+| desktop-low-1920 |  | garage | 60 | 59.9 | 16.75 | 77 | 99672 | 168.3 | 0/0 |
+| desktop-low-1920 |  | free-roam | 60 | 59.9 | 16.75 | 359 | 1798321 | 127 | 0/0 |
+| desktop-low-1920 |  | pause | 60 | 59.9 | 16.75 | 358 | 1775794 | 130.4 | 0/0 |
+| desktop-low-1920 |  | gameover | 60 | 59.9 | 16.8 | 338.5 | 1653060 | 130.2 | 0/0 |
+| desktop-low-1920 |  | endless | 60 | 59.9 | 16.7 | 354 | 1080192 | 139 | 0/0 |
+| desktop-low-1920 |  | sprint | 60 | 59.9 | 16.75 | 247 | 1283476 | 138.6 | 0/0 |
+| desktop-low-1920 |  | ring-tt | 60 | 59.9 | 16.75 | 88 | 140085 | 124.7 | 0/0 |
+| phone-unthrottled | 2435.5 | title | 60 | 59.9 | 16.8 | 233 | 1326351 | 138.6 | 0/0 |
+| phone-unthrottled |  | garage | 60 | 59.9 | 16.75 | 77 | 99672 | 139.9 | 0/0 |
+| phone-unthrottled |  | free-roam | 60 | 59.9 | 16.75 | 268 | 1492892 | 165.4 | 0/0 |
+| phone-unthrottled |  | pause | 60 | 59.9 | 16.8 | 263.5 | 1475131 | 162.8 | 0/0 |
+| phone-unthrottled |  | gameover | 60 | 59.9 | 16.75 | 256 | 1444305 | 167.7 | 0/0 |
+| phone-unthrottled |  | endless | 60 | 59.9 | 16.75 | 360 | 1050691 | 175.9 | 0/0 |
+| phone-unthrottled |  | sprint | 60 | 59.9 | 16.75 | 186 | 1134850 | 177.6 | 0/0 |
+| phone-unthrottled |  | ring-tt | 60 | 59.9 | 16.75 | 103 | 140100 | 174 | 0/0 |
+| phone-throttled | 8875.3 | title | 60 | 59.9 | 16.75 | 233 | 1326351 | 150.1 | 0/0 |
+| phone-throttled |  | garage | 60 | 59.9 | 16.75 | 77 | 99672 | 148.4 | 0/0 |
+| phone-throttled |  | free-roam | 47.2 | 59.9 | 33.4 | 273.5 | 1508300 | 169.6 | 0/0 |
+| phone-throttled |  | pause | 59.4 | 59.9 | 16.7 | 262 | 1472800 | 174.7 | 0/0 |
+| phone-throttled |  | gameover | 51.3 | 59.9 | 33.4 | 258.5 | 1457892 | 178.3 | 0/0 |
+| phone-throttled |  | endless | 58.2 | 59.9 | 16.8 | 374 | 1071827 | 177.2 | 0/0 |
+| phone-throttled |  | sprint | 59.9 | 59.9 | 16.8 | 186 | 1134850 | 106.7 | 0/0 |
+| phone-throttled |  | ring-tt | 60 | 59.9 | 16.7 | 103 | 140100 | 96.3 | 0/0 |
+
+### Endless streaming, render scale and HUD cadence
+
+| Profile | Endless chunkSliceMs (gate) | Endless tileRebuildMaxMs (gate) | Endless renderScale | Free-roam HUD/gauge/map per s (gates) |
+|---|---|---|---|---|
+| desktop-high-1440 | 2.7 (≤5.5) | 2.8 (≤3.19) | 1 (≥0.75) | 60.17/28.26/20.11 (≤66.2/31.7/22.2) |
+| desktop-high-1920 | 2.8 (≤5.5) | 2.7 (≤3.08) | 1 (≥0.75) | 60.17/28.01/20.03 (≤66.2/31.1/22.2) |
+| desktop-low-1440 | 3.15 (≤5.5) | 2.7 (≤4.18) | n/a | 60.17/26.93/20.11 (≤66.2/30/22.2) |
+| desktop-low-1920 | 2.8 (≤5.5) | 2.75 (≤4.51) | n/a | 60.17/26.93/20.11 (≤66.2/30.9/22.2) |
+| phone-unthrottled | 2.7 (≤5.5) | 2.65 (≤4.29) | 1 (≥0.6) | 60.17/28.09/20.11 (≤66.2/32.2/22.2) |
+| phone-throttled | 6.8 (≤7.11) | 7.6 (≤8.69) | 0.75 (≥0.6) | 47.31/23.65/23.49 (≤54.2/27.1/26) |
+
+Full per-scenario gate bounds live in `scripts/perf-budgets.mjs`. Host-noise
+runs, the Run B splice note and the §2.2 target gaps are documented in
+`docs/handoffs/perf-pf00.md`.

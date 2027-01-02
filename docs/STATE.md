@@ -117,9 +117,15 @@ performance pass; Worker `bad093f9-7be2-4b6c-ab30-0605dbb51325`, bundle
   (`ccbe0d8`, `assets/index-BbYg288j.js` + `assets/index-BmC11Y7k.css`)
   `qa:audio` **35/35**, `qa:race` **125/125**, `qa:smoke` / `qa:crash` /
   `qa:damage` green. Handoff `docs/handoffs/audio-rework.md`.
-- `feat/perf-pf00` — M10 PF-00 performance baseline harness
-  (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`, `npm run qa:perf`,
-  `__HD__.perfDebug()`). Gate run still pending on a quiet host.
+- `feat/perf-pf00-main` — M10 PF-00 performance baseline harness and
+  frozen budgets (`scripts/qa-perf.mjs`, `scripts/perf-budgets.mjs`,
+  `npm run qa:perf`, `__HD__.perfDebug()`; baseline recorded 2027-01-01 on
+  main `cf84521`, 6 profiles × 8 scenarios). Measurement only. Frozen
+  budgets evaluate to 0 failures on the baseline pair and validation Run C;
+  a clean gate-mode run on an idle host is still pending before merge
+  (host-noise runs 2027-01-02 are recorded in the handoff). Handoff
+  `docs/handoffs/perf-pf00.md`, tables in `docs/QA.md` § Performance
+  baseline PF-00.
 - M8 RC-01 shared road-character contract + car vertical state machine,
   RC-02 Free Roam catalog, RC-03 Endless deck, and M6 SO-01 environment
   phase 1 — merged to `main` `3a71bea` and deployed 2027-01-01 (Worker

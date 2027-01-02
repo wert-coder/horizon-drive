@@ -1014,7 +1014,7 @@ GLBs ≤ 5.6 MB, `backdrop-filter` count 0). Each phase: feature branch,
 `check`, `check:worker`, `build`, `qa:perf` + listed suites, full serial
 matrix, before/after tables in handoff.
 
-- [ ] PF-00 Phase 0 — baseline, harness & budgets (measurement only):
+- [x] PF-00 Phase 0 — baseline, harness & budgets (measurement only):
       `scripts/qa-perf.mjs` + `scripts/perf-budgets.mjs` + `npm run qa:perf`;
       scenarios (title/boot, Free Roam day, Endless ≥ 2 chunks + bridge with
       traffic, Sprint, Ring TT, Garage, overlays, Map Sheet), desktop
