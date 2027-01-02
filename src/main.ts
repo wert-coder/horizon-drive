@@ -836,6 +836,7 @@ function applySettings(updated: GameSettings): void {
   Object.assign(settings, updated);
   save.saveSettings(settings);
   engine.setQuality(settings.quality);
+  endless.setQuality(settings.quality);
   audio.setSettings(settings.volume, settings.muted);
   input.steerSensitivity = settings.steerSensitivity;
   applyCameraSettings();
@@ -866,6 +867,7 @@ function beginDrive(): void {
   audio.setPaused(false);
   input.steerSensitivity = settings.steerSensitivity;
   engine.setQuality(settings.quality);
+  endless.setQuality(settings.quality);
   chase.setBaseFov(settings.fov);
   chase.setShakeScale(settings.cameraShake);
   chase.setDriverShake(settings.driverShake !== false);
@@ -912,12 +914,11 @@ function enterEndless(
     fillMapRivals: (out) => mp.fillMapRivals(out),
     profile: profileFor('highway', 20),
     getRegionTint: () => {
-      const snap = snapshotEnvironmentRuntime(envRuntime);
-      if (!snap.active) return null;
-      // City blend -> cool urban tint; temperate stays neutral.
-      const c = snap.cityBlend;
-      if (c <= 0.01) return null;
-      return { color: '#6f86a8', alpha: 0.04 + c * 0.14 };
+      if (!envRuntime.active) return null;
+      // SO-02: minimap tint follows the blended environment palette.
+      const p = envRuntime.palette;
+      if (p.mapTintAlpha <= 0.01) return null;
+      return { color: `#${p.mapTint.toString(16).padStart(6, '0')}`, alpha: p.mapTintAlpha };
     },
   });
   updateEndlessEnvironmentRuntime(envRuntime, atS);
@@ -1744,6 +1745,7 @@ hud.setVisible(false);
 telemetryHud.setVisible(false);
 menus.showTitle(save.hasSave());
 engine.setQuality(settings.quality);
+endless.setQuality(settings.quality);
 sky.setDayLength(settings.dayCycleMinutes * 60);
 // Idle pre-warm: parse all four GLBs into the shared model cache and compile
 // the showroom once so the first garage open / vehicle swap never hitches.
@@ -2964,6 +2966,7 @@ window.__HD__ = {
   environments: () => ({
     ...snapshotEnvironmentRuntime(envRuntime),
     endless: endless.active ? endless.getState() : null,
+    trafficMix: endless.active ? endless.trafficMixDebug() : null,
   }),
   garageSelect: (vehicleId, paint) => {
     const id = clampVehicleId(vehicleId, garageVehicle);

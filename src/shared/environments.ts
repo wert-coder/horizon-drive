@@ -1,12 +1,14 @@
 /**
- * Shared environment contract for the Surroundings Overhaul (SO-01).
+ * Shared environment contract for the Surroundings Overhaul (SO-01/SO-02).
  *
  * Pure, dependency-free, deterministic. Usable from client and Node QA
  * (no `three`/DOM imports). All samplers write into caller-owned outputs so
  * frame/update paths can stay allocation-free.
  *
- * Phase 1 (SO-01): Endless Highway only — `temperate` baseline 0–800 m,
- * smooth 280 m blend to `city` over 800–1080 m, `city` thereafter.
+ * Phase 1 (SO-01): Endless Highway `temperate` 0–800 m, smooth 280 m blend
+ * to `city` over 800–1080 m, then the seeded full roster deck (SO-02) with
+ * adjacency-filtered blocks (1.2–2.4 km) and 280 m blends at every boundary.
+ * The Phase 1 track/sampler exports remain for compatibility and QA.
  * Road geometry/profile/collisions stay untouched by this module.
  */
 
@@ -231,7 +233,7 @@ const CITY: EnvironmentPalette = {
   mapTintAlpha: 0.16,
 };
 
-// Placeholders for later phases (kept deterministic and distinct).
+// Full roster palettes (tuned deterministic, distinct per environment).
 const SUBURBS: EnvironmentPalette = {
   groundGrassDark: 0x3a5a32,
   groundGrassLight: 0x8ea86a,
@@ -365,9 +367,39 @@ function packRgb(r: number, g: number, b: number): number {
   return (ri << 16) | (gi << 8) | bi;
 }
 
-export function blendPalettes(weights: EnvironmentWeights): EnvironmentPalette {
+/** Mutable palette template (reused by allocation-free runtime updates). */
+export function createEnvironmentPalette(): EnvironmentPalette {
+  return { ...TEMPERATE };
+}
+
+/**
+ * Blend active environment palettes into a caller-owned palette object.
+ * Allocation-free; returns `out` for convenience.
+ */
+export function blendPalettesInto(
+  weights: EnvironmentWeights,
+  out: EnvironmentPalette,
+): EnvironmentPalette {
   // Fast path for a single dominant environment.
-  if (weights.count <= 1) return paletteFor(weights.dominant);
+  if (weights.count <= 1) {
+    const p = paletteFor(weights.dominant);
+    out.groundGrassDark = p.groundGrassDark;
+    out.groundGrassLight = p.groundGrassLight;
+    out.groundGrassDry = p.groundGrassDry;
+    out.groundDirt = p.groundDirt;
+    out.groundRockDark = p.groundRockDark;
+    out.groundRockLight = p.groundRockLight;
+    out.shoulder = p.shoulder;
+    out.skyZenithMul = p.skyZenithMul;
+    out.skyHorizonMul = p.skyHorizonMul;
+    out.skyFogMul = p.skyFogMul;
+    out.fogDensityMul = p.fogDensityMul;
+    out.cloudLitMul = p.cloudLitMul;
+    out.cloudShadeMul = p.cloudShadeMul;
+    out.mapTint = p.mapTint;
+    out.mapTintAlpha = p.mapTintAlpha;
+    return out;
+  }
   let ggDr = 0, ggDg = 0, ggDb = 0;
   let ggLr = 0, ggLg = 0, ggLb = 0;
   let gdR = 0, gdG = 0, gdB = 0;
@@ -405,23 +437,26 @@ export function blendPalettes(weights: EnvironmentWeights): EnvironmentPalette {
     fogDensityMul += p.fogDensityMul * t;
     mapTintAlpha += p.mapTintAlpha * t;
   }
-  return {
-    groundGrassDark: packRgb(ggDr, ggDg, ggDb),
-    groundGrassLight: packRgb(ggLr, ggLg, ggLb),
-    groundGrassDry: packRgb(gdR, gdG, gdB),
-    groundDirt: packRgb(diR, diG, diB),
-    groundRockDark: packRgb(rkDr, rkDg, rkDb),
-    groundRockLight: packRgb(rkLr, rkLg, rkLb),
-    shoulder: packRgb(shR, shG, shB),
-    skyZenithMul: packRgb(szR, szG, szB),
-    skyHorizonMul: packRgb(shzR, shzG, shzB),
-    skyFogMul: packRgb(sfR, sfG, sfB),
-    fogDensityMul,
-    cloudLitMul: packRgb(clR, clG, clB),
-    cloudShadeMul: packRgb(csR, csG, csB),
-    mapTint: packRgb(mtR, mtG, mtB),
-    mapTintAlpha,
-  };
+  out.groundGrassDark = packRgb(ggDr, ggDg, ggDb);
+  out.groundGrassLight = packRgb(ggLr, ggLg, ggLb);
+  out.groundGrassDry = packRgb(gdR, gdG, gdB);
+  out.groundDirt = packRgb(diR, diG, diB);
+  out.groundRockDark = packRgb(rkDr, rkDg, rkDb);
+  out.groundRockLight = packRgb(rkLr, rkLg, rkLb);
+  out.shoulder = packRgb(shR, shG, shB);
+  out.skyZenithMul = packRgb(szR, szG, szB);
+  out.skyHorizonMul = packRgb(shzR, shzG, shzB);
+  out.skyFogMul = packRgb(sfR, sfG, sfB);
+  out.fogDensityMul = fogDensityMul;
+  out.cloudLitMul = packRgb(clR, clG, clB);
+  out.cloudShadeMul = packRgb(csR, csG, csB);
+  out.mapTint = packRgb(mtR, mtG, mtB);
+  out.mapTintAlpha = mapTintAlpha;
+  return out;
+}
+
+export function blendPalettes(weights: EnvironmentWeights): EnvironmentPalette {
+  return blendPalettesInto(weights, createEnvironmentPalette());
 }
 
 // ---------------------------------------------------------------------------
@@ -432,6 +467,22 @@ export interface RouteSegment {
   env: EnvironmentId;
   startS: number;
   endS: number; // exclusive except last
+  /** Endless deck cycle index (SO-02); -1 for the fixed opening prelude. */
+  cycle?: number;
+  /** Endless deck block index (0 = first city block); -1 for the prelude. */
+  blockIndex?: number;
+}
+
+function findSegmentIndex(segs: readonly RouteSegment[], dist: number): number {
+  if (segs.length <= 1) return 0;
+  let lo = 0;
+  let hi = segs.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (segs[mid].startS <= dist) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }
 
 export interface EnvironmentTrack {
@@ -478,15 +529,8 @@ export function sampleRouteWeights(
   }
   const blend = Math.max(0, track.blendMeters);
 
-  // Base segment by distance.
-  let idx = segs.length - 1;
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i];
-    if (dist < seg.endS || i === segs.length - 1) {
-      idx = i;
-      break;
-    }
-  }
+  // Base segment by distance (binary search; segments are contiguous/sorted).
+  const idx = findSegmentIndex(segs, dist);
   const cur = segs[idx];
   out.w[ENV_INDEX[cur.env]] = 1;
 
@@ -558,4 +602,515 @@ export function hash2i(ix: number, iz: number): number {
 
 export function hash2f(ix: number, iz: number): number {
   return hash2i(ix, iz) / 4294967296;
+}
+
+// ---------------------------------------------------------------------------
+// SO-02: Endless full roster — seeded sensible-deck ordering
+// ---------------------------------------------------------------------------
+
+/** Endless block hold length bounds (m); every block is 1.2–2.4 km. */
+export const ENDLESS_BLOCK_MIN_METERS = 1200;
+export const ENDLESS_BLOCK_MAX_METERS = 2400;
+/** Deck cycles precomputed once (~29.5 km minimum, covers the whole save range). */
+export const ENDLESS_FULL_TRACK_CYCLES = 2048;
+export const ENDLESS_FULL_TRACK_ID = 'endless-full-v1';
+
+/**
+ * Symmetric adjacency graph ("sensible order", plan §2.2 + §7):
+ * - city only neighbours suburbs / farmland / forest (never mountains/desert/temperate/coast)
+ * - mountains neighbours forest / suburbs / temperate / desert
+ * - coast neighbours suburbs / farmland / temperate / desert
+ * - desert neighbours farmland / coast / mountains / temperate / suburbs
+ * - temperate is a palate cleanser anywhere except directly beside city
+ * - farmland additionally neighbours suburbs / forest (dry-agricultural family)
+ * The fixed SO-01 opening transition temperate -> city at 800 m is the one
+ * pinned prelude exception; every deck boundary after it obeys this graph.
+ */
+export const ENVIRONMENT_ADJACENCY: Record<EnvironmentId, readonly EnvironmentId[]> = {
+  temperate: ['suburbs', 'forest', 'mountains', 'coast', 'desert', 'farmland'],
+  suburbs: ['temperate', 'city', 'forest', 'mountains', 'coast', 'desert', 'farmland'],
+  city: ['suburbs', 'farmland', 'forest'],
+  forest: ['temperate', 'suburbs', 'city', 'mountains', 'farmland'],
+  mountains: ['temperate', 'suburbs', 'forest', 'desert'],
+  coast: ['temperate', 'suburbs', 'desert', 'farmland'],
+  desert: ['temperate', 'suburbs', 'mountains', 'coast', 'farmland'],
+  farmland: ['temperate', 'suburbs', 'city', 'forest', 'coast', 'desert'],
+};
+
+export function areEnvironmentsAdjacent(a: EnvironmentId, b: EnvironmentId): boolean {
+  if (a === b) return false;
+  const list = ENVIRONMENT_ADJACENCY[a];
+  for (let i = 0; i < list.length; i++) if (list[i] === b) return true;
+  return false;
+}
+
+function cycleOrderingScore(cycle: number, depth: number, salt: number, idx: number): number {
+  const mixed =
+    Math.imul(cycle + 1, 0x9e3779b1) ^
+    Math.imul(depth + 1, 0x85ebca6b) ^
+    Math.imul(salt + 1, 0xc2b2ae35) ^
+    Math.imul(idx + 1, 0x27d4eb2f);
+  return hash32(mixed | 0);
+}
+
+/**
+ * Seeded permutation of all 8 environments for one deck cycle. Consecutive
+ * entries (and the first entry vs. the previous cycle's last) obey the
+ * adjacency graph; no immediate repeats. Cycle 0 is pinned to start with
+ * `city` so the SO-01 opening (temperate 0–800 m, 280 m blend, city holds at
+ * 1080/1400 m) stays byte-compatible while the rest of the roster follows.
+ */
+function generateDeckCycle(cycle: number, prevEnv: EnvironmentId): EnvironmentId[] {
+  const total = ENV_COUNT;
+  const used = new Uint8Array(total);
+  const order: EnvironmentId[] = [];
+  let salt = 0;
+  const dfs = (depth: number, prev: EnvironmentId): boolean => {
+    if (depth === total) return true;
+    const callSalt = salt++;
+    let candidates: EnvironmentId[];
+    if (cycle === 0 && depth === 0) {
+      // Pinned opening exception: the SO-01 prelude blends temperate -> city.
+      candidates = ['city'];
+    } else {
+      const scored: Array<{ env: EnvironmentId; score: number; idx: number }> = [];
+      for (let i = 0; i < total; i++) {
+        if (used[i]) continue;
+        const env = ENVIRONMENT_IDS[i];
+        if (!areEnvironmentsAdjacent(prev, env)) continue;
+        scored.push({ env, score: cycleOrderingScore(cycle, depth, callSalt, i), idx: i });
+      }
+      scored.sort((a, b) => a.score - b.score || a.idx - b.idx);
+      candidates = scored.map((s) => s.env);
+    }
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const cand = candidates[ci];
+      const idx = ENV_INDEX[cand];
+      if (used[idx]) continue;
+      used[idx] = 1;
+      order.push(cand);
+      if (dfs(depth + 1, cand)) return true;
+      used[idx] = 0;
+      order.pop();
+    }
+    return false;
+  };
+  if (!dfs(0, prevEnv)) {
+    throw new Error(`endless deck: no valid adjacency cycle ${cycle} after ${prevEnv}`);
+  }
+  return order;
+}
+
+function endlessBlockLength(blockIndex: number): number {
+  const mixed = Math.imul(blockIndex + 1, 0x9e3779b1) ^ 0x51ed270b;
+  const u = hash32(mixed | 0) / 4294967296;
+  const steps = Math.floor((ENDLESS_BLOCK_MAX_METERS - ENDLESS_BLOCK_MIN_METERS) / 10);
+  const len = ENDLESS_BLOCK_MIN_METERS + Math.floor(u * (steps + 1)) * 10;
+  return Math.max(ENDLESS_BLOCK_MIN_METERS, Math.min(ENDLESS_BLOCK_MAX_METERS, len));
+}
+
+function buildEndlessFullTrack(): EnvironmentTrack {
+  const segments: RouteSegment[] = [
+    {
+      env: 'temperate',
+      startS: 0,
+      endS: ENDLESS_TEMPERATE_END,
+      cycle: -1,
+      blockIndex: -1,
+    },
+  ];
+  let cursor = ENDLESS_TEMPERATE_END;
+  let prev: EnvironmentId = 'temperate';
+  let blockIndex = 0;
+  for (let cycle = 0; cycle < ENDLESS_FULL_TRACK_CYCLES; cycle++) {
+    const order = generateDeckCycle(cycle, prev);
+    for (let b = 0; b < order.length; b++) {
+      const env = order[b];
+      const len = endlessBlockLength(blockIndex);
+      segments.push({
+        env,
+        startS: cursor,
+        endS: cursor + len,
+        cycle,
+        blockIndex,
+      });
+      cursor += len;
+      blockIndex++;
+      prev = env;
+    }
+  }
+  return {
+    id: ENDLESS_FULL_TRACK_ID,
+    blendMeters: ENDLESS_BLEND_METERS,
+    segments,
+  };
+}
+
+/** Deterministic full-roster Endless track (precomputed once at module load). */
+export const ENDLESS_FULL_TRACK: EnvironmentTrack = buildEndlessFullTrack();
+
+/** Sample the full-roster Endless route at arc distance `s` (allocation-free). */
+export function sampleEndlessFullWeights(s: number, out: EnvironmentWeights): EnvironmentWeights {
+  return sampleRouteWeights(ENDLESS_FULL_TRACK, s, out);
+}
+
+/** Segment index of the full-roster Endless route covering arc `s`. */
+export function findEndlessFullSegmentIndex(s: number): number {
+  return findSegmentIndex(ENDLESS_FULL_TRACK.segments, Number.isFinite(s) ? s : 0);
+}
+
+export interface EndlessFullDebug extends EndlessEnvironmentDebug {
+  roster: 'full';
+  cycle: number;
+  blockIndex: number;
+  blockStartS: number;
+  blockEndS: number;
+  env: EnvironmentId;
+  nextEnv: EnvironmentId | null;
+}
+
+export function debugEndlessFull(s: number): EndlessFullDebug {
+  const dist = Number.isFinite(s) ? s : 0;
+  const out = createEnvironmentWeights();
+  sampleEndlessFullWeights(dist, out);
+  const weights: Record<string, number> = {};
+  for (let i = 0; i < out.count; i++) {
+    const idx = out.active[i];
+    if (idx < 0) continue;
+    weights[envId(idx)] = +out.w[idx].toFixed(4);
+  }
+  const segs = ENDLESS_FULL_TRACK.segments;
+  const idx = findSegmentIndex(segs, dist);
+  const seg = segs[idx];
+  const next = idx + 1 < segs.length ? segs[idx + 1] : null;
+  return {
+    id: ENDLESS_FULL_TRACK.id,
+    roster: 'full',
+    s: dist,
+    dominant: out.dominant,
+    weights,
+    blendMeters: ENDLESS_FULL_TRACK.blendMeters,
+    cycle: seg.cycle ?? -1,
+    blockIndex: seg.blockIndex ?? -1,
+    blockStartS: seg.startS,
+    blockEndS: seg.endS,
+    env: seg.env,
+    nextEnv: next ? next.env : null,
+  };
+}
+
+export interface EndlessFullTrackStats {
+  id: string;
+  cycles: number;
+  blocks: number;
+  segments: number;
+  totalMeters: number;
+  blockMinMeters: number;
+  blockMaxMeters: number;
+  blendMeters: number;
+}
+
+export function endlessFullTrackStats(): EndlessFullTrackStats {
+  const segs = ENDLESS_FULL_TRACK.segments;
+  let blocks = 0;
+  let blockMinMeters = Number.POSITIVE_INFINITY;
+  let blockMaxMeters = 0;
+  for (let i = 1; i < segs.length; i++) {
+    const len = segs[i].endS - segs[i].startS;
+    blocks++;
+    if (len < blockMinMeters) blockMinMeters = len;
+    if (len > blockMaxMeters) blockMaxMeters = len;
+  }
+  const last = segs[segs.length - 1];
+  return {
+    id: ENDLESS_FULL_TRACK.id,
+    cycles: ENDLESS_FULL_TRACK_CYCLES,
+    blocks,
+    segments: segs.length,
+    totalMeters: last ? last.endS : 0,
+    blockMinMeters: Number.isFinite(blockMinMeters) ? blockMinMeters : 0,
+    blockMaxMeters,
+    blendMeters: ENDLESS_FULL_TRACK.blendMeters,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SO-02: Environment-specific traffic mix (plan §2.7)
+// Visual variant selection only — counts, lanes, spacing, speeds, AI and
+// collisions stay identical (owned by EndlessDrive/traffic, not this module).
+// ---------------------------------------------------------------------------
+
+export const TRAFFIC_BODY_TYPES = [
+  'hatchback',
+  'sedan',
+  'pickup',
+  'suv',
+  'van',
+  'coupe',
+] as const;
+
+export type TrafficBodyType = (typeof TRAFFIC_BODY_TYPES)[number];
+
+export const TRAFFIC_BODY_COUNT = TRAFFIC_BODY_TYPES.length;
+
+/**
+ * Paint slot order matches CAR_PAINTS in src/vehicle/car-model.ts:
+ * 0 red, 1 midnight blue, 2 pearl white, 3 obsidian, 4 titanium silver,
+ * 5 signal amber, 6 british green, 7 violet.
+ */
+export const TRAFFIC_PAINT_SLOTS = 8;
+
+export interface TrafficMixTable {
+  /** Relative body-type weights (length TRAFFIC_BODY_COUNT, sums to 1). */
+  readonly body: readonly number[];
+  /** Relative paint-slot weights (length TRAFFIC_PAINT_SLOTS, sums to 1). */
+  readonly paint: readonly number[];
+}
+
+export const TRAFFIC_MIX: Record<EnvironmentId, TrafficMixTable> = {
+  // Today's fleet mix (baseline).
+  temperate: {
+    body: [0.2, 0.3, 0.14, 0.16, 0.12, 0.08],
+    paint: [0.15, 0.14, 0.16, 0.12, 0.16, 0.1, 0.1, 0.07],
+  },
+  // More hatchbacks and compact sedans; light/neutral paints, a few bright.
+  suburbs: {
+    body: [0.34, 0.3, 0.06, 0.12, 0.1, 0.08],
+    paint: [0.14, 0.12, 0.24, 0.08, 0.22, 0.08, 0.08, 0.04],
+  },
+  // More sedans and delivery vans; blacks, whites, greys, yellows, blues.
+  city: {
+    body: [0.14, 0.4, 0.04, 0.08, 0.28, 0.06],
+    paint: [0.05, 0.18, 0.22, 0.2, 0.2, 0.11, 0.02, 0.02],
+  },
+  // More pickups/4x4s and muted greens/browns.
+  forest: {
+    body: [0.1, 0.16, 0.3, 0.32, 0.1, 0.02],
+    paint: [0.06, 0.06, 0.1, 0.18, 0.18, 0.12, 0.28, 0.02],
+  },
+  // More 4x4s/pickups, light/silver/white paints.
+  mountains: {
+    body: [0.06, 0.16, 0.3, 0.38, 0.08, 0.02],
+    paint: [0.05, 0.1, 0.28, 0.08, 0.32, 0.06, 0.1, 0.01],
+  },
+  // More vans/hatchbacks and bright surf/pastel paints.
+  coast: {
+    body: [0.28, 0.18, 0.06, 0.1, 0.3, 0.08],
+    paint: [0.18, 0.22, 0.22, 0.03, 0.12, 0.1, 0.06, 0.07],
+  },
+  // More pickups/4x4s, sun-faded earth tones/tans/reds.
+  desert: {
+    body: [0.08, 0.14, 0.32, 0.34, 0.1, 0.02],
+    paint: [0.22, 0.06, 0.16, 0.08, 0.14, 0.24, 0.06, 0.04],
+  },
+  // More pickups/vans and utility greens/tans/reds.
+  farmland: {
+    body: [0.1, 0.16, 0.32, 0.14, 0.24, 0.04],
+    paint: [0.2, 0.06, 0.14, 0.08, 0.12, 0.12, 0.24, 0.04],
+  },
+};
+
+/** Visual-only body proportions applied to the shared coupe traffic visual. */
+export interface TrafficBodyProportions {
+  width: number;
+  height: number;
+  length: number;
+}
+
+export const TRAFFIC_BODY_PROPORTIONS: Record<TrafficBodyType, TrafficBodyProportions> = {
+  hatchback: { width: 0.94, height: 0.94, length: 0.84 },
+  sedan: { width: 0.98, height: 0.98, length: 1.0 },
+  pickup: { width: 1.04, height: 1.08, length: 1.08 },
+  suv: { width: 1.05, height: 1.14, length: 1.02 },
+  van: { width: 1.08, height: 1.3, length: 1.1 },
+  coupe: { width: 0.98, height: 0.9, length: 0.96 },
+};
+
+export interface TrafficVariant {
+  body: TrafficBodyType;
+  bodyIndex: number;
+  /** Index into CAR_PAINTS / trafficPaintMats. */
+  paintIndex: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  /** Dominant environment of the weight sample used to pick this variant. */
+  env: EnvironmentId;
+}
+
+export function createTrafficVariant(): TrafficVariant {
+  return {
+    body: 'sedan',
+    bodyIndex: 1,
+    paintIndex: 2,
+    scaleX: 1,
+    scaleY: 1,
+    scaleZ: 1,
+    env: 'temperate',
+  };
+}
+
+/** Blend per-body-type mix weights across active environments (allocation-free). */
+export function trafficMixBodyWeights(
+  weights: EnvironmentWeights,
+  out: Float32Array,
+): Float32Array {
+  out.fill(0);
+  for (let e = 0; e < ENV_COUNT; e++) {
+    const w = weights.w[e];
+    if (w <= 0) continue;
+    const mix = TRAFFIC_MIX[envId(e)].body;
+    for (let b = 0; b < TRAFFIC_BODY_COUNT; b++) out[b] += w * mix[b];
+  }
+  return out;
+}
+
+/** Blend per-paint-slot mix weights across active environments (allocation-free). */
+export function trafficMixPaintWeights(
+  weights: EnvironmentWeights,
+  out: Float32Array,
+): Float32Array {
+  out.fill(0);
+  for (let e = 0; e < ENV_COUNT; e++) {
+    const w = weights.w[e];
+    if (w <= 0) continue;
+    const mix = TRAFFIC_MIX[envId(e)].paint;
+    for (let p = 0; p < TRAFFIC_PAINT_SLOTS; p++) out[p] += w * mix[p];
+  }
+  return out;
+}
+
+/**
+ * Deterministically pick a visual traffic variant from the environment weight
+ * sample + a seeded per-vehicle integer seed (writes `out`, no allocation).
+ */
+export function fillTrafficVariant(
+  weights: EnvironmentWeights,
+  seed: number,
+  out: TrafficVariant,
+): TrafficVariant {
+  const s = seed | 0;
+  const uBody = hash01((s ^ 0x243f6a88) | 0);
+  const uPaint = hash01((s ^ 0x85a308d3) | 0);
+  let acc = 0;
+  let bodyIdx = TRAFFIC_BODY_COUNT - 1;
+  for (let b = 0; b < TRAFFIC_BODY_COUNT; b++) {
+    let mass = 0;
+    for (let e = 0; e < ENV_COUNT; e++) {
+      const w = weights.w[e];
+      if (w > 0) mass += w * TRAFFIC_MIX[envId(e)].body[b];
+    }
+    acc += mass;
+    if (uBody < acc) {
+      bodyIdx = b;
+      break;
+    }
+  }
+  let accP = 0;
+  let paintIdx = TRAFFIC_PAINT_SLOTS - 1;
+  for (let p = 0; p < TRAFFIC_PAINT_SLOTS; p++) {
+    let mass = 0;
+    for (let e = 0; e < ENV_COUNT; e++) {
+      const w = weights.w[e];
+      if (w > 0) mass += w * TRAFFIC_MIX[envId(e)].paint[p];
+    }
+    accP += mass;
+    if (uPaint < accP) {
+      paintIdx = p;
+      break;
+    }
+  }
+  const body = TRAFFIC_BODY_TYPES[bodyIdx];
+  const dims = TRAFFIC_BODY_PROPORTIONS[body];
+  out.body = body;
+  out.bodyIndex = bodyIdx;
+  out.paintIndex = paintIdx;
+  out.scaleX = dims.width;
+  out.scaleY = dims.height;
+  out.scaleZ = dims.length;
+  out.env = weights.dominant;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// SO-02: Low-quality density caps (shared pure budgets)
+// ---------------------------------------------------------------------------
+
+export type EnvironmentQuality = 'low' | 'high';
+
+/** Low-quality dressing density multiplier (high = 1). */
+export const ENV_LOW_QUALITY_DENSITY = 0.55;
+
+export interface EnvironmentDressingBudget {
+  /** Per-chunk themed flora/prop density units at full weight, high quality. */
+  foliage: number;
+  props: number;
+}
+
+/**
+ * Endless per-chunk themed dressing budgets (SO-02). Temperate keeps the
+ * existing baseline tree/bush scatter; each other environment adds its own
+ * themed families up to these counts at full weight on high quality.
+ */
+export const ENDLESS_DRESSING: Record<EnvironmentId, EnvironmentDressingBudget> = {
+  temperate: { foliage: 0, props: 0 },
+  suburbs: { foliage: 14, props: 12 },
+  city: { foliage: 8, props: 12 },
+  forest: { foliage: 30, props: 10 },
+  mountains: { foliage: 16, props: 12 },
+  coast: { foliage: 14, props: 12 },
+  desert: { foliage: 16, props: 10 },
+  farmland: { foliage: 20, props: 14 },
+};
+
+/** Existing baseline scatter budgets (trees / bushes per chunk, high quality). */
+export const BASELINE_TREE_SCATTER = 44;
+export const BASELINE_BUSH_SCATTER = 36;
+export const BASELINE_CITY_BUILDINGS = 18;
+
+export function envDensityScale(quality: EnvironmentQuality): number {
+  return quality === 'low' ? ENV_LOW_QUALITY_DENSITY : 1;
+}
+
+/** Conservative integer cap for a full-weight dressing budget at `quality`. */
+export function envDressingCap(baseHigh: number, quality: EnvironmentQuality): number {
+  if (!(baseHigh > 0)) return 0;
+  return Math.ceil(baseHigh * envDensityScale(quality) - 1e-9);
+}
+
+/** Expected themed instance count for a def/weight/quality (used with seed rounding). */
+export function envDressingExpected(
+  env: EnvironmentId,
+  kind: 'foliage' | 'props',
+  weight: number,
+  quality: EnvironmentQuality,
+  share = 1,
+  chance = 1,
+): number {
+  const w = weight > 0 ? Math.min(1, weight) : 0;
+  return ENDLESS_DRESSING[env][kind] * share * chance * w * envDensityScale(quality);
+}
+
+/** Per-def capacity bound (high/low) in instances per chunk. */
+export function envDressingCapFor(
+  env: EnvironmentId,
+  kind: 'foliage' | 'props',
+  quality: EnvironmentQuality,
+  share = 1,
+  chance = 1,
+): number {
+  return envDressingCap(ENDLESS_DRESSING[env][kind] * share * chance, quality);
+}
+
+export function envScatterCap(
+  kind: 'trees' | 'bushes' | 'city',
+  quality: EnvironmentQuality,
+): number {
+  const high =
+    kind === 'trees'
+      ? BASELINE_TREE_SCATTER
+      : kind === 'bushes'
+        ? BASELINE_BUSH_SCATTER
+        : BASELINE_CITY_BUILDINGS;
+  return envDressingCap(high, quality);
 }

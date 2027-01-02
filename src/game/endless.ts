@@ -89,10 +89,28 @@ import {
 } from '../shared/endless-path';
 
 import {
+  ENDLESS_DRESSING,
+  ENDLESS_FULL_TRACK,
+  ENVIRONMENT_IDS,
+  TRAFFIC_BODY_TYPES,
+  TRAFFIC_PAINT_SLOTS,
+  blendPalettesInto,
+  createEnvironmentPalette,
   createEnvironmentWeights,
-  sampleEndlessPhase1Weights,
-  blendPalettes,
+  createTrafficVariant,
+  envDressingCap,
+  envDressingExpected,
+  envId,
+  envIndex,
+  envScatterCap,
+  fillTrafficVariant,
+  findEndlessFullSegmentIndex,
+  sampleEndlessFullWeights,
+  type EnvironmentId,
+  type EnvironmentPalette,
+  type EnvironmentQuality,
   type EnvironmentWeights,
+  type TrafficVariant,
 } from '../shared/environments';
 
 export { ENDLESS_START_LATERAL } from '../shared/endless-path';
@@ -349,6 +367,117 @@ const ROCK_DARK = new THREE.Color(0x5d5a54);
 const ROCK_LIGHT = new THREE.Color(0x9a958a);
 const SNOW = new THREE.Color(0xe8eef4);
 
+/* SO-02: per-environment tree/bush scatter density factors (1 = baseline cap).
+ * Weighted by the active environment mix at each chunk centre; low-quality
+ * caps come from `envScatterCap(kind, quality)`. */
+const TREE_SCATTER_FACTOR: Record<EnvironmentId, number> = {
+  temperate: 1.0,
+  suburbs: 0.62,
+  city: 0.25,
+  forest: 1.0,
+  mountains: 0.72,
+  coast: 0.55,
+  desert: 0.16,
+  farmland: 0.46,
+};
+const BUSH_SCATTER_FACTOR: Record<EnvironmentId, number> = {
+  temperate: 1.0,
+  suburbs: 0.8,
+  city: 0.25,
+  forest: 1.0,
+  mountains: 0.72,
+  coast: 0.65,
+  desert: 0.2,
+  farmland: 0.6,
+};
+
+/** Themed building families per environment (props budget share + look). */
+interface EnvHouseStyle {
+  share: number;
+  minLat: number;
+  maxLat: number;
+  width: readonly [number, number];
+  depth: readonly [number, number];
+  height: readonly [number, number];
+  colors: readonly number[];
+}
+
+const ENV_HOUSE_STYLE: Partial<Record<EnvironmentId, EnvHouseStyle>> = {
+  suburbs: {
+    share: 1,
+    minLat: 26,
+    maxLat: 118,
+    width: [6, 10],
+    depth: [5, 8],
+    height: [4, 7],
+    colors: [0xe8e0d0, 0xd8c8b8, 0xcfd8dc, 0xd9a06c],
+  },
+  forest: {
+    share: 0.35,
+    minLat: 30,
+    maxLat: 120,
+    width: [6, 8],
+    depth: [5, 7],
+    height: [3.5, 5.5],
+    colors: [0x7a5a3c, 0x8a6a4a, 0x6a5040],
+  },
+  mountains: {
+    share: 0.8,
+    minLat: 30,
+    maxLat: 130,
+    width: [6, 9],
+    depth: [5, 8],
+    height: [4, 6.5],
+    colors: [0x7a5a3c, 0x8a6a4a, 0x9a8468, 0x6a5a4a],
+  },
+  coast: {
+    share: 1,
+    minLat: 24,
+    maxLat: 110,
+    width: [5, 7.5],
+    depth: [4, 6.5],
+    height: [3, 4.8],
+    colors: [0x6ac8d8, 0xf0d8a8, 0xe88a7a, 0x88d0b8],
+  },
+  desert: {
+    share: 1,
+    minLat: 26,
+    maxLat: 128,
+    width: [6, 9],
+    depth: [6, 9],
+    height: [3.6, 5.8],
+    colors: [0xd8b888, 0xc8a078, 0xe0c898, 0xc09068],
+  },
+  farmland: {
+    share: 0.85,
+    minLat: 28,
+    maxLat: 130,
+    width: [9, 16],
+    depth: [7, 12],
+    height: [5.5, 9],
+    colors: [0xa83224, 0xd8c8a8, 0x8a5a3a, 0xb8a078],
+  },
+};
+const ENV_CACTUS_COLORS = [0x4f7a3a, 0x5f8a48, 0x6b7a4a] as const;
+const ENV_PALM_COLORS = [0x3f7a3a, 0x4a8a44, 0x5a8f4a] as const;
+const ENV_PROP_CAP = 16;
+const HOUSE_UNIT_HEIGHT = 1.06;
+
+function envScatterWeight(weights: EnvironmentWeights, table: Record<EnvironmentId, number>): number {
+  let sum = 0;
+  for (let i = 0; i < ENVIRONMENT_IDS.length; i++) {
+    const env = ENVIRONMENT_IDS[i];
+    sum += (weights.w[envIndex(env)] ?? 0) * table[env];
+  }
+  return clamp(sum, 0, 1);
+}
+
+function seededCount(target: number, roll: number): number {
+  if (!(target > 0)) return 0;
+  const base = Math.floor(target);
+  return base + (roll < target - base ? 1 : 0);
+}
+
 type EnvPaletteColors = {
   grassDark: THREE.Color;
   grassLight: THREE.Color;
@@ -373,7 +502,7 @@ function makeEnvPaletteColors(): EnvPaletteColors {
   };
 }
 
-function applyPaletteToColors(p: ReturnType<typeof blendPalettes>, c: EnvPaletteColors): void {
+function applyPaletteToColors(p: EnvironmentPalette, c: EnvPaletteColors): void {
   c.grassDark.setHex(p.groundGrassDark);
   c.grassLight.setHex(p.groundGrassLight);
   c.grassDry.setHex(p.groundGrassDry);
@@ -420,6 +549,10 @@ interface StripSlot {
   trees: THREE.InstancedMesh;
   bushes: THREE.InstancedMesh;
   cityBuildings: THREE.InstancedMesh;
+  /** SO-02 themed environment families (per-instance colours, collidered). */
+  envHouses: THREE.InstancedMesh;
+  envCacti: THREE.InstancedMesh;
+  envPalms: THREE.InstancedMesh;
   railColliders: Collider[];
   propColliders: Collider[];
   railActive: boolean;
@@ -440,6 +573,11 @@ interface EndlessCar {
   group: THREE.Group;
   fallback: THREE.Group;
   visual: TrafficVisual | null;
+  /** SO-02 environment traffic mix (visual body proportions + paint only). */
+  variantSeed: number;
+  variant: TrafficVariant;
+  fallbackPaint: THREE.Mesh;
+  paintMesh: THREE.Mesh | null;
   detailed: boolean;
   far: boolean;
   brakeLit: boolean;
@@ -578,10 +716,14 @@ export interface EndlessState {
   piers: number;
   lamps: number;
   signs: number;
-  /** SO-01 environment debug (Phase 1). */
+  /** SO-01/SO-02 environment debug (Endless full roster). */
   envDominant: string;
   envCityBlend: number;
   envWeights: Record<string, number>;
+  envQuality: EnvironmentQuality;
+  envCycle: number;
+  envBlockIndex: number;
+  envNext: string | null;
 }
 
 // --------------------------------------------------------------------- class
@@ -608,6 +750,11 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private readonly postGeo: THREE.BoxGeometry;
   private readonly cityMat: THREE.MeshStandardMaterial;
   private readonly cityGeo: THREE.BoxGeometry;
+  /** SO-02 themed environment prop families (shared vertex-colour material). */
+  private readonly envPropMat: THREE.MeshStandardMaterial;
+  private readonly envHouseGeo: THREE.BufferGeometry;
+  private readonly envCactusGeo: THREE.BufferGeometry;
+  private readonly envPalmGeo: THREE.BufferGeometry;
   private readonly bridgeMat: THREE.MeshStandardMaterial;
   private readonly fixtureMat: THREE.MeshStandardMaterial;
   private readonly lampGlowMat: THREE.MeshStandardMaterial;
@@ -629,8 +776,13 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
   private readonly envWeights: EnvironmentWeights = createEnvironmentWeights();
   private readonly envScratchWeights: EnvironmentWeights = createEnvironmentWeights();
   private readonly envPaletteColors: EnvPaletteColors = makeEnvPaletteColors();
+  private readonly envPalette: EnvironmentPalette = createEnvironmentPalette();
   private envCityBlend = 0;
   private envDominant: string = 'temperate';
+  private envCycle = -1;
+  private envBlockIndex = -1;
+  private envNextEnv: string | null = null;
+  private quality: EnvironmentQuality = 'high';
 
   private readonly sampleOut = makeSampleOut();
   private readonly sampleOut2 = makeSampleOut();
@@ -793,6 +945,18 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     // Unit box pivot at base centre (y from 0..1).
     this.cityGeo = new THREE.BoxGeometry(1, 1, 1);
     this.cityGeo.translate(0, 0.5, 0);
+
+    // SO-02 environment prop families: houses/barns/cabins/huts, cacti, palms.
+    this.envPropMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    this.envPropMat.name = 'endless-env-props';
+    this.envHouseGeo = buildHouseGeometry();
+    this.envCactusGeo = buildCactusGeometry();
+    this.envPalmGeo = buildPalmGeometry();
 
     this.bridgeMat = roads.concreteMaterial.clone();
     this.bridgeMat.name = 'endless-bridge';
@@ -1556,6 +1720,36 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       cityBuildings.count = 0;
       group.add(cityBuildings);
 
+      const envHouses = new THREE.InstancedMesh(this.envHouseGeo, this.envPropMat, ENV_PROP_CAP);
+      envHouses.name = 'endless-env-houses';
+      envHouses.castShadow = true;
+      envHouses.receiveShadow = true;
+      envHouses.frustumCulled = false;
+      envHouses.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      envHouses.count = 0;
+      envHouses.visible = false;
+      group.add(envHouses);
+
+      const envCacti = new THREE.InstancedMesh(this.envCactusGeo, this.envPropMat, ENV_PROP_CAP);
+      envCacti.name = 'endless-env-cacti';
+      envCacti.castShadow = true;
+      envCacti.receiveShadow = true;
+      envCacti.frustumCulled = false;
+      envCacti.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      envCacti.count = 0;
+      envCacti.visible = false;
+      group.add(envCacti);
+
+      const envPalms = new THREE.InstancedMesh(this.envPalmGeo, this.envPropMat, ENV_PROP_CAP);
+      envPalms.name = 'endless-env-palms';
+      envPalms.castShadow = true;
+      envPalms.receiveShadow = true;
+      envPalms.frustumCulled = false;
+      envPalms.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      envPalms.count = 0;
+      envPalms.visible = false;
+      group.add(envPalms);
+
       const slotObj: StripSlot = {
         chunk: Number.NaN,
         building: Number.NaN,
@@ -1575,6 +1769,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         trees,
         bushes,
         cityBuildings,
+        envHouses,
+        envCacti,
+        envPalms,
         railColliders: [],
         propColliders: [],
         railActive: true,
@@ -2038,6 +2235,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
     const tCol = terrainGeo.getAttribute('color') as THREE.BufferAttribute;
     for (let r = 0; r < rows; r++) {
+      // SO-02: per-row environment palette so blends run smoothly along s.
+      this.setEnvPaletteForS(startS + (r / CHUNK_SEGMENTS) * CHUNK_LEN);
       for (let c = 0; c < cols; c++) {
         const i = r * cols + c;
         const lat = LATERALS[c];
@@ -2620,31 +2819,40 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   /** Chunk phase 4: trees and bushes. */
   private buildChunkScenery(slot: StripSlot, chunk: number): void {
+    const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
+    sampleEndlessFullWeights(centerS, this.envScratchWeights);
+    const treeFactor = envScatterWeight(this.envScratchWeights, TREE_SCATTER_FACTOR);
+    const bushFactor = envScatterWeight(this.envScratchWeights, BUSH_SCATTER_FACTOR);
     slot.trees.count = this.placeInstances(
       slot.trees,
       chunk,
-      44,
+      envScatterCap('trees', this.quality),
       23,
       290,
       slot.trees.instanceMatrix.count,
       slot.propColliders,
+      treeFactor,
     );
     slot.bushes.count = this.placeInstances(
       slot.bushes,
       chunk,
-      36,
+      envScatterCap('bushes', this.quality),
       14.5,
       210,
       slot.bushes.instanceMatrix.count,
+      undefined,
+      bushFactor,
     );
     this.buildChunkCity(slot, chunk);
+    this.buildChunkEnvProps(slot, chunk);
   }
 
   /** SO-01: deterministic city buildings behind the guardrails (no road intrusion). */
   private buildChunkCity(slot: StripSlot, chunk: number): void {
     const smp = this.sampleOut;
     const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
-    const city = this.chunkCityBlend(centerS);
+    sampleEndlessFullWeights(centerS, this.envScratchWeights);
+    const city = this.envScratchWeights.w[envIndex('city')] ?? 0;
 
     const cap = slot.cityBuildings.instanceMatrix.count;
     let placed = 0;
@@ -2653,8 +2861,9 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       slot.cityBuildings.instanceMatrix.needsUpdate = true;
       return;
     }
-    // Density ramps with blend; capped for perf.
-    const maxBuildings = Math.min(cap, 4 + Math.floor(city * 12));
+    // Density ramps with blend; capped for perf and low-quality tier.
+    const qualityCap = envScatterCap('city', this.quality);
+    const maxBuildings = Math.min(cap, qualityCap, 4 + Math.floor(city * 12));
     for (let i = 0; i < maxBuildings; i++) {
       const r0 = hash3(chunk, i, 31);
       const r1 = hash3(chunk, i, 32);
@@ -2704,6 +2913,175 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     }
     slot.cityBuildings.count = placed;
     slot.cityBuildings.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * SO-02: themed environment prop families per chunk, weighted by the
+   * active mix at the chunk centre:
+   * - houses/barns/cabins/huts/adobe blocks (themed buildings, OBB collider)
+   * - desert cacti and coast palms (solid trunks, circle collider)
+   * Counts follow ENDLESS_DRESSING budgets × weight × quality density scale,
+   * capped per slot; all transforms are deterministic (hash3 of chunk/seed).
+   */
+  private buildChunkEnvProps(slot: StripSlot, chunk: number): void {
+    const smp = this.sampleOut;
+    const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
+    sampleEndlessFullWeights(centerS, this.envScratchWeights);
+    const w = this.envScratchWeights;
+    const houseCap = Math.min(slot.envHouses.instanceMatrix.count, envDressingCap(ENV_PROP_CAP, this.quality));
+    const cactusCap = Math.min(slot.envCacti.instanceMatrix.count, envDressingCap(ENV_PROP_CAP, this.quality));
+    const palmCap = Math.min(slot.envPalms.instanceMatrix.count, envDressingCap(ENV_PROP_CAP, this.quality));
+    let houses = 0;
+    let cacti = 0;
+    let palms = 0;
+
+    for (let ei = 0; ei < ENVIRONMENT_IDS.length; ei++) {
+      const env = ENVIRONMENT_IDS[ei];
+      const ew = w.w[ei] ?? 0;
+      if (ew <= 0.02) continue;
+      const seedBase = chunk * 8191 + ei * 997;
+
+      // --- themed buildings (suburbs, forest cabins, mountains, coast, desert, farmland)
+      const style = ENV_HOUSE_STYLE[env];
+      if (style) {
+        const target = envDressingExpected(env, 'props', ew, this.quality, style.share);
+        const want = seededCount(target, hash3(chunk, ei + 1201, 17));
+        for (let i = 0; i < want && houses < houseCap; i++) {
+          const seed = seedBase + i;
+          const s = chunk * CHUNK_LEN + hash3(seed, 1, 201) * CHUNK_LEN;
+          this.sampleAt(s, smp);
+          const side = hash3(seed, 2, 202) < 0.5 ? -1 : 1;
+          const lat = side * lerp(style.minLat, style.maxLat, hash3(seed, 3, 203));
+          const width = lerp(style.width[0], style.width[1], hash3(seed, 4, 204));
+          const depth = lerp(style.depth[0], style.depth[1], hash3(seed, 5, 205));
+          // Gallery safety: never intrude into the drivable corridor/shoulder.
+          if (Math.abs(lat) < ROAD_HALF + 6 + Math.max(width, depth) * 0.5) continue;
+          const height = lerp(style.height[0], style.height[1], hash3(seed, 6, 206));
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          const y = this.stripHeight(smp, lat, x, z);
+          const yaw = smp.heading + (hash3(seed, 7, 207) - 0.5) * 0.5;
+          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+          this.matrixScratch.compose(
+            this.posScratch.set(x, y, z),
+            this.quatScratch,
+            this.scaleScratch.set(width, height / HOUSE_UNIT_HEIGHT, depth),
+          );
+          slot.envHouses.setMatrixAt(houses, this.matrixScratch);
+          this.colorScratch.setHex(style.colors[Math.min(style.colors.length - 1, Math.floor(hash3(seed, 8, 208) * style.colors.length))]);
+          slot.envHouses.setColorAt(houses, this.colorScratch);
+          pushBoxCollider(
+            slot.propColliders,
+            x,
+            y,
+            z,
+            depth * 0.5,
+            width * 0.5,
+            yaw,
+            height,
+            'building',
+            'building',
+            `endless-envhouse-${env}-${chunk}-${houses}-${side < 0 ? 'l' : 'r'}`,
+          );
+          houses++;
+        }
+      }
+
+      // --- desert cacti (foliage budget)
+      if (env === 'desert') {
+        const target = envDressingExpected('desert', 'foliage', ew, this.quality, 1);
+        const want = seededCount(target, hash3(chunk, 1321, 18));
+        for (let i = 0; i < want && cacti < cactusCap; i++) {
+          const seed = seedBase * 3 + i;
+          const s = chunk * CHUNK_LEN + hash3(seed, 1, 211) * CHUNK_LEN;
+          this.sampleAt(s, smp);
+          const side = hash3(seed, 2, 212) < 0.5 ? -1 : 1;
+          const lat = side * lerp(17, 108, hash3(seed, 3, 213));
+          if (Math.abs(lat) < ROAD_HALF + 4) continue;
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          const y = this.stripHeight(smp, lat, x, z);
+          const height = lerp(1.6, 4.2, hash3(seed, 4, 214));
+          const width = lerp(0.75, 1.25, hash3(seed, 5, 215));
+          const yaw = hash3(seed, 6, 216) * Math.PI * 2;
+          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+          this.matrixScratch.compose(
+            this.posScratch.set(x, y, z),
+            this.quatScratch,
+            this.scaleScratch.set(width, height, width),
+          );
+          slot.envCacti.setMatrixAt(cacti, this.matrixScratch);
+          this.colorScratch.setHex(ENV_CACTUS_COLORS[Math.min(ENV_CACTUS_COLORS.length - 1, Math.floor(hash3(seed, 7, 217) * ENV_CACTUS_COLORS.length))]);
+          slot.envCacti.setColorAt(cacti, this.colorScratch);
+          pushCircleCollider(
+            slot.propColliders,
+            x,
+            y,
+            z,
+            0.2 * width + 0.05,
+            height,
+            'tree',
+            'tree',
+            `endless-cactus-${chunk}-${cacti}`,
+          );
+          cacti++;
+        }
+      }
+
+      // --- coast palms (foliage budget)
+      if (env === 'coast') {
+        const target = envDressingExpected('coast', 'foliage', ew, this.quality, 1);
+        const want = seededCount(target, hash3(chunk, 1331, 19));
+        for (let i = 0; i < want && palms < palmCap; i++) {
+          const seed = seedBase * 5 + i;
+          const s = chunk * CHUNK_LEN + hash3(seed, 1, 221) * CHUNK_LEN;
+          this.sampleAt(s, smp);
+          const side = hash3(seed, 2, 222) < 0.5 ? -1 : 1;
+          const lat = side * lerp(15, 102, hash3(seed, 3, 223));
+          if (Math.abs(lat) < ROAD_HALF + 4) continue;
+          const x = smp.x + smp.rx * lat;
+          const z = smp.z + smp.rz * lat;
+          const y = this.stripHeight(smp, lat, x, z);
+          const height = lerp(4.5, 8.2, hash3(seed, 4, 224));
+          const width = lerp(0.85, 1.3, hash3(seed, 5, 225));
+          const yaw = hash3(seed, 6, 226) * Math.PI * 2;
+          this.quatScratch.setFromAxisAngle(this.pointScratch.set(0, 1, 0), yaw);
+          this.matrixScratch.compose(
+            this.posScratch.set(x, y, z),
+            this.quatScratch,
+            this.scaleScratch.set(width, height, width),
+          );
+          slot.envPalms.setMatrixAt(palms, this.matrixScratch);
+          this.colorScratch.setHex(ENV_PALM_COLORS[Math.min(ENV_PALM_COLORS.length - 1, Math.floor(hash3(seed, 7, 227) * ENV_PALM_COLORS.length))]);
+          slot.envPalms.setColorAt(palms, this.colorScratch);
+          pushCircleCollider(
+            slot.propColliders,
+            x,
+            y,
+            z,
+            0.14 * width + 0.05,
+            height,
+            'tree',
+            'tree',
+            `endless-palm-${chunk}-${palms}`,
+          );
+          palms++;
+        }
+      }
+    }
+
+    slot.envHouses.count = houses;
+    slot.envHouses.visible = houses > 0;
+    slot.envHouses.instanceMatrix.needsUpdate = true;
+    if (houses > 0) slot.envHouses.instanceColor!.needsUpdate = true;
+    slot.envCacti.count = cacti;
+    slot.envCacti.visible = cacti > 0;
+    slot.envCacti.instanceMatrix.needsUpdate = true;
+    if (cacti > 0) slot.envCacti.instanceColor!.needsUpdate = true;
+    slot.envPalms.count = palms;
+    slot.envPalms.visible = palms > 0;
+    slot.envPalms.instanceMatrix.needsUpdate = true;
+    if (palms > 0) slot.envPalms.instanceColor!.needsUpdate = true;
   }
 
   /** Recompute a strip slot's collider AABB for query early-out. */
@@ -2779,16 +3157,15 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     maxLat: number,
     capacity: number,
     treeColliders?: Collider[],
+    acceptDensity = 1,
   ): number {
     const smp = this.sampleOut;
     const limit = Math.min(count, capacity);
     let placed = 0;
-    // SO-01: reduce natural scatter as city blend rises (keeps budgets stable).
-    const centerS = chunk * CHUNK_LEN + CHUNK_LEN * 0.5;
-    const city = this.chunkCityBlend(centerS);
-    const density = 1 - city * 0.75;
+    // SO-02: environment-weighted density (forest full, desert sparse), with
+    // `count` already capped by the low/high quality scatter budget.
     for (let i = 0; i < limit; i++) {
-      if (hash3(chunk, i, 9) > density) continue;
+      if (hash3(chunk, i, 9) > acceptDensity) continue;
       const r0 = hash3(chunk, i, 1);
       const r1 = hash3(chunk, i, 2);
       const r2 = hash3(chunk, i, 3);
@@ -3379,27 +3756,32 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
 
   // ---------------------------------------------------------------- traffic
 
-  /** SO-01: city blend for a chunk centre (deterministic, uses scratch weights). */
-  private chunkCityBlend(centerS: number): number {
-    sampleEndlessPhase1Weights(centerS, this.envScratchWeights);
-    return this.envScratchWeights.w[2] ?? 0;
+  /** SO-02: quality tier for environment dressing caps (low/high). */
+  setQuality(quality: EnvironmentQuality): void {
+    this.quality = quality === 'low' ? 'low' : 'high';
   }
 
-  /** SO-01: update runtime palette/blend for the player's current progress. */
+  /** SO-02: update runtime palette/deck state for the player's progress. */
   private updateEnvironmentState(): void {
-    sampleEndlessPhase1Weights(this.playerS, this.envWeights);
+    sampleEndlessFullWeights(this.playerS, this.envWeights);
     this.envDominant = this.envWeights.dominant;
-    this.envCityBlend = this.envWeights.w[2] ?? 0;
-    const p = blendPalettes(this.envWeights);
+    this.envCityBlend = this.envWeights.w[envIndex('city')] ?? 0;
+    const segIdx = findEndlessFullSegmentIndex(this.playerS);
+    const seg = ENDLESS_FULL_TRACK.segments[segIdx];
+    this.envCycle = seg ? (seg.cycle ?? -1) : -1;
+    this.envBlockIndex = seg ? (seg.blockIndex ?? -1) : -1;
+    const next = segIdx + 1 < ENDLESS_FULL_TRACK.segments.length ? ENDLESS_FULL_TRACK.segments[segIdx + 1] : null;
+    this.envNextEnv = next ? next.env : null;
+    const p = blendPalettesInto(this.envWeights, this.envPalette);
     applyPaletteToColors(p, this.envPaletteColors);
     // Shared shoulder material follows current player environment.
     this.gravelMat.color.copy(this.envPaletteColors.shoulder);
   }
 
-  /** SO-01: set palette colors for a specific route arc (used per chunk/tile build). */
+  /** SO-02: set palette colors for a specific route arc (chunk/tile builds). */
   private setEnvPaletteForS(s: number): void {
-    sampleEndlessPhase1Weights(s, this.envScratchWeights);
-    const p = blendPalettes(this.envScratchWeights);
+    sampleEndlessFullWeights(s, this.envScratchWeights);
+    const p = blendPalettesInto(this.envScratchWeights, this.envPalette);
     applyPaletteToColors(p, this.envPaletteColors);
   }
 
@@ -3436,6 +3818,8 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       car.far = false;
       car.detailed = false;
       car.group.visible = true;
+      // SO-02: deterministic environment traffic mix per vehicle spawn slot.
+      this.applyTrafficVariant(car, car.s);
       if (car.visual) {
         car.visual.setWheelsVisible(true);
         car.visual.setDetailed(false);
@@ -3514,6 +3898,10 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
         group,
         fallback,
         visual: null,
+        variantSeed: (Math.imul(i + 1, 0x9e3779b1) ^ 0x51ed270b) >>> 0,
+        variant: createTrafficVariant(),
+        fallbackPaint: body,
+        paintMesh: body,
         detailed: false,
         far: false,
         brakeLit: false,
@@ -3586,7 +3974,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
     const paint = new THREE.Mesh(
       kit.paint,
       this.trafficPaintMats[
-        ((car.index % this.trafficPaintMats.length) + this.trafficPaintMats.length) %
+        ((car.variant.paintIndex % this.trafficPaintMats.length) + this.trafficPaintMats.length) %
           this.trafficPaintMats.length
       ],
     );
@@ -3652,8 +4040,81 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       },
     };
     car.tailMat = tailMat;
+    car.paintMesh = paint;
     car.group.add(root);
     car.fallback.visible = false;
+    // Keep the SO-02 visual proportions/paint identical on the GLB visual.
+    this.applyTrafficVariant(car, car.s);
+  }
+
+  /**
+   * SO-02 traffic mix: visual body proportions + paint only. Counts, lanes,
+   * spacing, speeds, AI and colliders are untouched; the variant is derived
+   * deterministically from the environment weights at the car's route arc and
+   * its stable per-vehicle seed, refreshed on spawn/recycle.
+   */
+  private applyTrafficVariant(car: EndlessCar, atS: number): void {
+    sampleEndlessFullWeights(atS, this.envScratchWeights);
+    fillTrafficVariant(this.envScratchWeights, car.variantSeed, car.variant);
+    const mats = this.trafficPaintMats;
+    const mat = mats[((car.variant.paintIndex % mats.length) + mats.length) % mats.length];
+    car.fallbackPaint.material = mat;
+    if (car.paintMesh && car.paintMesh !== car.fallbackPaint) car.paintMesh.material = mat;
+    const sx = car.variant.scaleX;
+    const sy = car.variant.scaleY;
+    const sz = car.variant.scaleZ;
+    car.fallback.scale.set(sx, sy, sz);
+    if (car.visual) car.visual.root.scale.set(sx, sy, sz);
+  }
+
+  /** SO-02 QA debug: deterministic traffic visual mix summary. */
+  trafficMixDebug(): {
+    cars: number;
+    visible: number;
+    dominant: string;
+    quality: EnvironmentQuality;
+    bodyCounts: Record<string, number>;
+    paintCounts: number[];
+    variants: Array<{
+      index: number;
+      s: number;
+      dir: number;
+      body: string;
+      paintIndex: number;
+      env: string;
+      scale: [number, number, number];
+    }>;
+  } {
+    const bodyCounts: Record<string, number> = {};
+    for (let i = 0; i < TRAFFIC_BODY_TYPES.length; i++) bodyCounts[TRAFFIC_BODY_TYPES[i]] = 0;
+    const paintCounts: number[] = [];
+    for (let i = 0; i < TRAFFIC_PAINT_SLOTS; i++) paintCounts.push(0);
+    let visible = 0;
+    const variants = [];
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      bodyCounts[car.variant.body] = (bodyCounts[car.variant.body] ?? 0) + 1;
+      paintCounts[car.variant.paintIndex] = (paintCounts[car.variant.paintIndex] ?? 0) + 1;
+      if (car.group.visible) visible++;
+      variants.push({
+        index: car.index,
+        s: Math.round(car.s * 10) / 10,
+        dir: car.dir,
+        body: car.variant.body,
+        paintIndex: car.variant.paintIndex,
+        env: car.variant.env,
+        scale: [+car.variant.scaleX.toFixed(3), +car.variant.scaleY.toFixed(3), +car.variant.scaleZ.toFixed(3)] as [number, number, number],
+      });
+    }
+    return {
+      cars: this.cars.length,
+      visible,
+      dominant: this.envDominant,
+      quality: this.quality,
+      bodyCounts,
+      paintCounts,
+      variants,
+    };
   }
 
   /**
@@ -4043,6 +4504,7 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       car.recycleWait = false;
       car.respawns++;
       this.npcRecycles++;
+      this.applyTrafficVariant(car, car.s);
       return true;
     }
     if (!car.recycleWait) {
@@ -4867,6 +5329,10 @@ export class EndlessDrive implements WorldSampler, ColliderWorld {
       envDominant: this.envDominant,
       envCityBlend: +this.envCityBlend.toFixed(4),
       envWeights,
+      envQuality: this.quality,
+      envCycle: this.envCycle,
+      envBlockIndex: this.envBlockIndex,
+      envNext: this.envNextEnv,
     };
   }
 
@@ -4948,6 +5414,50 @@ function buildBushGeometry(): THREE.BufferGeometry {
   bush.scale(1.1, 0.85, 1.1);
   bush.translate(1.4, 0.46, 0.3);
   return mergeGeometries([rock, bush]);
+}
+
+/** SO-02 unit house/barn/cabin/hut: box walls + 4-sided roof, 1.06 m tall. */
+function buildHouseGeometry(): THREE.BufferGeometry {
+  const walls = colorGeo(new THREE.BoxGeometry(1, 0.72, 1), 0xf2f2f2);
+  walls.translate(0, 0.36, 0);
+  const roof = colorGeo(new THREE.ConeGeometry(0.82, 0.34, 4), 0x8c8c8c);
+  roof.rotateY(Math.PI / 4);
+  roof.translate(0, 0.72 + 0.17, 0);
+  return mergeGeometries([walls, roof]);
+}
+
+/** SO-02 unit saguaro cactus (trunk + two arms), 1 m tall. */
+function buildCactusGeometry(): THREE.BufferGeometry {
+  const trunk = colorGeo(new THREE.CylinderGeometry(0.14, 0.18, 1, 6), 0xffffff);
+  trunk.translate(0, 0.5, 0);
+  const armL = colorGeo(new THREE.CylinderGeometry(0.085, 0.1, 0.36, 5), 0xf0f0f0);
+  armL.rotateZ(Math.PI / 2);
+  armL.translate(-0.28, 0.54, 0);
+  const armLUp = colorGeo(new THREE.CylinderGeometry(0.075, 0.09, 0.34, 5), 0xf0f0f0);
+  armLUp.translate(-0.44, 0.68, 0);
+  const armR = colorGeo(new THREE.CylinderGeometry(0.085, 0.1, 0.32, 5), 0xf0f0f0);
+  armR.rotateZ(Math.PI / 2);
+  armR.translate(0.26, 0.42, 0);
+  const armRUp = colorGeo(new THREE.CylinderGeometry(0.07, 0.085, 0.28, 5), 0xf0f0f0);
+  armRUp.translate(0.4, 0.54, 0);
+  return mergeGeometries([trunk, armL, armLUp, armR, armRUp]);
+}
+
+/** SO-02 unit palm: slender trunk + six drooping fronds, 1 m tall. */
+function buildPalmGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const trunk = colorGeo(new THREE.CylinderGeometry(0.075, 0.12, 1, 5), 0xcfcfcf);
+  trunk.translate(0, 0.5, 0);
+  parts.push(trunk);
+  for (let k = 0; k < 6; k++) {
+    const frond = colorGeo(new THREE.BoxGeometry(1.25, 0.05, 0.24), 0xffffff);
+    frond.translate(0.56, 0, 0);
+    frond.rotateZ(-0.38);
+    frond.rotateY((k * Math.PI) / 3);
+    frond.translate(0, 1.0, 0);
+    parts.push(frond);
+  }
+  return mergeGeometries(parts);
 }
 
 function buildLampPostGeometry(): THREE.BufferGeometry {
